@@ -19,6 +19,7 @@ typedef struct me_settings {
     int             writer_num;         /* writer threads, a user goes to user_id % writer_num */
     int             reader_num;
     uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
+    int             lock_spin_us;       /* a thread spins this long on a taken market lock, then sleeps */
 
     /* the other files, relative to the directory of the main one */
     char           *assets_path;

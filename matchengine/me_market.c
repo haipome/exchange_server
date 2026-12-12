@@ -74,7 +74,7 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         goto out;
     }
 
-    pthread_rwlock_init(&m->lock, NULL);
+    rwlock_init(&m->lock);
     m->status = MARKET_STATUS_NORMAL;
     dec_make(&m->last, 0, m->price_prec);
     if (match_init_market(m) < 0 || dict_add(by_name, m->name, m) == NULL) {

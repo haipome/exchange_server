@@ -9,12 +9,12 @@
 
 # include <stdint.h>
 # include <stddef.h>
-# include <pthread.h>
 
 # include "ut_define.h"
 # include "ut_dec.h"
 # include "ut_dict.h"
 # include "ut_skiplist.h"
+# include "ut_rwlock.h"
 # include "me_asset.h"
 
 # define MARKET_STATUS_NORMAL       0
@@ -37,8 +37,9 @@ typedef struct market_t {
     dec_t           min_amount;
 
     /* the lock of the market: a request holds it while it works on the
-     * market, a write lock to change it, a read lock to look */
-    pthread_rwlock_t lock;
+     * market, a write lock to change it, a read lock to look. Held a few
+     * microseconds: a thread that finds it taken spins before it sleeps */
+    rwlock_t        lock;
 
     /* under the lock */
     uint32_t        status;
@@ -57,9 +58,9 @@ market_t *market_get(const char *name);
 size_t market_count(void);
 market_t *market_at(size_t index);
 
-static inline void market_lock_write(market_t *m) { pthread_rwlock_wrlock(&m->lock); }
-static inline void market_lock_read(market_t *m)  { pthread_rwlock_rdlock(&m->lock); }
-static inline void market_unlock(market_t *m)     { pthread_rwlock_unlock(&m->lock); }
+static inline void market_lock_write(market_t *m) { rwlock_wrlock(&m->lock); }
+static inline void market_lock_read(market_t *m)  { rwlock_rdlock(&m->lock); }
+static inline void market_unlock(market_t *m)     { rwlock_unlock(&m->lock); }
 
 /* with the write lock, in a writer thread: suspend or resume trading */
 void market_set_status(market_t *m, uint32_t status);

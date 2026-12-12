@@ -17,6 +17,7 @@
 # include <sys/wait.h>
 
 # include "me_config.h"
+# include "ut_rwlock.h"
 # include "me_asset.h"
 # include "me_balance.h"
 # include "me_binlog.h"
@@ -79,6 +80,7 @@ int main(int argc, char *argv[])
     }
     if (init_config(argv[1]) < 0 || init_log() < 0)
         return EXIT_FAILURE;
+    rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     log_vip("matchengine starting");
 
     if (init_asset(settings.assets_path) < 0 || init_market(settings.markets_path) < 0 ||
