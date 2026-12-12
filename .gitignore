@@ -2,6 +2,4 @@
 *.a
 *.d
 build/
-utils/test/test_dec
-utils/test/test_dec_plain
-utils/test/bench_dec
+utils/test/
