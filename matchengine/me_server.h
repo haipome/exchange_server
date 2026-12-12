@@ -21,52 +21,44 @@ enum {
     TASK_MARKET_STATUS,     /* suspend or resume a market (cli): a writer */
 };
 
-/* a request, checked, as the IO thread hands it to a writer or a reader */
+/*
+ * A task for a writer or a reader thread: a request, checked, as the IO
+ * thread hands it over, or work of the server itself. Flat: each command
+ * fills the fields it uses (see the check of each in me_server.c) and the
+ * others stay zero. A new command adds the fields it needs here.
+ */
 typedef struct me_task {
-    uint32_t       type;
-    uint32_t       command;
+    uint32_t       type;            /* TASK_ */
+    uint32_t       command;         /* CMD_ of a request */
+
+    /* where the reply goes */
     uint64_t       ses_id;
     uint32_t       sequence;
     uint64_t       req_id;
+
+    /* the parameters of a request */
     uint32_t       user_id;
     market_t      *market;
     const asset_t *asset;
-    union {
-        struct {
-            char     business[BUSINESS_NAME_MAX_LEN + 1];
-            uint64_t business_id;
-            dec_t    amount;        /* update: signed, the change */
-        } funds;
-        struct {
-            uint32_t side;
-            uint32_t option;
-            dec_t    amount;
-            dec_t    price;
-            char     source[SOURCE_MAX_LEN + 1];
-        } put;
-        struct {
-            uint64_t order_id;
-        } order;
-        struct {
-            uint32_t limit;
-        } depth;
-        struct {
-            uint64_t offset;
-            uint64_t limit;
-        } pending;
-        struct {
-            uint32_t count;         /* asset ids in tail, 0 for all */
-        } query;
-        struct {
-            uint64_t round;
-            bool     final;
-        } flush;
-        struct {
-            uint32_t status;
-        } status;
-    };
-    uint32_t tail_len;
-    char     tail[];               /* detail of an update, asset ids of a query */
+    uint32_t       side;            /* order.put_limit */
+    uint32_t       option;          /* order.put_limit */
+    dec_t          amount;          /* order.put_limit; asset.update: the change, signed; asset.lock, unlock */
+    dec_t          price;           /* order.put_limit */
+    char           source[SOURCE_MAX_LEN + 1];              /* order.put_limit */
+    char           business[BUSINESS_NAME_MAX_LEN + 1];     /* asset.update, lock, unlock */
+    uint64_t       business_id;     /* asset.update, lock, unlock */
+    uint64_t       order_id;        /* order.cancel, order.pending_detail */
+    uint64_t       offset;          /* order.pending */
+    uint32_t       limit;           /* order.depth, order.pending */
+    uint32_t       count;           /* asset.query: asset ids in tail, 0 for all */
+
+    /* work of the server */
+    uint64_t       round;           /* TASK_FLUSH */
+    bool           final;           /* TASK_FLUSH: the last one, before the stop */
+    uint32_t       status;          /* TASK_MARKET_STATUS */
+
+    uint32_t       tail_len;
+    char           tail[];          /* asset.update: detail; asset.query: asset ids */
 } me_task;
 
 # define ME_TASK_TAIL_MAX 4096

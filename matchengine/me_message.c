@@ -24,42 +24,49 @@ enum {
     EVENT_BALANCE,
 };
 
-/* what a writer thread hands over: values only, the text is made by the
- * thread of the output */
-typedef struct event_t {
-    uint32_t type;
-    uint32_t detail_len;    /* bytes of detail behind the struct */
-    union {
-        struct {
-            order_t order;
-            char market[MARKET_NAME_MAX_LEN + 1];
-        } order;
-        struct {
-            double   time;
-            uint64_t id;
-            char     market[MARKET_NAME_MAX_LEN + 1];
-            uint32_t taker_side;
-            uint64_t ask_id, bid_id;
-            uint32_t ask_user, bid_user;
-            dec_t    price, amount, deal;
-            dec_t    ask_fee, bid_fee;
-            char     ask_fee_asset[ASSET_NAME_MAX_LEN + 1];
-            char     bid_fee_asset[ASSET_NAME_MAX_LEN + 1];
-        } deal;
-        struct {
-            double   time;
-            uint32_t user_id;
-            char     asset[ASSET_NAME_MAX_LEN + 1];
-            char     business[BUSINESS_NAME_MAX_LEN + 1];
-            dec_t    change;
-            dec_t    balance;
-            char     market[MARKET_NAME_MAX_LEN + 1];   /* of a deal, "" if not */
-            uint64_t order_id;
-            uint64_t deal_id;
-        } balance;
-    };
-    char detail[];
-} event_t;
+/*
+ * What a writer thread hands over: values only, the text is made by the
+ * thread of the output. A struct for each type of event, each starting
+ * with its type; a new event is a new struct, a function that fills it and
+ * one that writes its text.
+ */
+
+typedef struct order_event {
+    uint32_t type;                              /* EVENT_ORDER */
+    char     market[MARKET_NAME_MAX_LEN + 1];
+    order_t  order;
+} order_event;
+
+typedef struct deal_event {
+    uint32_t type;                              /* EVENT_DEAL */
+    uint32_t taker_side;
+    double   time;
+    uint64_t id;
+    char     market[MARKET_NAME_MAX_LEN + 1];
+    uint64_t ask_id, bid_id;
+    uint32_t ask_user, bid_user;
+    dec_t    price, amount, deal;
+    dec_t    ask_fee, bid_fee;
+    char     ask_fee_asset[ASSET_NAME_MAX_LEN + 1];
+    char     bid_fee_asset[ASSET_NAME_MAX_LEN + 1];
+} deal_event;
+
+typedef struct balance_event {
+    uint32_t type;                              /* EVENT_BALANCE */
+    uint32_t user_id;
+    double   time;
+    char     asset[ASSET_NAME_MAX_LEN + 1];
+    char     business[BUSINESS_NAME_MAX_LEN + 1];
+    dec_t    change;
+    dec_t    balance;
+    char     market[MARKET_NAME_MAX_LEN + 1];   /* of a deal, "" if not */
+    uint64_t order_id;
+    uint64_t deal_id;
+    uint32_t detail_len;                        /* bytes of detail, of a change from outside */
+    char     detail[];
+} balance_event;
+
+# define BALANCE_DETAIL_MAX 4096
 
 static nw_exe  *exe;
 static dlog_t  *log_orders;
@@ -71,7 +78,7 @@ static uint64_t dropped;
  * is dropped (and counted): the output must not stop the matching */
 # define MESSAGE_WAIT_SPINS 1000
 
-static void put(event_t *ev, size_t size)
+static void put(const void *ev, size_t size)
 {
     for (int i = 0; i < MESSAGE_WAIT_SPINS; i++) {
         if (nw_exe_add(exe, ev, size) == 0)
@@ -86,11 +93,10 @@ void message_order(const order_t *order)
 {
     if (exe == NULL)
         return;
-    event_t ev;
+    order_event ev;
     ev.type = EVENT_ORDER;
-    ev.detail_len = 0;
-    ev.order.order = *order;
-    sstrncpy(ev.order.market, order->market->name, sizeof(ev.order.market));
+    sstrncpy(ev.market, order->market->name, sizeof(ev.market));
+    ev.order = *order;
     put(&ev, sizeof(ev));
 }
 
@@ -100,25 +106,42 @@ void message_deal(double time, uint64_t deal_id, const market_t *m, uint32_t tak
 {
     if (exe == NULL)
         return;
-    event_t ev;
+    deal_event ev;
     ev.type = EVENT_DEAL;
-    ev.detail_len = 0;
-    ev.deal.time = time;
-    ev.deal.id = deal_id;
-    sstrncpy(ev.deal.market, m->name, sizeof(ev.deal.market));
-    ev.deal.taker_side = taker_side;
-    ev.deal.ask_id = ask->id;
-    ev.deal.bid_id = bid->id;
-    ev.deal.ask_user = ask->user_id;
-    ev.deal.bid_user = bid->user_id;
-    ev.deal.price = price;
-    ev.deal.amount = amount;
-    ev.deal.deal = deal;
-    ev.deal.ask_fee = ask_fee;
-    ev.deal.bid_fee = bid_fee;
-    sstrncpy(ev.deal.ask_fee_asset, ask_fee_asset->name, sizeof(ev.deal.ask_fee_asset));
-    sstrncpy(ev.deal.bid_fee_asset, bid_fee_asset->name, sizeof(ev.deal.bid_fee_asset));
+    ev.taker_side = taker_side;
+    ev.time = time;
+    ev.id = deal_id;
+    sstrncpy(ev.market, m->name, sizeof(ev.market));
+    ev.ask_id = ask->id;
+    ev.bid_id = bid->id;
+    ev.ask_user = ask->user_id;
+    ev.bid_user = bid->user_id;
+    ev.price = price;
+    ev.amount = amount;
+    ev.deal = deal;
+    ev.ask_fee = ask_fee;
+    ev.bid_fee = bid_fee;
+    sstrncpy(ev.ask_fee_asset, ask_fee_asset->name, sizeof(ev.ask_fee_asset));
+    sstrncpy(ev.bid_fee_asset, bid_fee_asset->name, sizeof(ev.bid_fee_asset));
     put(&ev, sizeof(ev));
+}
+
+/* the fields of every balance event; the market, order and deal are left
+ * empty, and so is the detail */
+static void balance_fill(balance_event *ev, double time, uint32_t user_id, const asset_t *asset,
+        const char *business, dec_t change, dec_t balance)
+{
+    ev->type = EVENT_BALANCE;
+    ev->user_id = user_id;
+    ev->time = time;
+    sstrncpy(ev->asset, asset->name, sizeof(ev->asset));
+    sstrncpy(ev->business, business, sizeof(ev->business));
+    ev->change = change;
+    ev->balance = balance;
+    ev->market[0] = '\0';
+    ev->order_id = 0;
+    ev->deal_id = 0;
+    ev->detail_len = 0;
 }
 
 void message_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
@@ -127,22 +150,15 @@ void message_balance(double time, uint32_t user_id, const asset_t *asset, const 
     if (exe == NULL)
         return;
     size_t len = detail ? strlen(detail) : 0;
-    if (len > 4096)
+    if (len > BALANCE_DETAIL_MAX)
         len = 0;    /* checked at the entry: should not happen */
-    char buf[sizeof(event_t) + 4096];
-    event_t *ev = (event_t *)buf;
-    ev->type = EVENT_BALANCE;
+    char buf[sizeof(balance_event) + BALANCE_DETAIL_MAX];
+    balance_event *ev = (balance_event *)buf;
+    balance_fill(ev, time, user_id, asset, business, change, balance);
     ev->detail_len = (uint32_t)len;
-    ev->balance.time = time;
-    ev->balance.user_id = user_id;
-    sstrncpy(ev->balance.asset, asset->name, sizeof(ev->balance.asset));
-    sstrncpy(ev->balance.business, business, sizeof(ev->balance.business));
-    ev->balance.change = change;
-    ev->balance.balance = balance;
-    ev->balance.market[0] = '\0';
     if (len)
         memcpy(ev->detail, detail, len);
-    put(ev, sizeof(event_t) + len);
+    put(ev, sizeof(balance_event) + len);
 }
 
 void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
@@ -150,18 +166,11 @@ void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, 
 {
     if (exe == NULL)
         return;
-    event_t ev;
-    ev.type = EVENT_BALANCE;
-    ev.detail_len = 0;
-    ev.balance.time = time;
-    ev.balance.user_id = user_id;
-    sstrncpy(ev.balance.asset, asset->name, sizeof(ev.balance.asset));
-    sstrncpy(ev.balance.business, business, sizeof(ev.balance.business));
-    ev.balance.change = change;
-    ev.balance.balance = balance;
-    sstrncpy(ev.balance.market, m->name, sizeof(ev.balance.market));
-    ev.balance.order_id = order_id;
-    ev.balance.deal_id = deal_id;
+    balance_event ev;
+    balance_fill(&ev, time, user_id, asset, business, change, balance);
+    sstrncpy(ev.market, m->name, sizeof(ev.market));
+    ev.order_id = order_id;
+    ev.deal_id = deal_id;
     put(&ev, sizeof(ev));
 }
 
@@ -174,7 +183,7 @@ uint64_t message_dropped(void)
  * The thread of the output.
  */
 
-static void write_order(json_writer *w, const order_t *o, const char *market)
+static void text_order(json_writer *w, const order_t *o, const char *market)
 {
     json_begin_obj(w);
     json_add_uint(w, "id", o->id);
@@ -200,6 +209,48 @@ static int on_thread_start(nw_exe *e)
     return 0;
 }
 
+static void text_deal(json_writer *w, const deal_event *ev)
+{
+    json_begin_obj(w);
+    json_add_uint(w, "id", ev->id);
+    json_add_real(w, "time", ev->time);
+    json_add_str(w, "market", ev->market);
+    json_add_int(w, "taker_side", ev->taker_side);
+    json_add_str(w, "price", dec_str(ev->price));
+    json_add_str(w, "amount", dec_str(ev->amount));
+    json_add_str(w, "deal", dec_str(ev->deal));
+    json_add_uint(w, "ask_id", ev->ask_id);
+    json_add_uint(w, "ask_user", ev->ask_user);
+    json_add_str(w, "ask_fee", dec_str(ev->ask_fee));
+    json_add_str(w, "ask_fee_asset", ev->ask_fee_asset);
+    json_add_uint(w, "bid_id", ev->bid_id);
+    json_add_uint(w, "bid_user", ev->bid_user);
+    json_add_str(w, "bid_fee", dec_str(ev->bid_fee));
+    json_add_str(w, "bid_fee_asset", ev->bid_fee_asset);
+    json_end_obj(w);
+}
+
+static void text_balance(json_writer *w, const balance_event *ev)
+{
+    json_begin_obj(w);
+    json_add_real(w, "time", ev->time);
+    json_add_uint(w, "user", ev->user_id);
+    json_add_str(w, "asset", ev->asset);
+    json_add_str(w, "business", ev->business);
+    json_add_str(w, "change", dec_str(ev->change));
+    json_add_str(w, "balance", dec_str(ev->balance));
+    if (ev->detail_len) {
+        json_add_raw(w, "detail", ev->detail, ev->detail_len);
+    } else if (ev->market[0]) {
+        json_add_obj(w, "detail");
+        json_add_str(w, "m", ev->market);
+        json_add_uint(w, "i", ev->order_id);
+        json_add_uint(w, "d", ev->deal_id);
+        json_end_obj(w);
+    }
+    json_end_obj(w);
+}
+
 static void on_task(nw_exe *e, void *data, size_t size)
 {
     static __thread json_writer w;
@@ -210,52 +261,23 @@ static void on_task(nw_exe *e, void *data, size_t size)
     }
     json_writer_reset(&w);
 
-    event_t *ev = data;
-    dlog_t *log = NULL;
-    switch (ev->type) {
-    case EVENT_ORDER:
+    uint32_t type;
+    memcpy(&type, data, sizeof(type));
+    dlog_t *log;
+    switch (type) {
+    case EVENT_ORDER: {
+        const order_event *ev = data;
         log = log_orders;
-        write_order(&w, &ev->order.order, ev->order.market);
+        text_order(&w, &ev->order, ev->market);
         break;
+    }
     case EVENT_DEAL:
         log = log_deals;
-        json_begin_obj(&w);
-        json_add_uint(&w, "id", ev->deal.id);
-        json_add_real(&w, "time", ev->deal.time);
-        json_add_str(&w, "market", ev->deal.market);
-        json_add_int(&w, "taker_side", ev->deal.taker_side);
-        json_add_str(&w, "price", dec_str(ev->deal.price));
-        json_add_str(&w, "amount", dec_str(ev->deal.amount));
-        json_add_str(&w, "deal", dec_str(ev->deal.deal));
-        json_add_uint(&w, "ask_id", ev->deal.ask_id);
-        json_add_uint(&w, "ask_user", ev->deal.ask_user);
-        json_add_str(&w, "ask_fee", dec_str(ev->deal.ask_fee));
-        json_add_str(&w, "ask_fee_asset", ev->deal.ask_fee_asset);
-        json_add_uint(&w, "bid_id", ev->deal.bid_id);
-        json_add_uint(&w, "bid_user", ev->deal.bid_user);
-        json_add_str(&w, "bid_fee", dec_str(ev->deal.bid_fee));
-        json_add_str(&w, "bid_fee_asset", ev->deal.bid_fee_asset);
-        json_end_obj(&w);
+        text_deal(&w, data);
         break;
     case EVENT_BALANCE:
         log = log_balances;
-        json_begin_obj(&w);
-        json_add_real(&w, "time", ev->balance.time);
-        json_add_uint(&w, "user", ev->balance.user_id);
-        json_add_str(&w, "asset", ev->balance.asset);
-        json_add_str(&w, "business", ev->balance.business);
-        json_add_str(&w, "change", dec_str(ev->balance.change));
-        json_add_str(&w, "balance", dec_str(ev->balance.balance));
-        if (ev->detail_len) {
-            json_add_raw(&w, "detail", ev->detail, ev->detail_len);
-        } else if (ev->balance.market[0]) {
-            json_add_obj(&w, "detail");
-            json_add_str(&w, "m", ev->balance.market);
-            json_add_uint(&w, "i", ev->balance.order_id);
-            json_add_uint(&w, "d", ev->balance.deal_id);
-            json_end_obj(&w);
-        }
-        json_end_obj(&w);
+        text_balance(&w, data);
         break;
     default:
         return;
@@ -263,7 +285,7 @@ static void on_task(nw_exe *e, void *data, size_t size)
     size_t len;
     const char *text = json_writer_data(&w, &len);
     if (text == NULL) {
-        log_error("message: can't make the text of an event of type %u: %d", ev->type, json_writer_error(&w));
+        log_error("message: can't make the text of an event of type %u: %d", type, json_writer_error(&w));
         return;
     }
     dlog(log, "%.*s", (int)len, text);

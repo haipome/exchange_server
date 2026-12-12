@@ -69,7 +69,7 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
     memset(&t, 0, sizeof(t));
     t.type = TASK_MARKET_STATUS;
     t.market = m;
-    t.status.status = strcmp(argv[1], "suspend") == 0 ? MARKET_STATUS_SUSPENDED : MARKET_STATUS_NORMAL;
+    t.status = strcmp(argv[1], "suspend") == 0 ? MARKET_STATUS_SUSPENDED : MARKET_STATUS_NORMAL;
     if (writer_post(0, &t, sizeof(t)) < 0) {
         nw_cli_printf(ses, "the writer is busy, try again\n");
         return;

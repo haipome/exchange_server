@@ -22,78 +22,109 @@
 static nw_exe **writers;
 
 /*
- * Writers.
+ * The requests: a function each, which replies.
  */
 
-static void do_funds(const me_task *t)
+static void reply_funds(const me_task *t, int ret)
 {
-    int ret;
-    if (t->command == CMD_ASSET_UPDATE) {
-        char detail[ME_TASK_TAIL_MAX + 1];
-        memcpy(detail, t->tail, t->tail_len);
-        detail[t->tail_len] = '\0';
-        ret = funds_update(t->user_id, t->asset, t->funds.business, t->funds.business_id,
-                t->funds.amount, t->tail_len ? detail : NULL);
-    } else {
-        ret = funds_lock(t->command == CMD_ASSET_LOCK ? FUNDS_LOCK : FUNDS_UNLOCK, t->user_id, t->asset,
-                t->funds.business, t->funds.business_id, t->funds.amount);
-    }
     if (ret)
         reply_error(t, ret);
     else
         reply_success(t);
 }
 
-static void do_order(const me_task *t)
+static void do_asset_update(const me_task *t)
+{
+    char detail[ME_TASK_TAIL_MAX + 1];
+    memcpy(detail, t->tail, t->tail_len);
+    detail[t->tail_len] = '\0';
+    reply_funds(t, funds_update(t->user_id, t->asset, t->business, t->business_id, t->amount,
+                t->tail_len ? detail : NULL));
+}
+
+static void do_asset_lock(const me_task *t, uint32_t kind)
+{
+    reply_funds(t, funds_lock(kind, t->user_id, t->asset, t->business, t->business_id, t->amount));
+}
+
+/* an order request: under the write lock of its market, the reply written
+ * after the lock is let go */
+static void reply_order_result(const me_task *t, int ret, const order_t *result)
+{
+    if (ret)
+        reply_error(t, ret);
+    else
+        reply_order(t, result);
+}
+
+static void do_put_limit(const me_task *t)
 {
     order_t result;
-    int ret;
     market_lock_write(t->market);
-    if (t->command == CMD_ORDER_PUT_LIMIT)
-        ret = match_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price,
-                t->put.source, t->put.option, &result);
-    else
-        ret = match_cancel(t->market, t->user_id, t->order.order_id, &result);
+    int ret = match_put_limit(t->market, t->user_id, t->side, t->amount, t->price, t->source, t->option, &result);
     market_unlock(t->market);
+    reply_order_result(t, ret, &result);
+}
 
-    /* the reply is written after the lock is let go */
-    if (ret) {
-        reply_error(t, ret);
-        return;
+static void do_cancel(const me_task *t)
+{
+    order_t result;
+    market_lock_write(t->market);
+    int ret = match_cancel(t->market, t->user_id, t->order_id, &result);
+    market_unlock(t->market);
+    reply_order_result(t, ret, &result);
+}
+
+static void do_request(const me_task *t)
+{
+    switch (t->command) {
+    case CMD_ASSET_UPDATE:
+        do_asset_update(t);
+        break;
+    case CMD_ASSET_LOCK:
+        do_asset_lock(t, FUNDS_LOCK);
+        break;
+    case CMD_ASSET_UNLOCK:
+        do_asset_lock(t, FUNDS_UNLOCK);
+        break;
+    case CMD_ORDER_PUT_LIMIT:
+        do_put_limit(t);
+        break;
+    case CMD_ORDER_CANCEL:
+        do_cancel(t);
+        break;
+    default:
+        reply_error(t, ERR_METHOD_NOT_FOUND);
+        break;
     }
-    reply_order(t, &result);
+}
+
+/*
+ * The work of the server.
+ */
+
+static void do_market_status(const me_task *t)
+{
+    market_lock_write(t->market);
+    market_set_status(t->market, t->status);
+    market_unlock(t->market);
 }
 
 static void on_writer_task(nw_exe *exe, void *data, size_t size)
 {
-    me_task *t = data;
+    const me_task *t = data;
     switch (t->type) {
     case TASK_REQUEST:
-        switch (t->command) {
-        case CMD_ASSET_UPDATE:
-        case CMD_ASSET_LOCK:
-        case CMD_ASSET_UNLOCK:
-            do_funds(t);
-            break;
-        case CMD_ORDER_PUT_LIMIT:
-        case CMD_ORDER_CANCEL:
-            do_order(t);
-            break;
-        default:
-            reply_error(t, ERR_METHOD_NOT_FOUND);
-            break;
-        }
+        do_request(t);
         break;
     case TASK_FLUSH:
-        binlog_flush_thread(t->flush.round, t->flush.final);
+        binlog_flush_thread(t->round, t->final);
         break;
     case TASK_SNAPSHOT:
         snapshot_barrier();
         break;
     case TASK_MARKET_STATUS:
-        market_lock_write(t->market);
-        market_set_status(t->market, t->status.status);
-        market_unlock(t->market);
+        do_market_status(t);
         break;
     default:
         break;
@@ -163,8 +194,8 @@ void writer_flush_round(bool final)
     me_task t;
     memset(&t, 0, sizeof(t));
     t.type = TASK_FLUSH;
-    t.flush.round = ++round;
-    t.flush.final = final;
+    t.round = ++round;
+    t.final = final;
     writer_post_all(&t);
 }
 

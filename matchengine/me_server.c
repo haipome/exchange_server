@@ -126,21 +126,14 @@ static int hub_send(const me_task *task, uint32_t kind, int code, const order_t 
     return rpc_hub_send(svr, task->ses_id, &r, size);
 }
 
-static void on_hub_send(nw_ses *ses, const void *data, size_t size)
+/* a reply without error: its result written by `result` */
+static void success_to(nw_ses *ses, const hub_reply *r, void (*result)(json_writer *w, const hub_reply *r))
 {
-    const hub_reply *r = data;
-    if (r->kind == HUB_ERROR) {
-        error_to(ses->id, r->command, r->sequence, r->req_id, r->code);
-        return;
-    }
     json_writer *w = thread_writer();
     json_begin_obj(w);
     json_add_null(w, "error");
     json_put_key(w, "result");
-    if (r->kind == HUB_ORDER)
-        write_order(w, &r->order);
-    else
-        json_put_str(w, "success");
+    result(w, r);
     json_add_uint(w, "id", r->req_id);
     json_end_obj(w);
     size_t len;
@@ -156,6 +149,34 @@ static void on_hub_send(nw_ses *ses, const void *data, size_t size)
     pkg.body = (void *)text;
     pkg.body_size = (uint32_t)len;
     rpc_send(ses, &pkg);
+}
+
+static void result_success(json_writer *w, const hub_reply *r)
+{
+    json_put_str(w, "success");
+}
+
+static void result_order(json_writer *w, const hub_reply *r)
+{
+    write_order(w, &r->order);
+}
+
+static void on_hub_send(nw_ses *ses, const void *data, size_t size)
+{
+    const hub_reply *r = data;
+    switch (r->kind) {
+    case HUB_ERROR:
+        error_to(ses->id, r->command, r->sequence, r->req_id, r->code);
+        break;
+    case HUB_SUCCESS:
+        success_to(ses, r, result_success);
+        break;
+    case HUB_ORDER:
+        success_to(ses, r, result_order);
+        break;
+    default:
+        break;
+    }
 }
 
 void reply_error(const me_task *task, int code)
@@ -280,12 +301,12 @@ static int check_funds(const json_val *params, me_task *t, bool update)
     /* user_id, asset, business, business_id, change or amount[, detail] */
     uint64_t business_id;
     if (get_uint32(params, 0, &t->user_id) < 0 || (t->asset = get_asset(params, 1)) == NULL ||
-            get_name(params, 2, t->funds.business, sizeof(t->funds.business)) < 0 ||
+            get_name(params, 2, t->business, sizeof(t->business)) < 0 ||
             json_arr_get_uint(params, 3, &business_id) < 0 ||
-            get_dec(params, 4, t->asset->prec, &t->funds.amount) < 0)
+            get_dec(params, 4, t->asset->prec, &t->amount) < 0)
         return ERR_INVALID_ARGUMENT;
-    t->funds.business_id = business_id;
-    if (update ? dec_is_zero(t->funds.amount) : dec_sign(t->funds.amount) <= 0)
+    t->business_id = business_id;
+    if (update ? dec_is_zero(t->amount) : dec_sign(t->amount) <= 0)
         return ERR_INVALID_ARGUMENT;
     if (update) {
         const json_val *detail = json_arr_get(params, 5);
@@ -307,25 +328,89 @@ static int check_put_limit(const json_val *params, me_task *t)
     /* user_id, market, side, amount, price[, source[, option]] */
     market_t *m;
     if (get_uint32(params, 0, &t->user_id) < 0 || t->user_id == SYSTEM_USER ||
-            (m = get_market(params, 1)) == NULL || get_uint32(params, 2, &t->put.side) < 0 ||
-            (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID) ||
-            get_dec(params, 3, m->amount_prec, &t->put.amount) < 0 ||
-            get_dec(params, 4, m->price_prec, &t->put.price) < 0 ||
-            dec_sign(t->put.amount) <= 0 || dec_sign(t->put.price) <= 0)
+            (m = get_market(params, 1)) == NULL || get_uint32(params, 2, &t->side) < 0 ||
+            (t->side != MARKET_ORDER_SIDE_ASK && t->side != MARKET_ORDER_SIDE_BID) ||
+            get_dec(params, 3, m->amount_prec, &t->amount) < 0 ||
+            get_dec(params, 4, m->price_prec, &t->price) < 0 ||
+            dec_sign(t->amount) <= 0 || dec_sign(t->price) <= 0)
         return ERR_INVALID_ARGUMENT;
     t->market = m;
     if (json_arr_size(params) > 5 && !json_is_null(json_arr_get(params, 5)) &&
-            get_name(params, 5, t->put.source, sizeof(t->put.source)) < 0)
+            get_name(params, 5, t->source, sizeof(t->source)) < 0)
         return ERR_INVALID_ARGUMENT;
-    if (json_arr_size(params) > 6 && get_uint32(params, 6, &t->put.option) < 0)
+    if (json_arr_size(params) > 6 && get_uint32(params, 6, &t->option) < 0)
         return ERR_INVALID_ARGUMENT;
-    if (dec_cmp(t->put.amount, m->min_amount) < 0)
+    if (dec_cmp(t->amount, m->min_amount) < 0)
         return ERR_AMOUNT_TOO_SMALL;
     /* the amount in the stock, and the value in the money, stay far from
      * an overflow: nothing that follows can make one */
     dec_t stock, value;
-    if (dec_rescale(&stock, t->put.amount, m->stock->prec, DEC_ROUND_DOWN) < 0 || stock.coef > ME_MAX_COEF ||
-            dec_mul(&value, t->put.price, t->put.amount, m->money->prec, DEC_ROUND_UP) < 0 || value.coef > ME_MAX_COEF)
+    if (dec_rescale(&stock, t->amount, m->stock->prec, DEC_ROUND_DOWN) < 0 || stock.coef > ME_MAX_COEF ||
+            dec_mul(&value, t->price, t->amount, m->money->prec, DEC_ROUND_UP) < 0 || value.coef > ME_MAX_COEF)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+static int check_asset_query(const json_val *params, me_task *t)
+{
+    /* user_id[, asset ...] */
+    if (get_uint32(params, 0, &t->user_id) < 0)
+        return ERR_INVALID_ARGUMENT;
+    size_t n = json_arr_size(params) - 1;
+    if (n * sizeof(uint32_t) > ME_TASK_TAIL_MAX)
+        return ERR_INVALID_ARGUMENT;
+    uint32_t *ids = (uint32_t *)t->tail;
+    for (size_t i = 0; i < n; i++) {
+        const asset_t *a = get_asset(params, i + 1);
+        if (a == NULL)
+            return ERR_INVALID_ARGUMENT;
+        ids[i] = a->id;
+    }
+    t->count = (uint32_t)n;
+    t->tail_len = (uint32_t)(n * sizeof(uint32_t));
+    return 0;
+}
+
+static int check_cancel(const json_val *params, me_task *t)
+{
+    /* user_id, market, order_id */
+    if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
+            json_arr_get_uint(params, 2, &t->order_id) < 0)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+static int check_depth(const json_val *params, me_task *t)
+{
+    /* market, limit */
+    if ((t->market = get_market(params, 0)) == NULL || get_uint32(params, 1, &t->limit) < 0 ||
+            t->limit == 0 || t->limit > 1000)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+static int check_pending(const json_val *params, me_task *t)
+{
+    /* user_id, market, offset, limit */
+    if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
+            json_arr_get_uint(params, 2, &t->offset) < 0 || get_uint32(params, 3, &t->limit) < 0 ||
+            t->limit == 0 || t->limit > 100)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+static int check_pending_detail(const json_val *params, me_task *t)
+{
+    /* market, order_id */
+    if ((t->market = get_market(params, 0)) == NULL || json_arr_get_uint(params, 1, &t->order_id) < 0)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+static int check_market_status(const json_val *params, me_task *t)
+{
+    /* market */
+    if ((t->market = get_market(params, 0)) == NULL)
         return ERR_INVALID_ARGUMENT;
     return 0;
 }
@@ -396,7 +481,7 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     }
 
     int ret = 0;
-    bool write = false;
+    bool write = false;     /* to a writer, by user; else to a reader */
     switch (pkg->command) {
     case CMD_ASSET_LIST:
         reply_asset_list(t);
@@ -404,30 +489,9 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     case CMD_MARKET_LIST:
         reply_market_list(t);
         goto out;
-    case CMD_ASSET_QUERY: {
-        /* user_id[, asset ...] */
-        if (get_uint32(params, 0, &t->user_id) < 0) {
-            ret = ERR_INVALID_ARGUMENT;
-            break;
-        }
-        size_t n = json_arr_size(params) - 1;
-        if (n * sizeof(uint32_t) > ME_TASK_TAIL_MAX) {
-            ret = ERR_INVALID_ARGUMENT;
-            break;
-        }
-        uint32_t *ids = (uint32_t *)t->tail;
-        for (size_t i = 0; i < n; i++) {
-            const asset_t *a = get_asset(params, i + 1);
-            if (a == NULL) {
-                ret = ERR_INVALID_ARGUMENT;
-                break;
-            }
-            ids[i] = a->id;
-        }
-        t->query.count = (uint32_t)n;
-        t->tail_len = (uint32_t)(n * sizeof(uint32_t));
+    case CMD_ASSET_QUERY:
+        ret = check_asset_query(params, t);
         break;
-    }
     case CMD_ASSET_UPDATE:
         ret = check_funds(params, t, true);
         write = true;
@@ -442,35 +506,20 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
         write = true;
         break;
     case CMD_ORDER_CANCEL:
-        /* user_id, market, order_id */
-        if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
-                json_arr_get_uint(params, 2, &t->order.order_id) < 0)
-            ret = ERR_INVALID_ARGUMENT;
+        ret = check_cancel(params, t);
         write = true;
         break;
     case CMD_ORDER_DEPTH:
-        /* market, limit */
-        if ((t->market = get_market(params, 0)) == NULL || get_uint32(params, 1, &t->depth.limit) < 0 ||
-                t->depth.limit == 0 || t->depth.limit > 1000)
-            ret = ERR_INVALID_ARGUMENT;
+        ret = check_depth(params, t);
         break;
     case CMD_ORDER_PENDING:
-        /* user_id, market, offset, limit */
-        if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
-                json_arr_get_uint(params, 2, &t->pending.offset) < 0 ||
-                json_arr_get_uint(params, 3, &t->pending.limit) < 0 ||
-                t->pending.limit == 0 || t->pending.limit > 100)
-            ret = ERR_INVALID_ARGUMENT;
+        ret = check_pending(params, t);
         break;
     case CMD_ORDER_PENDING_DETAIL:
-        /* market, order_id */
-        if ((t->market = get_market(params, 0)) == NULL || json_arr_get_uint(params, 1, &t->order.order_id) < 0)
-            ret = ERR_INVALID_ARGUMENT;
+        ret = check_pending_detail(params, t);
         break;
     case CMD_MARKET_STATUS:
-        /* market */
-        if ((t->market = get_market(params, 0)) == NULL)
-            ret = ERR_INVALID_ARGUMENT;
+        ret = check_market_status(params, t);
         break;
     default:
         ret = ERR_METHOD_NOT_FOUND;

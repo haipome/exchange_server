@@ -130,7 +130,18 @@ int funds_lock(uint32_t type, uint32_t user_id, const asset_t *asset, const char
         dict_mt_delete_locked(dict_funds, e);
         return ERR_INTERNAL;
     }
-    int ret = type == FUNDS_LOCK ? balance_lock(&u, asset, amount) : balance_unlock_asset(&u, asset, amount);
+    int ret;
+    switch (type) {
+    case FUNDS_LOCK:
+        ret = balance_lock(&u, asset, amount);
+        break;
+    case FUNDS_UNLOCK:
+        ret = balance_unlock_asset(&u, asset, amount);
+        break;
+    default:
+        ret = -2;   /* not a type: an internal error */
+        break;
+    }
     if (ret == 0)
         binlog_funds(&key, now);
     balance_unlock(&u);
