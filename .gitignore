@@ -2,7 +2,11 @@
 *.a
 *.d
 build/
-utils/test/
+utils/test/*
+!utils/test/*.c
+!utils/test/*.h
+!utils/test/*.py
+!utils/test/makefile
 matchengine/matchengine
 test/__pycache__/
 test/me_bench

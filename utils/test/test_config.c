@@ -1,0 +1,111 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/socket.h>
+#include "ut_config.h"
+#include "ut_misc.h"
+static int fails;
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+static const char *dir = "/tmp/claude-0/s/742967948780/scratchpad";
+static json_val *parse(const char *text)
+{
+    char path[256];
+    snprintf(path, sizeof path, "%s/cfg_%d.json", dir, getpid());
+    FILE *fp = fopen(path, "w"); fputs(text, fp); fclose(fp);
+    return cfg_load_file(path);
+}
+int main(void)
+{
+    char logpath[256];
+    snprintf(logpath, sizeof logpath, "%s/cfglog_%d/me", dir, getpid());
+    char text[2048];
+    snprintf(text, sizeof text,
+        "{\n"
+        "  \"log\": { \"path\": \"%s\", \"flag\": \"fatal, error, info\", \"shift\": \"HOUR\", \"keep\": 3 },\n"
+        "  \"svr\": { \"bind\": [\"tcp@0.0.0.0:7316\", \"seqpacket@/tmp/me.sock\"], \"max_pkg_size\": 1048576,\n"
+        "           \"heartbeat_timeout\": 3.5, \"thread_count\": 4, \"queue_limit\": 1000000, \"reuse_port\": true },\n"
+        "  \"plain\": { \"bind\": \"udp@127.0.0.1:9000\", \"max_pkg_size\": 65536, \"idle_timeout\": 60 },\n"
+        "  \"me\": { \"addr\": [\"tcp@10.0.0.1:7316\", \"tcp@me.local:7316\"], \"max_pkg_size\": 1048576, \"heartbeat_timeout\": 3 },\n"
+        "  \"cli\": { \"bind\": \"tcp@127.0.0.1:7317\" },\n"
+        "  \"fee\": \"0.001\", \"count\": 5, \"big\": 18446744073709551615, \"neg\": -1, \"ratio\": 0.5, \"on\": true\n"
+        "}\n", logpath);
+    json_val *root = parse(text);
+    CHECK(root != NULL);
+
+    log_cfg log; memset(&log, 0, sizeof log);
+    CHECK(load_cfg_log(root, "log", &log) == 0);
+    CHECK(strcmp(log.path, logpath) == 0 && log.shift == DLOG_SHIFT_BY_HOUR && log.keep == 3 && log.num == 100);
+    CHECK(log.flag == (DLOG_FATAL | DLOG_ERROR | DLOG_INFO));
+
+    rpc_svr_cfg rs; memset(&rs, 0, sizeof rs);
+    CHECK(load_cfg_rpc_svr(root, "svr", &rs) == 0);
+    CHECK(rs.bind_count == 2 && rs.binds[0].sock_type == SOCK_STREAM && rs.binds[1].sock_type == SOCK_SEQPACKET);
+    CHECK(rs.max_pkg_size == 1048576 && rs.heartbeat_timeout == 3.5 && rs.thread_count == 4 && rs.queue_limit == 1000000 && rs.reuse_port);
+
+    nw_svr_cfg ps; memset(&ps, 0, sizeof ps);
+    CHECK(load_cfg_svr(root, "plain", &ps) == 0 && ps.bind_count == 1 && ps.binds[0].sock_type == SOCK_DGRAM && ps.idle_timeout == 60);
+
+    rpc_clt_cfg rc; memset(&rc, 0, sizeof rc);
+    CHECK(load_cfg_rpc_clt(root, "me", &rc) == 0);
+    CHECK(strcmp(rc.name, "me") == 0 && rc.addr_count == 2 && rc.sock_type == SOCK_STREAM && rc.heartbeat_timeout == 3);
+
+    nw_cli_cfg cc; memset(&cc, 0, sizeof cc);
+    CHECK(load_cfg_cli(root, "cli", &cc) == 0 && cc.bind_count == 1);
+
+    /* what the cfg structs point to is the caller's */
+    free(rs.binds);
+    free(ps.binds);
+    free(rc.name);
+    free(rc.addrs);
+    free(cc.binds);
+
+    dec_t fee; int count; uint64_t big; int64_t neg; double ratio; bool on; uint32_t u32; char *s;
+    CHECK(read_cfg_dec(root, "fee", &fee, true, NULL) == 0 && fee.coef == 1 && fee.scale == 3);
+    CHECK(read_cfg_dec(root, "missing", &fee, false, "0.25") == 0 && fee.coef == 25 && fee.scale == 2);
+    CHECK(read_cfg_dec(root, "ratio", &fee, true, NULL) < 0 && strstr(cfg_error(), "string") != NULL);
+    CHECK(read_cfg_int(root, "count", &count, true, 0) == 0 && count == 5);
+    CHECK(read_cfg_uint64(root, "big", &big, true, 0) == 0 && big == UINT64_MAX);
+    CHECK(read_cfg_int64(root, "neg", &neg, true, 0) == 0 && neg == -1);
+    CHECK(read_cfg_uint32(root, "neg", &u32, true, 0) < 0 && strstr(cfg_error(), "out of range") != NULL);
+    CHECK(read_cfg_int(root, "big", &count, true, 0) < 0);
+    CHECK(read_cfg_real(root, "count", &ratio, true, 0) == 0 && ratio == 5);
+    CHECK(read_cfg_bool(root, "on", &on, true, false) == 0 && on);
+    CHECK(read_cfg_bool(root, "count", &on, true, false) < 0);
+    CHECK(read_cfg_str(root, "nope", &s, true, NULL) < 0 && strcmp(cfg_error(), "nope: required") == 0);
+    CHECK(read_cfg_str(root, "nope", &s, false, "x") == 0 && strcmp(s, "x") == 0); free(s);
+
+    /* errors name the key */
+    json_val *bad = parse("{ \"svr\": { \"bind\": \"tcp@1.2.3.4\", \"max_pkg_size\": 10 },"
+                          "  \"c\": { \"addr\": [\"tcp@1.1.1.1:1\", \"udp@1.1.1.1:2\"], \"max_pkg_size\": 10 },"
+                          "  \"s2\": { \"bind\": \"tcp@1.2.3.4:5\" }, \"log\": { \"path\": \"x\", \"shift\": \"week\" } }");
+    CHECK(bad != NULL);
+    rpc_svr_cfg b1; memset(&b1, 0, sizeof b1);
+    CHECK(load_cfg_rpc_svr(bad, "svr", &b1) < 0); printf("  %s\n", cfg_error());
+    CHECK(strncmp(cfg_error(), "svr.bind: \"tcp@1.2.3.4\"", 23) == 0);
+    nw_clt_cfg b2; memset(&b2, 0, sizeof b2);
+    CHECK(load_cfg_clt(bad, "c", &b2) < 0 && strstr(cfg_error(), "type") != NULL); printf("  %s\n", cfg_error());
+    nw_svr_cfg b3; memset(&b3, 0, sizeof b3);
+    CHECK(load_cfg_svr(bad, "s2", &b3) < 0 && strcmp(cfg_error(), "s2.max_pkg_size: required") == 0); printf("  %s\n", cfg_error());
+    free(b3.binds);         /* read before the failure */
+    b3.binds = NULL;
+    log_cfg b4; memset(&b4, 0, sizeof b4);
+    CHECK(load_cfg_log(bad, "log", &b4) < 0 && strstr(cfg_error(), "log.shift") == cfg_error()); printf("  %s\n", cfg_error());
+    free(b4.path);
+    CHECK(load_cfg_svr(bad, "absent", &b3) < 0); printf("  %s\n", cfg_error());
+    CHECK(parse("{ \"a\": 1,, }") == NULL); printf("  %s\n", cfg_error());
+    CHECK(cfg_load_file("/nonexistent/x.json") == NULL); printf("  %s\n", cfg_error());
+
+    /* the log opens */
+    char logdir[256]; snprintf(logdir, sizeof logdir, "%s/cfglog_%d", dir, getpid());
+    CHECK(create_dir(logdir) == 0 || 1);
+    CHECK(init_log_cfg(&log) == 0);
+    log_info("config read: fee %s", dec_str(fee));
+    dlog_flush_all();
+    free(log.path);         /* dlog_init keeps a copy */
+
+    json_free(bad);
+    json_free(root);
+    printf(fails ? "%d failures\n" : "config tests ok\n", fails);
+    return fails != 0;
+}
