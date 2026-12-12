@@ -3,6 +3,11 @@
  * several connections, each with a window of requests in flight.
  *
  *     me_bench <host> <port> <connections> <seconds> [window] [users] [cross%] [markets] [depth]
+ *              [hot%] [depth_other]
+ *
+ * hot%: the share of the orders that go to the first market (BTCUSDT), the
+ * rest spread evenly on the others; without it, all markets alike.
+ * depth_other: the depth of the markets but the first (depth by default).
  *
  * depth: the resting orders to keep on each side of each market (0, the
  * default: never cancel). Each connection keeps its share: once it has
@@ -50,6 +55,8 @@ static int port, conns, seconds, window = 100, users = 10000;
 static int cross = -1;      /* percent of orders that cross, -1: prices around the middle */
 static int nmarkets = 1;
 static int depth;           /* resting orders a side of a market, 0: no cancels */
+static int depth_other = -1;    /* of the markets but the first, -1: as depth */
+static int hot = -1;        /* percent of orders to the first market, -1: even */
 static volatile double measure_from;    /* counted from then on */
 
 /* the markets: middle price in cents, amount decimals, amount range in
@@ -257,6 +264,16 @@ static int parse_order(const char *body, size_t len, uint64_t *id, int *rests)
     return 0;
 }
 
+/* the market of the next order */
+static int pick_market(uint64_t *seed)
+{
+    if (hot < 0 || nmarkets == 1)
+        return (int)(rnd(seed) % (uint32_t)nmarkets);
+    if (rnd(seed) % 100 < (uint32_t)hot)
+        return 0;
+    return 1 + (int)(rnd(seed) % (uint32_t)(nmarkets - 1));
+}
+
 /* one connection: keep `window` requests in flight */
 static void *worker(void *arg)
 {
@@ -268,6 +285,7 @@ static void *worker(void *arg)
     inflight *fl = calloc(ring, sizeof(inflight));
     side_book (*books)[2] = calloc((size_t)nmarkets, sizeof(*books));
     size_t share = depth ? ((size_t)depth + (size_t)conns - 1) / (size_t)conns : 0;
+    size_t share_other = depth ? ((size_t)depth_other + (size_t)conns - 1) / (size_t)conns : 0;
     char *out = malloc((size_t)window * 1024 + 1024);
     size_t out_len = 0;
     uint32_t seq = 0;
@@ -276,14 +294,14 @@ static void *worker(void *arg)
 
     /* the next request, added to out */
     #define NEXT_REQUEST(t) do {                                                    \
-        int mk_ = (int)(rnd(&seed) % (uint32_t)nmarkets);                         \
+        int mk_ = pick_market(&seed);                                             \
         int sd_ = (int)(rnd(&seed) & 1);                                          \
         side_book *b_ = &books[mk_][sd_];                                         \
         inflight *f_ = &fl[++seq % ring];                                         \
         f_->sent = (t);                                                           \
         f_->market = (uint16_t)mk_;                                               \
         f_->side = (uint8_t)sd_;                                                  \
-        if (share && b_->count > share) {                                         \
+        if (share && b_->count > (mk_ ? share_other : share)) {                   \
             size_t k_ = rnd(&seed) % b_->count;                                   \
             resting o_ = b_->items[k_];                                           \
             b_->items[k_] = b_->items[--b_->count];                               \
@@ -402,6 +420,12 @@ int main(int argc, char *argv[])
     }
     if (argc > 9)
         depth = atoi(argv[9]);
+    if (argc > 10)
+        hot = atoi(argv[10]);
+    if (argc > 11)
+        depth_other = atoi(argv[11]);
+    if (depth_other < 0)
+        depth_other = depth;
 
     /* money for every user, in flight too */
     int fd = connect_to();
@@ -499,7 +523,7 @@ int main(int argc, char *argv[])
         const char *o = memmem(rb, len, "\"orders\":", 9);
         uint64_t cnt = o ? strtoull(o + 9, NULL, 10) : 0;
         total_resting += cnt;
-        if (nmarkets <= 8)
+        if (nmarkets <= 8 || k == 0)
             printf("%s: %llu resting orders\n", markets[k].name, (unsigned long long)cnt);
     }
     printf("%d markets, %llu resting orders in all\n", nmarkets, (unsigned long long)total_resting);
