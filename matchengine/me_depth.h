@@ -35,7 +35,7 @@ typedef struct depth_level {
 typedef struct depth_snap {
     uint64_t    version;        /* of the book it was made of */
     double      time;           /* when it was made, seconds since 1970 */
-    double      made;           /* the same, on the monotonic clock */
+    double      made;           /* the same, on the monotonic clock (nw_loop_monotonic) */
     uint32_t    refs;
     uint32_t    nasks;
     uint32_t    nbids;

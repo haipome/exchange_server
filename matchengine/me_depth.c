@@ -4,20 +4,13 @@
 
 # include <stdlib.h>
 # include <string.h>
-# include <time.h>
 
 # include "me_depth.h"
 # include "me_match.h"
 # include "me_config.h"
 # include "ut_misc.h"
+# include "nw_loop.h"
 # include "ut_log.h"
-
-static double monotonic(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-}
 
 /* the snapshot there, with a reference */
 static depth_snap *current(market_t *m)
@@ -92,7 +85,7 @@ static depth_snap *make(market_t *m)
         return NULL;
     s->version = version;
     s->time = current_timestamp();
-    s->made = monotonic();
+    s->made = nw_loop_monotonic();
     s->refs = 1;
     s->nasks = (uint32_t)na;
     s->nbids = (uint32_t)nb;
@@ -122,7 +115,7 @@ depth_snap *depth_get(market_t *m)
     depth_snap *s = current(m);
     if (s) {
         uint64_t version = __atomic_load_n(&m->book_version, __ATOMIC_ACQUIRE);
-        if (s->version == version || monotonic() - s->made < settings.depth_refresh_ms / 1000.0)
+        if (s->version == version || nw_loop_monotonic() - s->made < settings.depth_refresh_ms / 1000.0)
             return s;
     }
     depth_snap *fresh = make(m);
