@@ -62,6 +62,14 @@ static void on_signal(int signum, void *privdata)
     nw_loop_break();
 }
 
+/* a start that can't go on: said in the log, which is written out */
+static int fail(const char *what)
+{
+    log_fatal("%s", what);
+    dlog_flush_all();
+    return EXIT_FAILURE;
+}
+
 static int init_log(void)
 {
     char *copy = strdup(settings.log.path);
@@ -80,47 +88,49 @@ int main(int argc, char *argv[])
         fprintf(stderr, "usage: %s <config.json>\n", argv[0]);
         return EXIT_FAILURE;
     }
-    if (init_config(argv[1]) < 0 || init_log() < 0)
+    /* no log yet: these two say why on stderr */
+    if (init_config(argv[1]) < 0)
+        return EXIT_FAILURE;
+    if (init_log() < 0)
         return EXIT_FAILURE;
     /* a crash writes out the logs and its stack before the process ends */
-    if (signal_crash_init(dlog_default, NULL) < 0) {
-        log_fatal("the handlers of a crash can't be set");
-        return EXIT_FAILURE;
-    }
+    if (signal_crash_init(dlog_default, NULL) < 0)
+        return fail("the handlers of a crash can't be set");
     rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     /* before any thread sends: inside the network of the exchange TCP's own
      * check is enough, the crc32 of every packet costs both sides */
     rpc_set_checksum(settings.rpc_checksum);
     log_vip("matchengine starting");
 
-    if (init_asset(settings.assets_path) < 0 || init_market(settings.markets_path) < 0 ||
-            init_fee(settings.fee_path) < 0) {
-        log_fatal("configuration of assets, markets or fees: see stderr");
-        return EXIT_FAILURE;
-    }
-    if (init_balance() < 0 || init_funds() < 0) {
-        log_fatal("out of memory");
-        return EXIT_FAILURE;
-    }
+    if (init_asset(settings.assets_path) < 0)
+        return fail("assets: see stderr");
+    if (init_market(settings.markets_path) < 0)
+        return fail("markets: see stderr");
+    if (init_fee(settings.fee_path) < 0)
+        return fail("fees: see stderr");
+    if (init_balance() < 0)
+        return fail("balances: out of memory");
+    if (init_funds() < 0)
+        return fail("business ids: out of memory");
     nw_loop_init();
     signal_ignore_pipe();
 
-    if (restore_state() < 0) {
-        log_fatal("the state can't be restored");
-        dlog_flush_all();
-        return EXIT_FAILURE;
-    }
-    if (init_message() < 0 || init_binlog() < 0 || init_writer() < 0 || init_reader() < 0 ||
-            init_snapshot() < 0) {
-        log_fatal("threads can't be started");
-        dlog_flush_all();
-        return EXIT_FAILURE;
-    }
-    if (init_server() < 0 || init_cli() < 0) {
-        log_fatal("rpc or cli can't listen");
-        dlog_flush_all();
-        return EXIT_FAILURE;
-    }
+    if (restore_state() < 0)
+        return fail("the state can't be restored");
+    if (init_message() < 0)
+        return fail("the output can't be started");
+    if (init_binlog() < 0)
+        return fail("the binlog can't be started");
+    if (init_writer() < 0)
+        return fail("the writers can't be started");
+    if (init_reader() < 0)
+        return fail("the readers can't be started");
+    if (init_snapshot() < 0)
+        return fail("the snapshots can't be started");
+    if (init_server() < 0)
+        return fail("rpc can't listen");
+    if (init_cli() < 0)
+        return fail("cli can't listen");
 
     nw_timer_set(&flush_timer, settings.binlog_flush_interval, true, on_flush, NULL);
     nw_timer_start(&flush_timer);
