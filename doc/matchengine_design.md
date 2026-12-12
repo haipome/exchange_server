@@ -166,7 +166,7 @@ binlog 线程 × 1（nw_exe）         刷新、归并、写文件
 ```
 
 - 队列满时（`nw_exe_add` 返回 -1）立即回"服务忙"，不排队等待。
-- 回包编码在 IO 线程上做：写线程、读线程通过 `rpc_hub_send` 交出结果（订单、余额的结构体或 packf 打包的数据），`on_hub_send` 里编码成 JSON 再 `rpc_send`。市场锁内不生成 JSON。
+- 回包编码在 IO 线程上做：写线程、读线程通过 `rpc_hub_send` 交出结果（订单、余额的结构体或 ut_pack 打包的数据），`on_hub_send` 里编码成 JSON 再 `rpc_send`。市场锁内不生成 JSON。
 
 ---
 
@@ -360,7 +360,7 @@ typedef struct order_t {
 | 去重表新增 | user_id、asset_id、business、business_id、时间 |
 | 全局数据 | 订单号、成交号计数器 |
 
-每条记录带全局序号（原子递增，在持有对应资产锁或市场锁时分配）。用 `ut_packf` 序列化，`dec_t` 直接写两个 int64。
+每条记录带全局序号（原子递增，在持有对应资产锁或市场锁时分配）。用 `ut_pack` 序列化，`dec_t` 用 `pack_dec`（1 字节精度 + 8 字节系数）。
 
 ### 9.2 写入（不停顿）
 
@@ -384,7 +384,7 @@ typedef struct order_t {
 1. 主线程向所有写线程、读线程各投递一个"快照"任务，所有线程在屏障上会合（都处在请求边界、不持有任何锁）。
 2. 记录当前全局序号 S，切换 binlog 文件，`fork()`。
 3. 父进程放开屏障，继续处理请求。
-4. 子进程把余额、订单、市场状态、去重表、全局计数器写成 `data_dir/snapshot/<S>.snap`（`ut_packf`），写完再改名，避免留下写了一半的文件。
+4. 子进程把余额、订单、市场状态、去重表、全局计数器写成 `data_dir/snapshot/<S>.snap`（`ut_pack`），写完再改名，避免留下写了一半的文件。
 5. 保留最近 `snapshot_keep` 个快照；早于最旧快照的 binlog 可以删除。
 
 ### 10.2 恢复
