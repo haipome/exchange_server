@@ -1,9 +1,9 @@
 /*
  * hijson - a small, clean JSON library for C.
- * See ut_hijson.h for the API. Copied from github.com/haipome/hijson at 17967e5.
+ * See ut_json.h for the API. Copied from github.com/haipome/hijson at 17967e5.
  */
 
-#include "ut_hijson.h"
+#include "ut_json.h"
 
 #include <errno.h>
 #include <float.h>
