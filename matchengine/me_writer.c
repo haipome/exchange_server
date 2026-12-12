@@ -38,13 +38,13 @@ static void do_asset_update(const me_task *t)
     char detail[ME_TASK_TAIL_MAX + 1];
     memcpy(detail, t->tail, t->tail_len);
     detail[t->tail_len] = '\0';
-    reply_funds(t, funds_update(t->user_id, t->asset, t->business, t->business_id, t->amount,
+    reply_funds(t, funds_update(t->user_id, t->asset, t->funds.business, t->funds.business_id, t->funds.amount,
                 t->tail_len ? detail : NULL));
 }
 
 static void do_asset_lock(const me_task *t, uint32_t kind)
 {
-    reply_funds(t, funds_lock(kind, t->user_id, t->asset, t->business, t->business_id, t->amount));
+    reply_funds(t, funds_lock(kind, t->user_id, t->asset, t->funds.business, t->funds.business_id, t->funds.amount));
 }
 
 /* an order request: under the write lock of its market, the reply written
@@ -61,7 +61,7 @@ static void do_put_limit(const me_task *t)
 {
     order_t result;
     market_lock_write(t->market);
-    int ret = match_put_limit(t->market, t->user_id, t->side, t->amount, t->price, t->source, t->option, &result);
+    int ret = match_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price, t->put.source, t->put.option, &result);
     market_unlock(t->market);
     reply_order_result(t, ret, &result);
 }
@@ -70,7 +70,7 @@ static void do_cancel(const me_task *t)
 {
     order_t result;
     market_lock_write(t->market);
-    int ret = match_cancel(t->market, t->user_id, t->order_id, &result);
+    int ret = match_cancel(t->market, t->user_id, t->order.order_id, &result);
     market_unlock(t->market);
     reply_order_result(t, ret, &result);
 }
@@ -106,7 +106,7 @@ static void do_request(const me_task *t)
 static void do_market_status(const me_task *t)
 {
     market_lock_write(t->market);
-    market_set_status(t->market, t->status);
+    market_set_status(t->market, t->status.status);
     market_unlock(t->market);
 }
 
@@ -118,7 +118,7 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
         do_request(t);
         break;
     case TASK_FLUSH:
-        binlog_flush_thread(t->round, t->final);
+        binlog_flush_thread(t->flush.round, t->flush.final);
         break;
     case TASK_SNAPSHOT:
         snapshot_barrier();
@@ -194,8 +194,8 @@ void writer_flush_round(bool final)
     me_task t;
     memset(&t, 0, sizeof(t));
     t.type = TASK_FLUSH;
-    t.round = ++round;
-    t.final = final;
+    t.flush.round = ++round;
+    t.flush.final = final;
     writer_post_all(&t);
 }
 

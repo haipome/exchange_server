@@ -22,10 +22,63 @@ enum {
 };
 
 /*
+ * The parameters of each kind of task, a struct each. A new command that
+ * needs parameters of its own adds a struct here and a member to the union
+ * of me_task.
+ */
+
+/* asset.update, asset.lock, asset.unlock */
+typedef struct task_funds {
+    char     business[BUSINESS_NAME_MAX_LEN + 1];
+    uint64_t business_id;
+    dec_t    amount;            /* update: the change, signed; lock, unlock: > 0 */
+} task_funds;
+
+/* order.put_limit */
+typedef struct task_put {
+    uint32_t side;
+    uint32_t option;
+    dec_t    amount;
+    dec_t    price;
+    char     source[SOURCE_MAX_LEN + 1];
+} task_put;
+
+/* order.cancel, order.pending_detail */
+typedef struct task_order {
+    uint64_t order_id;
+} task_order;
+
+/* order.depth */
+typedef struct task_depth {
+    uint32_t limit;
+} task_depth;
+
+/* order.pending */
+typedef struct task_pending {
+    uint64_t offset;
+    uint32_t limit;
+} task_pending;
+
+/* asset.query: the asset ids are in the tail */
+typedef struct task_query {
+    uint32_t count;             /* 0 for all */
+} task_query;
+
+/* TASK_FLUSH */
+typedef struct task_flush {
+    uint64_t round;
+    bool     final;             /* the last one, before the stop */
+} task_flush;
+
+/* TASK_MARKET_STATUS */
+typedef struct task_status {
+    uint32_t status;
+} task_status;
+
+/*
  * A task for a writer or a reader thread: a request, checked, as the IO
- * thread hands it over, or work of the server itself. Flat: each command
- * fills the fields it uses (see the check of each in me_server.c) and the
- * others stay zero. A new command adds the fields it needs here.
+ * thread hands it over, or work of the server itself. What every task has,
+ * then the parameters of its kind.
  */
 typedef struct me_task {
     uint32_t       type;            /* TASK_ */
@@ -36,26 +89,21 @@ typedef struct me_task {
     uint32_t       sequence;
     uint64_t       req_id;
 
-    /* the parameters of a request */
+    /* who and what, for the requests that have them */
     uint32_t       user_id;
     market_t      *market;
     const asset_t *asset;
-    uint32_t       side;            /* order.put_limit */
-    uint32_t       option;          /* order.put_limit */
-    dec_t          amount;          /* order.put_limit; asset.update: the change, signed; asset.lock, unlock */
-    dec_t          price;           /* order.put_limit */
-    char           source[SOURCE_MAX_LEN + 1];              /* order.put_limit */
-    char           business[BUSINESS_NAME_MAX_LEN + 1];     /* asset.update, lock, unlock */
-    uint64_t       business_id;     /* asset.update, lock, unlock */
-    uint64_t       order_id;        /* order.cancel, order.pending_detail */
-    uint64_t       offset;          /* order.pending */
-    uint32_t       limit;           /* order.depth, order.pending */
-    uint32_t       count;           /* asset.query: asset ids in tail, 0 for all */
 
-    /* work of the server */
-    uint64_t       round;           /* TASK_FLUSH */
-    bool           final;           /* TASK_FLUSH: the last one, before the stop */
-    uint32_t       status;          /* TASK_MARKET_STATUS */
+    union {
+        task_funds   funds;
+        task_put     put;
+        task_order   order;
+        task_depth   depth;
+        task_pending pending;
+        task_query   query;
+        task_flush   flush;
+        task_status  status;
+    };
 
     uint32_t       tail_len;
     char           tail[];          /* asset.update: detail; asset.query: asset ids */

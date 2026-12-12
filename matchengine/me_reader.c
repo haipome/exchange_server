@@ -65,9 +65,9 @@ static void do_asset_query(const me_task *t)
     const uint32_t *ids = (const uint32_t *)t->tail;
     balance_user u;
     bool found = balance_lock_read(&u, t->user_id) == 0;
-    if (t->count) {
-        list.items = calloc(t->count, sizeof(asset_balance));
-        for (uint32_t i = 0; list.items && i < t->count; i++) {
+    if (t->query.count) {
+        list.items = calloc(t->query.count, sizeof(asset_balance));
+        for (uint32_t i = 0; list.items && i < t->query.count; i++) {
             const asset_t *a = asset_get_id(ids[i]);
             list.items[list.count].asset = a;
             if (found)
@@ -111,8 +111,8 @@ static void write_levels(json_writer *w, const char *key, const depth_level *lev
 
 static void do_depth(const me_task *t)
 {
-    depth_level *asks = malloc(t->limit * sizeof(depth_level));
-    depth_level *bids = malloc(t->limit * sizeof(depth_level));
+    depth_level *asks = malloc(t->depth.limit * sizeof(depth_level));
+    depth_level *bids = malloc(t->depth.limit * sizeof(depth_level));
     if (asks == NULL || bids == NULL) {
         free(asks);
         free(bids);
@@ -120,8 +120,8 @@ static void do_depth(const me_task *t)
         return;
     }
     market_lock_read(t->market);
-    size_t na = match_depth(t->market, MARKET_ORDER_SIDE_ASK, asks, t->limit);
-    size_t nb = match_depth(t->market, MARKET_ORDER_SIDE_BID, bids, t->limit);
+    size_t na = match_depth(t->market, MARKET_ORDER_SIDE_ASK, asks, t->depth.limit);
+    size_t nb = match_depth(t->market, MARKET_ORDER_SIDE_BID, bids, t->depth.limit);
     market_unlock(t->market);
 
     json_writer *w = reply_begin();
@@ -139,13 +139,13 @@ static void do_pending(const me_task *t)
     order_t orders[100];
     size_t total;
     market_lock_read(t->market);
-    size_t n = match_pending(t->market, t->user_id, (size_t)t->offset, (size_t)t->limit, orders, &total);
+    size_t n = match_pending(t->market, t->user_id, (size_t)t->pending.offset, (size_t)t->pending.limit, orders, &total);
     market_unlock(t->market);
 
     json_writer *w = reply_begin();
     json_begin_obj(w);
-    json_add_uint(w, "offset", t->offset);
-    json_add_uint(w, "limit", t->limit);
+    json_add_uint(w, "offset", t->pending.offset);
+    json_add_uint(w, "limit", t->pending.limit);
     json_add_uint(w, "total", total);
     json_add_arr(w, "records");
     for (size_t i = 0; i < n; i++)
@@ -159,7 +159,7 @@ static void do_order_detail(const me_task *t)
 {
     order_t order;
     market_lock_read(t->market);
-    const order_t *o = match_order_get(t->market, t->order_id);
+    const order_t *o = match_order_get(t->market, t->order.order_id);
     if (o)
         order = *o;
     market_unlock(t->market);
