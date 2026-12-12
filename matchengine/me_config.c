@@ -58,6 +58,7 @@ int init_config(const char *path)
             read_cfg_uint32(root, "writer_queue", &settings.writer_queue, false, 4 << 20) < 0 ||
             read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20) < 0 ||
             read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0) < 0 ||
+            read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false) < 0 ||
             read_cfg_str(root, "assets", &assets, false, "assets.json") < 0 ||
             read_cfg_str(root, "markets", &markets, false, "markets.json") < 0 ||
             read_cfg_str(root, "fee", &fee, false, "fee.json") < 0 ||

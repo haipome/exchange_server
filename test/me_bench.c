@@ -23,8 +23,9 @@
  *                              rest even on the others (-1: all even)
  *     -S, --sweep N            orders that cross are N times bigger: each
  *                              takes about N resting orders (1)
- *     -K, --no-checksum        send packets without a checksum, which the
- *                              server then does not check
+ *     -C, --checksum           send packets with a checksum (off: the server
+ *                              then does not check them; replies with one
+ *                              are checked)
  *
  * The first four markets are BTCUSDT, ETHUSDT, BCHUSDT, LTCUSDT; past them,
  * copies of these four named BTCUSDT4, ETHUSDT5 ..., which the server must
@@ -84,7 +85,7 @@ typedef struct bench_opts {
     int         depth_other;
     int         hot;
     int         sweep;
-    bool        no_checksum;
+    bool        checksum;
 } bench_opts;
 
 static bench_opts opts = {
@@ -313,7 +314,51 @@ static unsigned order_price(const bench_market *m, uint32_t side, uint64_t *seed
     return side == 1 ? m->mid + off : m->mid - off;
 }
 
-static void body_put(char *body, size_t size, const inflight *f, uint64_t *seed)
+/*
+ * The bodies of the requests are written by hand: snprintf took half of
+ * the time of the test.
+ */
+
+static char *put_str(char *p, const char *s)
+{
+    size_t n = strlen(s);
+    memcpy(p, s, n);
+    return p + n;
+}
+
+static char *put_uint(char *p, uint64_t v)
+{
+    char tmp[20];
+    int n = 0;
+    do {
+        tmp[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (n)
+        *p++ = tmp[--n];
+    return p;
+}
+
+/* v / 10^prec with prec decimals */
+static char *put_fixed(char *p, uint64_t v, int prec)
+{
+    uint64_t scale = 1;
+    for (int i = 0; i < prec; i++)
+        scale *= 10;
+    p = put_uint(p, v / scale);
+    if (prec == 0)
+        return p;
+    *p++ = '.';
+    uint64_t frac = v % scale;
+    for (int i = prec - 1; i >= 0; i--) {
+        p[i] = (char)('0' + frac % 10);
+        frac /= 10;
+    }
+    return p + prec;
+}
+
+/* [user, "market", side, "amount", "price", "bench"] */
+static void body_put(char *body, const inflight *f, uint64_t *seed)
 {
     const bench_market *m = &markets[f->market];
     bool crossing;
@@ -321,22 +366,38 @@ static void body_put(char *body, size_t size, const inflight *f, uint64_t *seed)
     uint64_t amount = m->amin + rnd(seed) % (m->amax - m->amin + 1);
     if (crossing)
         amount *= (uint64_t)opts.sweep;
-    uint64_t scale = 1;
-    for (int i = 0; i < m->prec; i++)
-        scale *= 10;
-    snprintf(body, size, "[%u,\"%s\",%u,\"%llu.%0*llu\",\"%u.%02u\",\"bench\"]", f->user, m->name, f->side,
-            (unsigned long long)(amount / scale), m->prec, (unsigned long long)(amount % scale),
-            price / 100, price % 100);
+    char *p = body;
+    *p++ = '[';
+    p = put_uint(p, f->user);
+    p = put_str(p, ",\"");
+    p = put_str(p, m->name);
+    p = put_str(p, "\",");
+    p = put_uint(p, f->side);
+    p = put_str(p, ",\"");
+    p = put_fixed(p, amount, m->prec);
+    p = put_str(p, "\",\"");
+    p = put_fixed(p, price, 2);
+    p = put_str(p, "\",\"bench\"]");
+    *p = '\0';
 }
 
-/* takes one of the resting orders of the connection off its list */
-static void body_cancel(char *body, size_t size, inflight *f, resting_list *book, uint64_t *seed)
+/* [user, "market", order_id], with one of the resting orders of the
+ * connection, which is taken off its list */
+static void body_cancel(char *body, inflight *f, resting_list *book, uint64_t *seed)
 {
     size_t k = rnd(seed) % book->count;
     resting o = book->items[k];
     book->items[k] = book->items[--book->count];
     f->user = o.user;
-    snprintf(body, size, "[%u,\"%s\",%llu]", o.user, markets[f->market].name, (unsigned long long)o.id);
+    char *p = body;
+    *p++ = '[';
+    p = put_uint(p, o.user);
+    p = put_str(p, ",\"");
+    p = put_str(p, markets[f->market].name);
+    p = put_str(p, "\",");
+    p = put_uint(p, o.id);
+    *p++ = ']';
+    *p = '\0';
 }
 
 static void out_append(conn *c, const void *data, size_t len)
@@ -396,11 +457,11 @@ static void next_request(conn *c, double t)
     char body[256];
     switch (f->kind) {
     case REQ_PUT:
-        body_put(body, sizeof(body), f, &c->seed);
+        body_put(body, f, &c->seed);
         queue_pkg(c, CMD_ORDER_PUT_LIMIT, f->seq, body);
         break;
     case REQ_CANCEL:
-        body_cancel(body, sizeof(body), f, book, &c->seed);
+        body_cancel(body, f, book, &c->seed);
         queue_pkg(c, CMD_ORDER_CANCEL, f->seq, body);
         break;
     default:
@@ -412,17 +473,27 @@ static void next_request(conn *c, double t)
  * Replies.
  */
 
-/* the order id and whether it rests, from the result of an order */
+/* the order id and whether it rests, from the result of an order:
+ * {"error":null,"result":{"id":N, ... "left":"X", ...}, ...}. one pass,
+ * left rests if it has a digit that is not 0 */
 static int parse_order(const char *body, size_t len, uint64_t *id, bool *rests)
 {
     const char *end = body + len;
-    const char *p = memmem(body, len, "\"result\"", 8);
-    if (p == NULL || (p = memmem(p, (size_t)(end - p), "\"id\":", 5)) == NULL)
+    const char *p = memmem(body, len, "\"id\":", 5);
+    if (p == NULL)
         return -1;
-    *id = strtoull(p + 5, NULL, 10);
+    uint64_t v = 0;
+    for (p += 5; p < end && *p >= '0' && *p <= '9'; p++)
+        v = v * 10 + (uint64_t)(*p - '0');
+    *id = v;
     if ((p = memmem(p, (size_t)(end - p), "\"left\":\"", 8)) == NULL)
         return -1;
-    *rests = strtod(p + 8, NULL) != 0;
+    *rests = false;
+    for (p += 8; p < end && *p != '"'; p++)
+        if (*p >= '1' && *p <= '9') {
+            *rests = true;
+            break;
+        }
     return 0;
 }
 
@@ -860,7 +931,7 @@ static void usage(void)
         "  -D, --depth-other N      the same for the markets but the first (--depth)\n"
         "  -H, --hot PCT            percent of orders on the first market (-1: all even)\n"
         "  -S, --sweep N            orders that cross are N times bigger (1)\n"
-        "  -K, --no-checksum        send packets without a checksum\n");
+        "  -C, --checksum           send packets with a checksum (off)\n");
 }
 
 static int parse_options(int argc, char *argv[])
@@ -880,12 +951,12 @@ static int parse_options(int argc, char *argv[])
         { "depth-other", required_argument, NULL, 'D' },
         { "hot",         required_argument, NULL, 'H' },
         { "sweep",       required_argument, NULL, 'S' },
-        { "no-checksum", no_argument,       NULL, 'K' },
+        { "checksum",    no_argument,       NULL, 'C' },
         { "help",        no_argument,       NULL, '?' },
         { NULL, 0, NULL, 0 },
     };
     int ch;
-    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:u:x:m:d:D:H:S:K", longs, NULL)) != -1) {
+    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:u:x:m:d:D:H:S:C", longs, NULL)) != -1) {
         switch (ch) {
         case 'h': opts.host = optarg; break;
         case 'p': opts.port = atoi(optarg); break;
@@ -901,7 +972,7 @@ static int parse_options(int argc, char *argv[])
         case 'D': opts.depth_other = atoi(optarg); break;
         case 'H': opts.hot = atoi(optarg); break;
         case 'S': opts.sweep = atoi(optarg); break;
-        case 'K': opts.no_checksum = true; break;
+        case 'C': opts.checksum = true; break;
         default:
             usage();
             return -1;
@@ -945,8 +1016,7 @@ int main(int argc, char *argv[])
 {
     if (parse_options(argc, argv) < 0 || make_markets() < 0)
         return 1;
-    if (opts.no_checksum)
-        rpc_set_checksum(false);
+    rpc_set_checksum(opts.checksum);
 
     rpc_clt_type type;
     memset(&type, 0, sizeof(type));

@@ -98,6 +98,7 @@ exchange_server/
     "writer_queue": 4194304,
     "lock_spin_us": 20,
     "worker_spin_us": 0,
+    "rpc_checksum": false,
     "assets":    "assets.json",
     "markets":   "markets.json",
     "fee":       "fee.json",
@@ -145,6 +146,8 @@ exchange_server/
 `lock_spin_us`：市场锁被占用时，先自旋这么久（微秒）再睡眠，默认 20，0 表示直接睡眠。见第 16 节第 1 条。
 
 `worker_spin_us`：写线程、读线程的任务队列空了以后，先空转这么久（微秒）再睡眠（`nw_exe` 的 `spin_timeout`），默认 0。请求间隔小于这个值时线程不睡，省掉每个请求的唤醒，延迟更低，代价是这段时间一直占着一个核。适合独占机器、线程数不超过核数的部署。
+
+`rpc_checksum`：回包是否带 crc32，默认 false。请求带了 crc32 的照样校验，没带（为 0）的不校验。撮合引擎只在交易所内网里被访问，TCP 自身的校验已经够用；crc32 在收发两端都要算，按压测程序的测量，约占客户端 CPU 的 28%（回包是几百字节的订单 JSON）。
 
 **启动时校验**（不通过就拒绝启动，并通过 `cfg_error()` 报出具体位置）
 
