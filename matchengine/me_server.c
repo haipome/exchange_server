@@ -323,7 +323,7 @@ static int check_asset_update(const json_val *params, me_task *t)
 
 static int check_put_limit(const json_val *params, me_task *t)
 {
-    /* user_id, market, side, amount, price[, source[, option]] */
+    /* user_id, market_id, side, amount, price[, source[, option]] */
     market_t *m;
     if (get_uint32(params, 0, &t->user_id) < 0 || t->user_id == SYSTEM_USER ||
             (m = get_market(params, 1)) == NULL || get_uint32(params, 2, &t->put.side) < 0 ||
@@ -351,7 +351,7 @@ static int check_put_limit(const json_val *params, me_task *t)
 
 static int check_asset_query(const json_val *params, me_task *t)
 {
-    /* user_id[, asset ...] */
+    /* user_id[, asset_id ...] */
     if (get_uint32(params, 0, &t->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
     size_t n = json_arr_size(params) - 1;
@@ -371,7 +371,7 @@ static int check_asset_query(const json_val *params, me_task *t)
 
 static int check_cancel(const json_val *params, me_task *t)
 {
-    /* user_id, market, order_id */
+    /* user_id, market_id, order_id */
     if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
             json_arr_get_uint(params, 2, &t->order.order_id) < 0)
         return ERR_INVALID_ARGUMENT;
@@ -380,7 +380,7 @@ static int check_cancel(const json_val *params, me_task *t)
 
 static int check_depth(const json_val *params, me_task *t)
 {
-    /* market, limit */
+    /* market_id, limit */
     if ((t->market = get_market(params, 0)) == NULL || get_uint32(params, 1, &t->depth.limit) < 0 ||
             t->depth.limit == 0 || t->depth.limit > 1000)
         return ERR_INVALID_ARGUMENT;
@@ -389,7 +389,7 @@ static int check_depth(const json_val *params, me_task *t)
 
 static int check_pending(const json_val *params, me_task *t)
 {
-    /* user_id, market, offset, limit */
+    /* user_id, market_id, offset, limit */
     if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
             json_arr_get_uint(params, 2, &t->pending.offset) < 0 || get_uint32(params, 3, &t->pending.limit) < 0 ||
             t->pending.limit == 0 || t->pending.limit > 100)
@@ -399,7 +399,7 @@ static int check_pending(const json_val *params, me_task *t)
 
 static int check_pending_detail(const json_val *params, me_task *t)
 {
-    /* market, order_id */
+    /* market_id, order_id */
     if ((t->market = get_market(params, 0)) == NULL || json_arr_get_uint(params, 1, &t->order.order_id) < 0)
         return ERR_INVALID_ARGUMENT;
     return 0;
@@ -407,7 +407,7 @@ static int check_pending_detail(const json_val *params, me_task *t)
 
 static int check_market_status(const json_val *params, me_task *t)
 {
-    /* market */
+    /* market_id */
     if ((t->market = get_market(params, 0)) == NULL)
         return ERR_INVALID_ARGUMENT;
     return 0;
