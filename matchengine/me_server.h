@@ -51,6 +51,9 @@ typedef struct task_order {
 /* order.depth */
 typedef struct task_depth {
     uint32_t limit;
+    dec_t    interval;          /* the step of prices to merge into, 0 for none */
+    uint64_t version;           /* the one the asker has, if has_version */
+    bool     has_version;
 } task_depth;
 
 /* order.pending */

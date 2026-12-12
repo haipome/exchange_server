@@ -11,6 +11,7 @@
 # include "me_binlog.h"
 # include "ut_config.h"
 # include "ut_log.h"
+# include "ut_misc.h"
 
 static market_t *markets;
 static size_t    count;
@@ -91,6 +92,11 @@ static int load_one(const json_val *node, market_t *m, size_t i)
     }
 
     rwlock_init(&m->lock);
+    pthread_spin_init(&m->depth_lock, PTHREAD_PROCESS_PRIVATE);
+    /* the microseconds of now: the versions of a book never repeat across
+     * restarts, and keep growing as long as it changes less than a
+     * million times a second */
+    m->book_version = (uint64_t)(current_timestamp() * 1e6);
     m->status = MARKET_STATUS_NORMAL;
     dec_make(&m->last, 0, m->price_prec);
     if (match_init_market(m) < 0 || dict_add(by_name, m->name, m) == NULL ||

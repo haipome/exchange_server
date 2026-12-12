@@ -42,6 +42,8 @@ class Engine:
         cfg["data_dir"] = os.path.join(workdir, "data")
         cfg["binlog_flush_interval"] = 0.02
         cfg["binlog_file_size"] = 4096          # small files: rotation is tested too
+        cfg["depth_refresh_ms"] = 0             # the depth is never older than the book
+        cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
         json.dump(cfg, open(os.path.join(workdir, "config.json"), "w"))
 
     def start(self):
@@ -98,7 +100,8 @@ def state(c, users, assets, markets):
         for m in markets:
             s[("o", u, m)] = c.call(CMD_ORDER_PENDING, u, M[m], 0, 100)["records"]
     for m in markets:
-        s[("d", m)] = c.call(CMD_ORDER_DEPTH, M[m], 50)
+        d = c.call(CMD_ORDER_DEPTH, M[m], 50)
+        s[("d", m)] = (d["asks"], d["bids"])     # not the version and time: they change on a restart
     return s
 
 
@@ -156,6 +159,8 @@ def test_basic(c, eng):
     s = c.call(CMD_MARKET_STATUS, M["BTCUSDT"])
     check(s["last"] == "50000.00" and s["bid"] == "50000.00" and s["ask"] is None, f"status {s}")
 
+    test_depth(c)
+
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
         c.call(CMD_ORDER_CANCEL, 2, M["BTCUSDT"], o1["id"])
@@ -187,6 +192,41 @@ def test_basic(c, eng):
     o = c.call(CMD_ORDER_PUT_LIMIT, 2, M["ETHUSDT"], BID, "0.001", "1000", "test")
     check(o["market_id"] == M["ETHUSDT"] and o["market"] == "ETHUSDT", f"market of an order {o}")
     c.call(CMD_ORDER_CANCEL, 2, M["ETHUSDT"], o["id"])
+
+
+def test_depth(c):
+    """the version of the depth, levels merged by an interval, a side cut
+    at depth_max_orders; the orders are cancelled after"""
+    btc = M["BTCUSDT"]
+    d = c.call(CMD_ORDER_DEPTH, btc, 10)
+    check(d["version"] > 0 and d["time"] > 0, f"version and time of the depth {d}")
+    u = c.call(CMD_ORDER_DEPTH, btc, 10, None, d["version"])
+    check(u == {"version": d["version"], "time": u["time"], "unchanged": True}, f"depth unchanged {u}")
+
+    c.call(CMD_ASSET_UPDATE, 9, A["USDT"], "deposit", 90, "10000000", None)
+    c.call(CMD_ASSET_UPDATE, 9, A["BTC"], "deposit", 91, "10", None)
+    ids = []
+    for side, amount, price in ((ASK, "0.1", "50100.10"), (ASK, "0.2", "50100.90"), (ASK, "0.3", "50101.50"),
+                                (BID, "0.1", "49000.10"), (BID, "0.2", "49000.90"), (BID, "0.3", "48999.50")):
+        ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, side, amount, price, "test")["id"])
+    d2 = c.call(CMD_ORDER_DEPTH, btc, 10, None, d["version"])
+    check(d2["version"] != d["version"] and "unchanged" not in d2, "the version moves with the book")
+    m = c.call(CMD_ORDER_DEPTH, btc, 10, "1")
+    check(m["asks"] == [["50101.00", "0.300000"], ["50102.00", "0.300000"]], f"asks merged {m['asks']}")
+    check(m["bids"] == [["50000.00", "0.600000"], ["49000.00", "0.300000"], ["48999.00", "0.300000"]],
+          f"bids merged {m['bids']}")
+    m = c.call(CMD_ORDER_DEPTH, btc, 2, "100")
+    check(m["bids"] == [["50000.00", "0.600000"], ["49000.00", "0.300000"]], f"bids by 100, 2 levels {m['bids']}")  # 48999.50 goes to 48900
+
+    # a side of more than depth_max_orders (100) orders: a level that may be
+    # cut is left out
+    for i in range(120):
+        ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, BID, "0.001", "40000", "test")["id"])
+    b = c.call(CMD_ORDER_DEPTH, btc, 10)["bids"]
+    check([p for p, _ in b] == ["50000.00", "49000.90", "49000.10", "48999.50"], f"the cut level is left out {b}")
+    for oid in ids:
+        c.call(CMD_ORDER_CANCEL, 9, btc, oid)
+    check(c.call(CMD_ORDER_DEPTH, btc, 10)["bids"] == [["50000.00", "0.600000"]], "depth after the cancels")
 
 
 def test_random(c, users, rounds):

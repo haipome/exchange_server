@@ -75,6 +75,12 @@ int match_init_market(market_t *m)
     return m->asks && m->bids && m->orders && m->user_orders ? 0 : -1;
 }
 
+/* the book changed: its depth is to be made again (me_depth.h) */
+static void book_changed(market_t *m)
+{
+    __atomic_add_fetch(&m->book_version, 1, __ATOMIC_RELEASE);
+}
+
 static int book_insert(market_t *m, order_t *o)
 {
     skiplist_t *side = o->side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids;
@@ -95,11 +101,13 @@ static int book_insert(market_t *m, order_t *o)
         dict_delete(m->orders, (void *)(uintptr_t)o->id);
         return -1;
     }
+    book_changed(m);
     return 0;
 }
 
 static void book_remove(market_t *m, order_t *o)
 {
+    book_changed(m);
     skiplist_remove(o->side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids, o);
     dict_delete(m->orders, (void *)(uintptr_t)o->id);
     void *uid = (void *)(uintptr_t)o->user_id;
@@ -185,6 +193,7 @@ static void execute_deal(market_t *m, order_t *taker, order_t *maker, double now
     const asset_t *stock = m->stock, *money = m->money;
     dec_t price = maker->price;
     dec_t amount = dec_cmp(taker->left, maker->left) < 0 ? taker->left : maker->left;
+    book_changed(m);        /* the maker, in the book, has less left */
 
     /* the deal, truncated to the money: the same for both sides */
     dec_t deal, stock_amount;
@@ -391,20 +400,26 @@ const order_t *match_order_get(market_t *m, uint64_t order_id)
     return e ? e->val : NULL;
 }
 
-size_t match_depth(market_t *m, uint32_t side, depth_level *levels, size_t limit)
+size_t match_depth(market_t *m, uint32_t side, depth_level *levels, size_t max_orders)
 {
     skiplist_iter iter;
     skiplist_node *node;
-    size_t n = 0;
+    size_t n = 0, orders = 0;
     skiplist_iter_init(&iter, side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids);
     while ((node = skiplist_next(&iter)) != NULL) {
         const order_t *o = node->value;
+        if (orders == max_orders) {
+            /* the last level may have more orders than were added up: not
+             * told rather than told wrong */
+            if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0)
+                n--;
+            break;
+        }
+        orders++;
         if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0) {
             dec_add(&levels[n - 1].amount, levels[n - 1].amount, o->left);
             continue;
         }
-        if (n == limit)
-            break;
         levels[n].price = o->price;
         levels[n].amount = o->left;
         n++;

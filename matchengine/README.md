@@ -42,7 +42,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `asset.update` | 104 | `user_id, asset_id, business, business_id, change, detail` |
 | `order.put_limit` | 201 | `user_id, market_id, side (1 卖 2 买), amount, price[, source[, option]]` |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
-| `order.depth` | 205 | `market_id, limit` |
+| `order.depth` | 205 | `market_id, limit[, interval[, version]]` |
 | `order.pending` | 206 | `user_id, market_id, offset, limit` |
 | `order.pending_detail` | 207 | `market_id, order_id` |
 | `market.list` | 301 | — |
@@ -50,6 +50,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 
 - 请求里资产和市场一律用 id（整数），id 在 `assets.json`、`markets.json` 里配置，`asset.list`、`market.list` 可以查到。
 - 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。
+- `order.depth` 读的是深度快照，最多晚 `depth_refresh_ms` 毫秒（默认 5）；`interval` 是合并的价格步长，比如 `"10"`；带上次回包里的 `version`，订单簿没变时只回 `{"version", "time", "unchanged": true}`。
 - 数量、价格、金额一律写成字符串（`"0.001"`），小数位数超过精度的请求会被拒绝，不做截断。
 
 ## cli

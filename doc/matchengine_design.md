@@ -52,6 +52,7 @@ exchange_server/
 │   ├── me_funds.c/.h       资金操作：充值、提现、业务 id 去重
 │   ├── me_market.c/.h      市场表：加载、按 id 和名字查找、市场锁、暂停与恢复
 │   ├── me_match.c/.h       订单簿：下单、撤单、撮合、结算、查询
+│   ├── me_depth.c/.h       深度快照：按需生成、引用计数共享、按精度合并
 │   ├── me_server.c/.h      rpc 服务：收包、分发、回包编码
 │   ├── me_writer.c/.h      写线程（nw_exe）和写命令
 │   ├── me_reader.c/.h      读线程（nw_exe）和读命令
@@ -99,6 +100,8 @@ exchange_server/
     "lock_spin_us": 20,
     "worker_spin_us": 0,
     "rpc_checksum": false,
+    "depth_refresh_ms": 5,
+    "depth_max_orders": 10000,
     "assets":    "assets.json",
     "markets":   "markets.json",
     "fee":       "fee.json",
@@ -146,6 +149,8 @@ exchange_server/
 `lock_spin_us`：市场锁被占用时，先自旋这么久（微秒）再睡眠，默认 20，0 表示直接睡眠。见第 16 节第 1 条。
 
 `worker_spin_us`：写线程、读线程的任务队列空了以后，先空转这么久（微秒）再睡眠（`nw_exe` 的 `spin_timeout`），默认 0。请求间隔小于这个值时线程不睡，省掉每个请求的唤醒，延迟更低，代价是这段时间一直占着一个核。适合独占机器、线程数不超过核数的部署。
+
+`depth_refresh_ms`、`depth_max_orders`：深度快照最多每隔多少毫秒重新生成一次，每边最多由多少张订单生成，见第 16 节。
 
 `rpc_checksum`：回包是否带 crc32，默认 false。请求带了 crc32 的照样校验，没带（为 0）的不校验。撮合引擎只在交易所内网里被访问，TCP 自身的校验已经够用；crc32 在收发两端都要算，回包又是几百字节的订单 JSON，开销不小。
 
@@ -343,7 +348,7 @@ typedef struct order_t {
 | `asset.update` | 104 | 写 | `user_id, asset_id, business, business_id, change, detail` | `"success"`；重复的业务 id 返回错误码；`change` 为负（提现）而可用余额不足时直接拒绝（同 coinex） |
 | `order.put_limit` | 201 | 写 | `user_id, market_id, side, amount, price, source, option` | 订单详情（含 `market_id` 和 `market`） |
 | `order.cancel` | 203 | 写 | `user_id, market_id, order_id` | 订单详情 |
-| `order.depth` | 205 | 读 | `market_id, limit` | `{asks: [[price, amount] ...], bids: [...]}` |
+| `order.depth` | 205 | 读 | `market_id, limit[, interval[, version]]` | `{version, time, asks: [[price, amount] ...], bids: [...]}`；`interval` 是合并的价格步长（字符串，不传或 `"0"` 不合并）；带上次的 `version` 而订单簿没变时只回 `{version, time, unchanged: true}` |
 | `order.pending` | 206 | 读 | `user_id, market_id, offset, limit` | 用户挂单列表 |
 | `order.pending_detail` | 207 | 读 | `market_id, order_id` | 订单详情 |
 | `market.list` | 301 | 读 | — | 市场列表和配置，含市场和两个资产的 id 与名字 |
@@ -480,4 +485,11 @@ typedef struct order_t {
    - 订单号、成交号计数器只在变化时记录，空闲时 binlog 不增长。
 4. **输出**：成交引起的余额流水，detail（市场、订单号、成交号）由输出线程生成文本，不在市场锁内 `snprintf`。
 5. **停止**：`SIGTERM` → 拒绝新请求 → 写线程处理完队列 → 最后一轮 binlog（`final`，水位线取全部）→ 输出线程写完 → 关闭连接。
-6. **测试**：`test/me_test.py`（功能、重启恢复、kill -9 恢复、资产守恒），在 ASan/UBSan、TSan 下都通过；`test/me_bench.c` 压测。
+6. **深度**（`me_depth`）：深度查询不每次拿市场锁，而是读一份只读的快照。
+   - 订单簿每变一次（挂单插入、移除、成交减少挂单剩余），`book_version` 在写锁内加 1。写线程只做这一次加法，不生成快照。
+   - 读线程收到深度查询时，如果现有快照的版本不等于 `book_version`，并且生成至今已超过 `depth_refresh_ms`，就拿一次读锁重新生成；否则直接用现有快照。热门市场每个间隔最多拿一次读锁，没人查的市场从不生成。
+   - 快照是简化的订单簿：按价格合并成档位，每边最多遍历 `depth_max_orders` 张订单；遍历到上限时，最后一档可能没加全，丢掉不给。
+   - 快照生成后只读，靠引用计数共享。一把自旋锁只保护"读出指针并加引用"和"换上新快照"这两步，与市场锁无关。
+   - 读线程按请求的 `interval` 再合并（卖盘向上取整到步长，买盘向下取整），截取请求的档数，在锁外生成 JSON。
+   - 回包带快照的 `version`。请求带上次的版本而没有变化时，只回版本，不生成档位：推送服务可以据此判断要不要推。版本号的初值是进程启动时的微秒数，重启后不会重复；只要单个市场每秒变化少于一百万次，版本号就一直递增。
+7. **测试**：`test/me_test.py`（功能、重启恢复、kill -9 恢复、资产守恒），在 ASan/UBSan、TSan 下都通过；`test/me_bench.c` 压测。

@@ -8,6 +8,8 @@
     "lock_spin_us": 20,
     "worker_spin_us": 0,
     "rpc_checksum": false,
+    "depth_refresh_ms": 5,
+    "depth_max_orders": 10000,
     "assets": "assets.json",
     "markets": "markets.json",
     "fee": "fee.json",

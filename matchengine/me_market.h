@@ -9,6 +9,7 @@
 
 # include <stdint.h>
 # include <stddef.h>
+# include <pthread.h>
 
 # include "ut_define.h"
 # include "ut_dec.h"
@@ -49,6 +50,13 @@ typedef struct market_t {
     skiplist_t     *bids;           /* by price down, then by id */
     dict_t         *orders;         /* order id -> order_t */
     dict_t         *user_orders;    /* user id -> skiplist_t of its orders, newest first */
+
+    /* the depth, see me_depth.h. book_version changes, under the write
+     * lock, whenever the book does, and is read without a lock; depth is
+     * the last snapshot of the levels, behind depth_lock (a moment) */
+    uint64_t            book_version;
+    struct depth_snap  *depth;
+    pthread_spinlock_t  depth_lock;
 } market_t;
 
 /* read and check markets.json; the assets are loaded already. -1 on

@@ -380,10 +380,21 @@ static int check_cancel(const json_val *params, me_task *t)
 
 static int check_depth(const json_val *params, me_task *t)
 {
-    /* market_id, limit */
+    /* market_id, limit[, interval[, version]] */
     if ((t->market = get_market(params, 0)) == NULL || get_uint32(params, 1, &t->depth.limit) < 0 ||
             t->depth.limit == 0 || t->depth.limit > 1000)
         return ERR_INVALID_ARGUMENT;
+    dec_make(&t->depth.interval, 0, t->market->price_prec);
+    const json_val *interval = json_arr_get(params, 2);
+    if (interval && !json_is_null(interval) &&
+            (get_dec(params, 2, t->market->price_prec, &t->depth.interval) < 0 || dec_sign(t->depth.interval) < 0))
+        return ERR_INVALID_ARGUMENT;
+    const json_val *version = json_arr_get(params, 3);
+    if (version && !json_is_null(version)) {
+        if (json_arr_get_uint(params, 3, &t->depth.version) < 0)
+            return ERR_INVALID_ARGUMENT;
+        t->depth.has_version = true;
+    }
     return 0;
 }
 

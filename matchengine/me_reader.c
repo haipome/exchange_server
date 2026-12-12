@@ -15,6 +15,7 @@
 # include "me_config.h"
 # include "me_balance.h"
 # include "me_match.h"
+# include "me_depth.h"
 # include "me_snapshot.h"
 # include "nw_exe.h"
 # include "ut_log.h"
@@ -109,29 +110,34 @@ static void write_levels(json_writer *w, const char *key, const depth_level *lev
     json_end_arr(w);
 }
 
+/*
+ * The depth, from a snapshot (me_depth.h): no lock of the market but now
+ * and then. With the version the asker has, and nothing changed, only the
+ * version is told.
+ */
 static void do_depth(const me_task *t)
 {
-    depth_level *asks = malloc(t->depth.limit * sizeof(depth_level));
-    depth_level *bids = malloc(t->depth.limit * sizeof(depth_level));
-    if (asks == NULL || bids == NULL) {
-        free(asks);
-        free(bids);
+    depth_snap *s = depth_get(t->market);
+    if (s == NULL) {
         reply_error(t, ERR_INTERNAL);
         return;
     }
-    market_lock_read(t->market);
-    size_t na = match_depth(t->market, MARKET_ORDER_SIDE_ASK, asks, t->depth.limit);
-    size_t nb = match_depth(t->market, MARKET_ORDER_SIDE_BID, bids, t->depth.limit);
-    market_unlock(t->market);
-
     json_writer *w = reply_begin();
     json_begin_obj(w);
-    write_levels(w, "asks", asks, na);
-    write_levels(w, "bids", bids, nb);
+    json_add_uint(w, "version", s->version);
+    json_add_real(w, "time", s->time);
+    if (t->depth.has_version && t->depth.version == s->version) {
+        json_add_bool(w, "unchanged", true);
+    } else {
+        static __thread depth_level out[1000];
+        size_t n = depth_merge(s->levels, s->nasks, MARKET_ORDER_SIDE_ASK, t->depth.interval, out, t->depth.limit);
+        write_levels(w, "asks", out, n);
+        n = depth_merge(s->levels + s->nasks, s->nbids, MARKET_ORDER_SIDE_BID, t->depth.interval, out, t->depth.limit);
+        write_levels(w, "bids", out, n);
+    }
     json_end_obj(w);
     reply_end(t, w);
-    free(asks);
-    free(bids);
+    depth_put(s);
 }
 
 static void do_pending(const me_task *t)

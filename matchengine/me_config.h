@@ -21,7 +21,9 @@ typedef struct me_settings {
     uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
     int             lock_spin_us;       /* a thread spins this long on a taken market lock, then sleeps */
     int             worker_spin_us;     /* a writer or reader looks at its empty queue this long, then sleeps */
-    bool            rpc_checksum;       /* replies carry a crc32 (requests are checked when they carry one) */
+    bool            rpc_checksum;
+    int             depth_refresh_ms;   /* a depth snapshot is made again this often at most */
+    int             depth_max_orders;   /* orders of a side a depth snapshot is made of, at most */       /* replies carry a crc32 (requests are checked when they carry one) */
 
     /* the other files, relative to the directory of the main one */
     char           *assets_path;

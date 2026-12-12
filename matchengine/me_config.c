@@ -59,6 +59,8 @@ int init_config(const char *path)
             read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20) < 0 ||
             read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0) < 0 ||
             read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false) < 0 ||
+            read_cfg_int(root, "depth_refresh_ms", &settings.depth_refresh_ms, false, 5) < 0 ||
+            read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 10000) < 0 ||
             read_cfg_str(root, "assets", &assets, false, "assets.json") < 0 ||
             read_cfg_str(root, "markets", &markets, false, "markets.json") < 0 ||
             read_cfg_str(root, "fee", &fee, false, "fee.json") < 0 ||
@@ -84,6 +86,11 @@ int init_config(const char *path)
     if (settings.lock_spin_us < 0 || settings.lock_spin_us > 10000 ||
             settings.worker_spin_us < 0 || settings.worker_spin_us > 1000000) {
         fprintf(stderr, "config: lock_spin_us is 0 to 10000, worker_spin_us 0 to 1000000\n");
+        goto out;
+    }
+    if (settings.depth_refresh_ms < 0 || settings.depth_refresh_ms > 10000 ||
+            settings.depth_max_orders < 100 || settings.depth_max_orders > 1000000) {
+        fprintf(stderr, "config: depth_refresh_ms is 0 to 10000, depth_max_orders 100 to 1000000\n");
         goto out;
     }
     if (settings.svr.thread_count == 0) {
