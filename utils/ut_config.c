@@ -1,0 +1,451 @@
+/*
+ * Reading a JSON configuration file, see ut_config.h.
+ */
+
+# define _GNU_SOURCE
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <stdarg.h>
+# include <limits.h>
+# include <errno.h>
+# include <sys/socket.h>
+
+# include "ut_config.h"
+
+static __thread char cfg_err[512];
+
+const char *cfg_error(void)
+{
+    return cfg_err;
+}
+
+__attribute__((format(printf, 1, 2)))
+static int fail(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(cfg_err, sizeof(cfg_err), fmt, ap);
+    va_end(ap);
+    return -1;
+}
+
+/* "key: why" becomes "section.key: why" */
+static int fail_in(const char *section)
+{
+    char tmp[sizeof(cfg_err)];
+    memcpy(tmp, cfg_err, sizeof(tmp));
+    /* a message too long is cut: the return value says by how much */
+    if (snprintf(cfg_err, sizeof(cfg_err), "%s.%s", section, tmp) >= (int)sizeof(cfg_err))
+        cfg_err[sizeof(cfg_err) - 1] = '\0';
+    return -1;
+}
+
+json_val *cfg_load_file(const char *path)
+{
+    json_err err;
+    json_val *root = json_parse_file(path, 0, &err);
+    if (root == NULL) {
+        if (err.line > 0)
+            fail("%s: line %zu, column %zu: %s", path, err.line, err.col, err.msg);
+        else
+            fail("%s: %s (%s)", path, err.msg, strerror(errno));
+        return NULL;
+    }
+    if (!json_is_obj(root)) {
+        json_free(root);
+        fail("%s: not an object", path);
+        return NULL;
+    }
+    return root;
+}
+
+/* the value of a key, or NULL if it is missing and may be: then *missing */
+static const json_val *get(const json_val *node, const char *key, bool required, bool *missing, int *rc)
+{
+    const json_val *v = json_obj_get(node, key);
+    *missing = false;
+    *rc = 0;
+    if (v == NULL) {
+        if (required)
+            *rc = fail("%s: required", key);
+        else
+            *missing = true;
+    }
+    return v;
+}
+
+int read_cfg_str(const json_val *node, const char *key, char **val, bool required, const char *def)
+{
+    bool missing;
+    int rc;
+    const json_val *v = get(node, key, required, &missing, &rc);
+    if (rc < 0)
+        return rc;
+    const char *s;
+    if (missing) {
+        if (def == NULL) {
+            *val = NULL;
+            return 0;
+        }
+        s = def;
+    } else {
+        if (!json_is_str(v))
+            return fail("%s: not a string", key);
+        s = json_get_str(v);
+    }
+    char *copy = strdup(s);
+    if (copy == NULL)
+        return fail("%s: out of memory", key);
+    *val = copy;
+    return 0;
+}
+
+int read_cfg_bool(const json_val *node, const char *key, bool *val, bool required, bool def)
+{
+    bool missing;
+    int rc;
+    const json_val *v = get(node, key, required, &missing, &rc);
+    if (rc < 0)
+        return rc;
+    if (missing) {
+        *val = def;
+        return 0;
+    }
+    if (!json_is_bool(v))
+        return fail("%s: not true or false", key);
+    *val = json_get_bool(v);
+    return 0;
+}
+
+/* an integer in [min, max] */
+static int read_int_range(const json_val *node, const char *key, int64_t *val, bool required,
+        int64_t def, int64_t min, int64_t max)
+{
+    bool missing;
+    int rc;
+    const json_val *v = get(node, key, required, &missing, &rc);
+    if (rc < 0)
+        return rc;
+    if (missing) {
+        *val = def;
+        return 0;
+    }
+    if (!json_is_int(v))
+        return fail("%s: not an integer, or out of range", key);
+    int64_t n = json_get_int(v);
+    if (n < min || n > max)
+        return fail("%s: %lld is out of range [%lld, %lld]", key, (long long)n, (long long)min, (long long)max);
+    *val = n;
+    return 0;
+}
+
+int read_cfg_int(const json_val *node, const char *key, int *val, bool required, int def)
+{
+    int64_t n;
+    if (read_int_range(node, key, &n, required, def, INT_MIN, INT_MAX) < 0)
+        return -1;
+    *val = (int)n;
+    return 0;
+}
+
+int read_cfg_int64(const json_val *node, const char *key, int64_t *val, bool required, int64_t def)
+{
+    return read_int_range(node, key, val, required, def, INT64_MIN, INT64_MAX);
+}
+
+int read_cfg_uint32(const json_val *node, const char *key, uint32_t *val, bool required, uint32_t def)
+{
+    int64_t n;
+    if (read_int_range(node, key, &n, required, def, 0, UINT32_MAX) < 0)
+        return -1;
+    *val = (uint32_t)n;
+    return 0;
+}
+
+int read_cfg_uint64(const json_val *node, const char *key, uint64_t *val, bool required, uint64_t def)
+{
+    bool missing;
+    int rc;
+    const json_val *v = get(node, key, required, &missing, &rc);
+    if (rc < 0)
+        return rc;
+    if (missing) {
+        *val = def;
+        return 0;
+    }
+    if (!json_is_uint(v))
+        return fail("%s: not an integer of 0 or more", key);
+    *val = json_get_uint(v);
+    return 0;
+}
+
+int read_cfg_real(const json_val *node, const char *key, double *val, bool required, double def)
+{
+    bool missing;
+    int rc;
+    const json_val *v = get(node, key, required, &missing, &rc);
+    if (rc < 0)
+        return rc;
+    if (missing) {
+        *val = def;
+        return 0;
+    }
+    if (!json_is_real(v) && !json_is_int(v) && !json_is_uint(v))
+        return fail("%s: not a number", key);
+    *val = json_get_real(v);
+    return 0;
+}
+
+int read_cfg_dec(const json_val *node, const char *key, dec_t *val, bool required, const char *def)
+{
+    bool missing;
+    int rc;
+    const json_val *v = get(node, key, required, &missing, &rc);
+    if (rc < 0)
+        return rc;
+    dec_t d;
+    if (missing) {
+        if (def == NULL)
+            return fail("%s: required", key);
+        rc = dec_from_str(&d, def);
+        if (rc < 0)
+            return fail("%s: default \"%s\": %s", key, def, dec_strerror(rc));
+    } else if (json_is_str(v)) {
+        rc = dec_from_strn(&d, json_get_str(v), json_get_len(v));
+        if (rc < 0)
+            return fail("%s: \"%s\": %s", key, json_get_str(v), dec_strerror(rc));
+    } else if (json_is_int(v)) {
+        dec_make(&d, json_get_int(v), 0);
+    } else {
+        return fail("%s: not a decimal: write it as a string, as \"0.001\"", key);
+    }
+    *val = d;
+    return 0;
+}
+
+/*
+ * The log.
+ */
+
+int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
+{
+    const json_val *node = json_obj_get(root, key);
+    if (!json_is_obj(node))
+        return fail("%s: required, an object", key);
+
+    char *flag = NULL, *shift = NULL;
+    if (read_cfg_str(node, "path", &cfg->path, true, NULL) < 0 ||
+            read_cfg_str(node, "flag", &flag, false, "fatal, error") < 0 ||
+            read_cfg_str(node, "shift", &shift, false, "day") < 0 ||
+            read_cfg_int(node, "max", &cfg->max, false, 1000 * 1000 * 1000) < 0 ||
+            read_cfg_int(node, "num", &cfg->num, false, 100) < 0 ||
+            read_cfg_int(node, "keep", &cfg->keep, false, 7) < 0) {
+        free(flag);
+        free(shift);
+        return fail_in(key);
+    }
+
+    cfg->flag = dlog_read_flag(flag);
+    free(flag);
+
+    if (strcasecmp(shift, "size") == 0)
+        cfg->shift = DLOG_SHIFT_BY_SIZE;
+    else if (strcasecmp(shift, "min") == 0)
+        cfg->shift = DLOG_SHIFT_BY_MIN;
+    else if (strcasecmp(shift, "hour") == 0)
+        cfg->shift = DLOG_SHIFT_BY_HOUR;
+    else if (strcasecmp(shift, "day") == 0)
+        cfg->shift = DLOG_SHIFT_BY_DAY;
+    else {
+        fail("shift: \"%s\" is none of size, min, hour, day", shift);
+        free(shift);
+        return fail_in(key);
+    }
+    free(shift);
+    return 0;
+}
+
+int init_log_cfg(const log_cfg *cfg)
+{
+    dlog_t *log = dlog_init(cfg->path, cfg->shift, (size_t)cfg->max, cfg->num, cfg->keep);
+    if (log == NULL)
+        return fail("log: can't open %s: %s", cfg->path, strerror(errno));
+    dlog_default = log;
+    __atomic_store_n(&dlog_default_flag, cfg->flag, __ATOMIC_RELAXED);
+    return 0;
+}
+
+/*
+ * Addresses.
+ */
+
+/* a string, or an array of strings: each one to fn */
+static int for_each_addr(const json_val *node, const char *key, uint32_t *count,
+        int (*fn)(void *arr, uint32_t i, const char *s, const char *key, void *ctx),
+        void **arr, size_t elem_size, void *ctx)
+{
+    const json_val *v = json_obj_get(node, key);
+    size_t n;
+    if (json_is_str(v))
+        n = 1;
+    else if (json_is_arr(v) && json_arr_size(v) > 0)
+        n = json_arr_size(v);
+    else
+        return fail("%s: required, an address or an array of them", key);
+    if (n > UINT32_MAX)
+        return fail("%s: too many", key);
+
+    void *a = calloc(n, elem_size);
+    if (a == NULL)
+        return fail("%s: out of memory", key);
+    for (size_t i = 0; i < n; i++) {
+        const json_val *item = json_is_str(v) ? v : json_arr_get(v, i);
+        if (!json_is_str(item)) {
+            free(a);
+            return fail("%s: item %zu is not a string", key, i);
+        }
+        if (fn(a, (uint32_t)i, json_get_str(item), key, ctx) < 0) {
+            free(a);
+            return -1;
+        }
+    }
+    *arr = a;
+    *count = (uint32_t)n;
+    return 0;
+}
+
+static int parse_bind(void *arr, uint32_t i, const char *s, const char *key, void *ctx)
+{
+    (void)ctx;
+    nw_svr_bind *b = &((nw_svr_bind *)arr)[i];
+    int rc = nw_sock_addr_parse(s, &b->addr, &b->sock_type);
+    if (rc < 0)
+        return fail("%s: \"%s\" is not an address (%d)", key, s, rc);
+    return 0;
+}
+
+int read_cfg_binds(const json_val *node, const char *key, uint32_t *count, nw_svr_bind **binds)
+{
+    return for_each_addr(node, key, count, parse_bind, (void **)binds, sizeof(nw_svr_bind), NULL);
+}
+
+/* ctx: the socket type, that of the first address */
+static int parse_addr(void *arr, uint32_t i, const char *s, const char *key, void *ctx)
+{
+    nw_addr *a = &((nw_addr *)arr)[i];
+    int *addr_type = ctx;
+    int type;
+    int rc = nw_sock_addr_parse(s, a, &type);
+    if (rc < 0)
+        return fail("%s: \"%s\" is not an address (%d)", key, s, rc);
+    if (i == 0)
+        *addr_type = type;
+    else if (type != *addr_type)
+        return fail("%s: \"%s\" is not of the type of the first address", key, s);
+    return 0;
+}
+
+int read_cfg_addrs(const json_val *node, const char *key, uint32_t *count, nw_addr **addrs, int *sock_type)
+{
+    int type = 0;
+    if (for_each_addr(node, key, count, parse_addr, (void **)addrs, sizeof(nw_addr), &type) < 0)
+        return -1;
+    *sock_type = type;
+    return 0;
+}
+
+/*
+ * Servers and clients.
+ */
+
+static const json_val *section(const json_val *root, const char *key)
+{
+    const json_val *node = json_obj_get(root, key);
+    if (!json_is_obj(node)) {
+        fail("%s: required, an object", key);
+        return NULL;
+    }
+    return node;
+}
+
+int load_cfg_svr(const json_val *root, const char *key, nw_svr_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0 ||
+            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
+            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
+            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
+            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
+            read_cfg_real(node, "idle_timeout", &cfg->idle_timeout, false, 0) < 0 ||
+            read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0 ||
+            read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0)
+        return fail_in(key);
+    return 0;
+}
+
+int load_cfg_clt(const json_val *root, const char *key, nw_clt_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    if (read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0 ||
+            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
+            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
+            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
+            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
+            read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0)
+        return fail_in(key);
+    return 0;
+}
+
+int load_cfg_rpc_svr(const json_val *root, const char *key, rpc_svr_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    uint64_t queue_limit = 0;
+    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0 ||
+            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
+            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
+            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
+            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
+            read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0 ||
+            read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0 ||
+            read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0 ||
+            read_cfg_uint32(node, "thread_count", &cfg->thread_count, false, 0) < 0 ||
+            read_cfg_uint64(node, "queue_limit", &queue_limit, false, 0) < 0)
+        return fail_in(key);
+    cfg->queue_limit = (size_t)queue_limit;
+    return 0;
+}
+
+int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    if (read_cfg_str(node, "name", &cfg->name, false, key) < 0 ||
+            read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0 ||
+            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
+            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
+            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
+            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
+            read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0 ||
+            read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0)
+        return fail_in(key);
+    return 0;
+}
+
+int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0 ||
+            read_cfg_uint32(node, "max_line_size", &cfg->max_line_size, false, 0) < 0)
+        return fail_in(key);
+    return 0;
+}
