@@ -1,14 +1,62 @@
 [
-    {"id": 1, "name": "BTC", "prec": 8},
-    {"id": 2, "name": "ETH", "prec": 8},
-    {"id": 3, "name": "USDT", "prec": 8},
-    {"id": 4, "name": "USDC", "prec": 8},
-    {"id": 5, "name": "BNB", "prec": 8},
-    {"id": 6, "name": "XRP", "prec": 6},
-    {"id": 7, "name": "SOL", "prec": 8},
-    {"id": 8, "name": "TRX", "prec": 6},
-    {"id": 9, "name": "DOGE", "prec": 8},
-    {"id": 10, "name": "BCH", "prec": 8},
-    {"id": 11, "name": "LTC", "prec": 8},
-    {"id": 12, "name": "SHIB", "prec": 2}
+    {
+        "id": 1,
+        "name": "BTC",
+        "prec": 8
+    },
+    {
+        "id": 2,
+        "name": "ETH",
+        "prec": 8
+    },
+    {
+        "id": 3,
+        "name": "USDT",
+        "prec": 8
+    },
+    {
+        "id": 4,
+        "name": "USDC",
+        "prec": 8
+    },
+    {
+        "id": 5,
+        "name": "BNB",
+        "prec": 8
+    },
+    {
+        "id": 6,
+        "name": "XRP",
+        "prec": 6
+    },
+    {
+        "id": 7,
+        "name": "SOL",
+        "prec": 8
+    },
+    {
+        "id": 8,
+        "name": "TRX",
+        "prec": 6
+    },
+    {
+        "id": 9,
+        "name": "DOGE",
+        "prec": 8
+    },
+    {
+        "id": 10,
+        "name": "BCH",
+        "prec": 8
+    },
+    {
+        "id": 11,
+        "name": "LTC",
+        "prec": 8
+    },
+    {
+        "id": 12,
+        "name": "SHIB",
+        "prec": 2
+    }
 ]

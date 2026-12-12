@@ -1,7 +1,19 @@
 {
-    "log": { "path": "/var/lib/matchengine/log/me", "flag": "fatal, error, warn, info", "shift": "day", "keep": 7 },
-    "svr": { "bind": "tcp@0.0.0.0:7316", "max_pkg_size": 1048576, "thread_count": 4, "heartbeat_timeout": 10 },
-    "cli": { "bind": "tcp@127.0.0.1:7317" },
+    "log": {
+        "path": "/var/lib/matchengine/log/me",
+        "flag": "fatal, error, warn, info",
+        "shift": "day",
+        "keep": 7
+    },
+    "svr": {
+        "bind": "tcp@0.0.0.0:7316",
+        "max_pkg_size": 1048576,
+        "thread_count": 4,
+        "heartbeat_timeout": 10
+    },
+    "cli": {
+        "bind": "tcp@127.0.0.1:7317"
+    },
     "writer_num": 4,
     "reader_num": 2,
     "writer_queue": 4194304,
