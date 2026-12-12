@@ -7,6 +7,7 @@
 # include <time.h>
 
 # include "me_depth.h"
+# include "me_match.h"
 # include "me_config.h"
 # include "ut_misc.h"
 # include "ut_log.h"
@@ -35,6 +36,36 @@ void depth_put(depth_snap *s)
         free(s);
 }
 
+/* the price levels of a side, best first, made of its first max_orders
+ * orders at most: a last level that may have more orders than these is
+ * left out. levels has room for max_orders. Under the lock of the market */
+static size_t levels_of(market_t *m, uint32_t side, depth_level *levels, size_t max_orders)
+{
+    skiplist_iter iter;
+    skiplist_node *node;
+    size_t n = 0, orders = 0;
+    skiplist_iter_init(&iter, side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids);
+    while ((node = skiplist_next(&iter)) != NULL) {
+        const order_t *o = node->value;
+        if (orders == max_orders) {
+            /* the last level may have more orders than were added up: not
+             * told rather than told wrong */
+            if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0)
+                n--;
+            break;
+        }
+        orders++;
+        if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0) {
+            dec_add(&levels[n - 1].amount, levels[n - 1].amount, o->left);
+            continue;
+        }
+        levels[n].price = o->price;
+        levels[n].amount = o->left;
+        n++;
+    }
+    return n;
+}
+
 /* the levels of both sides, under the read lock, into a snapshot of their
  * size, with one reference for the caller */
 static depth_snap *make(market_t *m)
@@ -52,8 +83,8 @@ static depth_snap *make(market_t *m)
 
     market_lock_read(m);
     uint64_t version = __atomic_load_n(&m->book_version, __ATOMIC_ACQUIRE);
-    size_t na = match_depth(m, MARKET_ORDER_SIDE_ASK, buf, max);
-    size_t nb = match_depth(m, MARKET_ORDER_SIDE_BID, buf + na, max);
+    size_t na = levels_of(m, MARKET_ORDER_SIDE_ASK, buf, max);
+    size_t nb = levels_of(m, MARKET_ORDER_SIDE_BID, buf + na, max);
     market_unlock(m);
 
     depth_snap *s = malloc(sizeof(depth_snap) + (na + nb) * sizeof(depth_level));

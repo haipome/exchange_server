@@ -25,7 +25,12 @@
 # include <stddef.h>
 
 # include "me_market.h"
-# include "me_match.h"
+
+/* a price level: the orders of a price added up */
+typedef struct depth_level {
+    dec_t price;
+    dec_t amount;
+} depth_level;
 
 typedef struct depth_snap {
     uint64_t    version;        /* of the book it was made of */

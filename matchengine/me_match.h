@@ -51,14 +51,6 @@ int match_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *resu
  */
 const order_t *match_order_get(market_t *m, uint64_t order_id);
 
-typedef struct depth_level {
-    dec_t price;
-    dec_t amount;
-} depth_level;
-/* the price levels of a side, best first, made of its first max_orders
- * orders at most; a last level that may have more orders than these is
- * left out. levels has room for max_orders */
-size_t match_depth(market_t *m, uint32_t side, depth_level *levels, size_t max_orders);
 /* the orders of a user in a market, newest first, from offset on */
 size_t match_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total);
 

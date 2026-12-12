@@ -400,33 +400,6 @@ const order_t *match_order_get(market_t *m, uint64_t order_id)
     return e ? e->val : NULL;
 }
 
-size_t match_depth(market_t *m, uint32_t side, depth_level *levels, size_t max_orders)
-{
-    skiplist_iter iter;
-    skiplist_node *node;
-    size_t n = 0, orders = 0;
-    skiplist_iter_init(&iter, side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids);
-    while ((node = skiplist_next(&iter)) != NULL) {
-        const order_t *o = node->value;
-        if (orders == max_orders) {
-            /* the last level may have more orders than were added up: not
-             * told rather than told wrong */
-            if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0)
-                n--;
-            break;
-        }
-        orders++;
-        if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0) {
-            dec_add(&levels[n - 1].amount, levels[n - 1].amount, o->left);
-            continue;
-        }
-        levels[n].price = o->price;
-        levels[n].amount = o->left;
-        n++;
-    }
-    return n;
-}
-
 size_t match_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total)
 {
     dict_entry *e = dict_find(m->user_orders, (void *)(uintptr_t)user_id);
