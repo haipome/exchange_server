@@ -107,10 +107,10 @@ def state(c, users, assets, markets):
 
 def test_basic(c, eng):
     r = c.call(CMD_ASSET_LIST)
-    check([(a["id"], a["name"]) for a in r] == [(1, "BTC"), (2, "ETH"), (3, "USDT"), (4, "SHIB"), (5, "BCH"), (6, "LTC")],
-          "asset.list")
+    check([(a["id"], a["name"]) for a in r] == list(enumerate(
+          ["BTC", "ETH", "USDT", "USDC", "BNB", "XRP", "SOL", "TRX", "DOGE", "BCH", "LTC", "SHIB"], 1)), "asset.list")
     r = c.call(CMD_MARKET_LIST)
-    check(len(r) == 6 and (r[0]["id"], r[0]["name"], r[0]["stock_id"], r[0]["money_id"]) == (1, "BTCUSDT", 1, 3),
+    check(len(r) == 12 and (r[0]["id"], r[0]["name"], r[0]["stock_id"], r[0]["money_id"]) == (1, "BTCUSDT", 1, 3),
           f"market.list {r[0]}")
     load_ids(c)
 
