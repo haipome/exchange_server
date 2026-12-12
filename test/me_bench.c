@@ -10,8 +10,10 @@
  * at random, in place of the next order. The first two seconds fill the
  * books and are not counted.
  *
- * markets: how many of BTCUSDT, ETHUSDT, BCHUSDT, LTCUSDT the orders go to,
- * one of them at random for each order (1 by default: BTCUSDT).
+ * markets: how many markets the orders go to, one of them at random for
+ * each order (1 by default: BTCUSDT). The first four are BTCUSDT, ETHUSDT,
+ * BCHUSDT, LTCUSDT; past them, copies of these four named BTCUSDT4,
+ * ETHUSDT5 ..., which the server must have configured.
  *
  * Without cross%, prices are drawn around 50000, so that about half of the
  * orders deal. With it, an order crosses the book (a bid at 50100, an ask
@@ -52,17 +54,24 @@ static volatile double measure_from;    /* counted from then on */
 
 /* the markets: middle price in cents, amount decimals, amount range in
  * units of those decimals */
-static const struct bench_market {
-    const char *name;
+typedef struct bench_market {
+    char        name[32];
     unsigned    mid;
     int         prec;
     unsigned    amin, amax;
-} markets[] = {
+} bench_market;
+
+static const bench_market templates[] = {
     { "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
     { "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
     { "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
     { "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
 };
+
+/* the markets of the run: the four above, then copies of them named
+ * BTCUSDT4, ETHUSDT5 ... (the server must have them configured) */
+static bench_market *markets;
+
 static volatile int stop;
 
 typedef struct stats {
@@ -230,7 +239,8 @@ typedef struct side_book {
 /* what a request in flight was */
 typedef struct inflight {
     double   sent;
-    uint8_t  cancel, market, side;
+    uint16_t market;
+    uint8_t  cancel, side;
 } inflight;
 
 /* the order id and whether it rests, from the reply of an order */
@@ -256,8 +266,7 @@ static void *worker(void *arg)
     uint64_t seed = 0x9E3779B97F4A7C15ULL * (uint64_t)(uintptr_t)arg;
     size_t ring = (size_t)window * 4;
     inflight *fl = calloc(ring, sizeof(inflight));
-    side_book books[4][2];
-    memset(books, 0, sizeof(books));
+    side_book (*books)[2] = calloc((size_t)nmarkets, sizeof(*books));
     size_t share = depth ? ((size_t)depth + (size_t)conns - 1) / (size_t)conns : 0;
     char *out = malloc((size_t)window * 1024 + 1024);
     size_t out_len = 0;
@@ -272,7 +281,7 @@ static void *worker(void *arg)
         side_book *b_ = &books[mk_][sd_];                                         \
         inflight *f_ = &fl[++seq % ring];                                         \
         f_->sent = (t);                                                           \
-        f_->market = (uint8_t)mk_;                                                \
+        f_->market = (uint16_t)mk_;                                               \
         f_->side = (uint8_t)sd_;                                                  \
         if (share && b_->count > share) {                                         \
             size_t k_ = rnd(&seed) % b_->count;                                   \
@@ -383,8 +392,14 @@ int main(int argc, char *argv[])
         cross = atoi(argv[7]);
     if (argc > 8)
         nmarkets = atoi(argv[8]);
-    if (nmarkets < 1 || nmarkets > 4)
+    if (nmarkets < 1 || nmarkets > 4096)
         nmarkets = 1;
+    markets = calloc((size_t)nmarkets, sizeof(bench_market));
+    for (int k = 0; k < nmarkets; k++) {
+        markets[k] = templates[k % 4];
+        if (k >= 4)
+            snprintf(markets[k].name, sizeof(markets[k].name), "%s%d", templates[k % 4].name, k);
+    }
     if (argc > 9)
         depth = atoi(argv[9]);
 
@@ -470,6 +485,7 @@ int main(int argc, char *argv[])
     /* the books at the end */
     fd = connect_to();
     r = (reader){ fd, r.buf, r.size, 0, 0 };
+    uint64_t total_resting = 0;
     for (int k = 0; k < nmarkets; k++) {
         snprintf(body, sizeof(body), "[\"%s\"]", markets[k].name);
         send_pkg(fd, 303, (uint32_t)(k + 1), body);
@@ -481,8 +497,12 @@ int main(int argc, char *argv[])
             if (r.used - r.off < sizeof(head) && fill(&r) < 0)
                 return 1;
         const char *o = memmem(rb, len, "\"orders\":", 9);
-        printf("%s: %llu resting orders\n", markets[k].name, o ? strtoull(o + 9, NULL, 10) : 0ULL);
+        uint64_t cnt = o ? strtoull(o + 9, NULL, 10) : 0;
+        total_resting += cnt;
+        if (nmarkets <= 8)
+            printf("%s: %llu resting orders\n", markets[k].name, (unsigned long long)cnt);
     }
+    printf("%d markets, %llu resting orders in all\n", nmarkets, (unsigned long long)total_resting);
     close(fd);
     return 0;
 }
