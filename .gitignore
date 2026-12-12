@@ -3,3 +3,6 @@
 *.d
 build/
 utils/test/
+matchengine/matchengine
+test/__pycache__/
+test/me_bench

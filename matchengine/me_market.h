@@ -1,0 +1,70 @@
+/*
+ * The markets, from markets.json: read once at the start. The
+ * configuration of a market never changes and is read without a lock; its
+ * status, last price and book are behind the lock of the market.
+ */
+
+# ifndef _ME_MARKET_H_
+# define _ME_MARKET_H_
+
+# include <stdint.h>
+# include <stddef.h>
+# include <pthread.h>
+
+# include "ut_define.h"
+# include "ut_dec.h"
+# include "ut_dict.h"
+# include "ut_skiplist.h"
+# include "me_asset.h"
+
+# define MARKET_STATUS_NORMAL       0
+# define MARKET_STATUS_SUSPENDED    1
+
+/*
+ * The biggest coefficient of an amount or a value (price x amount) an order
+ * may have, in the scale of its asset: 10^17, a tenth of what an int64
+ * holds, so that sums of them stay far from an overflow.
+ */
+# define ME_MAX_COEF 100000000000000000LL
+
+typedef struct market_t {
+    /* configuration */
+    char            name[MARKET_NAME_MAX_LEN + 1];
+    const asset_t  *stock;
+    const asset_t  *money;
+    int             price_prec;
+    int             amount_prec;
+    dec_t           min_amount;
+
+    /* the lock of the market: a request holds it while it works on the
+     * market, a write lock to change it, a read lock to look */
+    pthread_rwlock_t lock;
+
+    /* under the lock */
+    uint32_t        status;
+    dec_t           last;           /* last price, 0 before the first deal */
+    skiplist_t     *asks;           /* by price up, then by id */
+    skiplist_t     *bids;           /* by price down, then by id */
+    dict_t         *orders;         /* order id -> order_t */
+    dict_t         *user_orders;    /* user id -> skiplist_t of its orders, newest first */
+} market_t;
+
+/* read and check markets.json; the assets are loaded already. -1 on
+ * failure, with the reason on stderr */
+int init_market(const char *path);
+
+market_t *market_get(const char *name);
+size_t market_count(void);
+market_t *market_at(size_t index);
+
+static inline void market_lock_write(market_t *m) { pthread_rwlock_wrlock(&m->lock); }
+static inline void market_lock_read(market_t *m)  { pthread_rwlock_rdlock(&m->lock); }
+static inline void market_unlock(market_t *m)     { pthread_rwlock_unlock(&m->lock); }
+
+/* with the write lock, in a writer thread: suspend or resume trading */
+void market_set_status(market_t *m, uint32_t status);
+
+/* the status and last price of a market, while the state is restored */
+int market_restore(const char *name, uint32_t status, dec_t last);
+
+# endif

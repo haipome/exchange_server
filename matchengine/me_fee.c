@@ -1,0 +1,180 @@
+/*
+ * Fee rates by user, see me_fee.h.
+ */
+
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <unistd.h>
+
+# include "me_fee.h"
+# include "me_config.h"
+# include "ut_config.h"
+# include "ut_dict.h"
+# include "nw_timer.h"
+
+/* the special rates: never changed once published */
+typedef struct fee_table {
+    dict_t   *dict;         /* user_id -> fee_rate * */
+    fee_rate *rates;
+    size_t    count;
+    struct fee_table *next; /* in the list of the retired ones */
+} fee_table;
+
+static fee_table *current;
+static fee_table *retired;
+static nw_timer   retire_timer;
+static bool       retire_timer_set;
+static char      *fee_path;
+
+/* seconds a table stays after it was replaced: a reader holds it for a
+ * lookup, microseconds */
+# define FEE_RETIRE_DELAY 10.0
+
+static uint32_t id_hash(const void *key)
+{
+    return dict_hash_u32((uint32_t)(uintptr_t)key);
+}
+
+static int id_compare(const void *a, const void *b)
+{
+    return a != b;
+}
+
+static void table_free(fee_table *t)
+{
+    if (t == NULL)
+        return;
+    dict_release(t->dict);
+    free(t->rates);
+    free(t);
+}
+
+static int check_rate(dec_t rate)
+{
+    dec_t one = DEC_INIT(1, 0);
+    return dec_sign(rate) >= 0 && dec_cmp(rate, one) < 0 ? 0 : -1;
+}
+
+/* a new table from the file, or NULL and a message */
+static fee_table *table_load(const char *path, char *err, size_t err_size)
+{
+    fee_table *t = calloc(1, sizeof(fee_table));
+    dict_types type = { id_hash, id_compare, NULL, NULL, NULL, NULL };
+    if (t == NULL || (t->dict = dict_create(&type, 64)) == NULL) {
+        snprintf(err, err_size, "out of memory");
+        table_free(t);
+        return NULL;
+    }
+    if (access(path, F_OK) != 0)
+        return t;   /* no file: nobody has special rates */
+
+    json_val *root = cfg_load_file(path);
+    if (root == NULL) {
+        snprintf(err, err_size, "%s", cfg_error());
+        table_free(t);
+        return NULL;
+    }
+    if (!json_is_arr(root)) {
+        snprintf(err, err_size, "%s: an array is expected", path);
+        goto fail;
+    }
+    size_t n = json_arr_size(root);
+    t->rates = calloc(n ? n : 1, sizeof(fee_rate));
+    if (t->rates == NULL) {
+        snprintf(err, err_size, "out of memory");
+        goto fail;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const json_val *node = json_arr_get(root, i);
+        uint32_t user_id;
+        fee_rate *r = &t->rates[i];
+        if (!json_is_obj(node) ||
+                read_cfg_uint32(node, "user_id", &user_id, true, 0) < 0 ||
+                read_cfg_dec(node, "taker", &r->taker, true, NULL) < 0 ||
+                read_cfg_dec(node, "maker", &r->maker, true, NULL) < 0) {
+            snprintf(err, err_size, "item %zu: %s", i, json_is_obj(node) ? cfg_error() : "not an object");
+            goto fail;
+        }
+        if (check_rate(r->taker) < 0 || check_rate(r->maker) < 0) {
+            snprintf(err, err_size, "user %u: a rate is not in [0, 1)", user_id);
+            goto fail;
+        }
+        if (dict_find(t->dict, (void *)(uintptr_t)user_id)) {
+            snprintf(err, err_size, "user %u is there twice", user_id);
+            goto fail;
+        }
+        if (dict_add(t->dict, (void *)(uintptr_t)user_id, r) == NULL) {
+            snprintf(err, err_size, "out of memory");
+            goto fail;
+        }
+        t->count++;
+    }
+    json_free(root);
+    return t;
+
+fail:
+    json_free(root);
+    table_free(t);
+    return NULL;
+}
+
+int init_fee(const char *path)
+{
+    char err[512];
+    fee_path = strdup(path);
+    fee_table *t = table_load(path, err, sizeof(err));
+    if (t == NULL) {
+        fprintf(stderr, "fee: %s\n", err);
+        return -1;
+    }
+    __atomic_store_n(&current, t, __ATOMIC_RELEASE);
+    return 0;
+}
+
+void fee_get(uint32_t user_id, fee_rate *rate)
+{
+    fee_table *t = __atomic_load_n(&current, __ATOMIC_ACQUIRE);
+    dict_entry *e = t ? dict_find(t->dict, (void *)(uintptr_t)user_id) : NULL;
+    if (e) {
+        *rate = *(fee_rate *)e->val;
+    } else {
+        rate->taker = settings.default_taker_fee;
+        rate->maker = settings.default_maker_fee;
+    }
+}
+
+static void on_retire(nw_timer *timer, void *privdata)
+{
+    while (retired) {
+        fee_table *next = retired->next;
+        table_free(retired);
+        retired = next;
+    }
+    retire_timer_set = false;
+}
+
+int fee_reload(char *err, size_t err_size)
+{
+    fee_table *t = table_load(fee_path, err, err_size);
+    if (t == NULL)
+        return -1;
+    fee_table *old = __atomic_exchange_n(&current, t, __ATOMIC_ACQ_REL);
+    if (old) {
+        old->next = retired;
+        retired = old;
+    }
+    /* every reload waits its own delay: a new one starts it again */
+    if (retire_timer_set)
+        nw_timer_stop(&retire_timer);
+    nw_timer_set(&retire_timer, FEE_RETIRE_DELAY, false, on_retire, NULL);
+    nw_timer_start(&retire_timer);
+    retire_timer_set = true;
+    return 0;
+}
+
+size_t fee_special_count(void)
+{
+    fee_table *t = __atomic_load_n(&current, __ATOMIC_ACQUIRE);
+    return t ? t->count : 0;
+}

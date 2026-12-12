@@ -1,0 +1,130 @@
+/*
+ * The assets, see me_asset.h.
+ */
+
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+
+# include "me_asset.h"
+# include "ut_config.h"
+# include "ut_dict.h"
+
+static asset_t *assets;
+static size_t   count;
+static dict_t  *by_name;
+static dict_t  *by_id;
+
+static uint32_t str_hash(const void *key)
+{
+    return dict_hash_str(key);
+}
+
+static int str_compare(const void *a, const void *b)
+{
+    return strcmp(a, b);
+}
+
+static uint32_t id_hash(const void *key)
+{
+    return dict_hash_u32((uint32_t)(uintptr_t)key);
+}
+
+static int id_compare(const void *a, const void *b)
+{
+    return a != b;
+}
+
+int init_asset(const char *path)
+{
+    json_val *root = cfg_load_file(path);
+    if (root == NULL) {
+        fprintf(stderr, "assets: %s\n", cfg_error());
+        return -1;
+    }
+    int ret = -1;
+    if (!json_is_arr(root) || json_arr_size(root) == 0) {
+        fprintf(stderr, "assets: %s: an array of assets is expected\n", path);
+        goto out;
+    }
+
+    count = json_arr_size(root);
+    assets = calloc(count, sizeof(asset_t));
+    dict_types tn = { str_hash, str_compare, NULL, NULL, NULL, NULL };
+    dict_types ti = { id_hash, id_compare, NULL, NULL, NULL, NULL };
+    by_name = dict_create(&tn, (uint32_t)count);
+    by_id = dict_create(&ti, (uint32_t)count);
+    if (assets == NULL || by_name == NULL || by_id == NULL) {
+        fprintf(stderr, "assets: out of memory\n");
+        goto out;
+    }
+
+    for (size_t i = 0; i < count; i++) {
+        const json_val *node = json_arr_get(root, i);
+        asset_t *a = &assets[i];
+        char *name = NULL;
+        if (!json_is_obj(node) ||
+                read_cfg_uint32(node, "id", &a->id, true, 0) < 0 ||
+                read_cfg_str(node, "name", &name, true, NULL) < 0 ||
+                read_cfg_int(node, "prec", &a->prec, true, 0) < 0) {
+            fprintf(stderr, "assets: item %zu: %s\n", i, json_is_obj(node) ? cfg_error() : "not an object");
+            free(name);
+            goto out;
+        }
+        size_t len = strlen(name);
+        if (len == 0 || len > ASSET_NAME_MAX_LEN) {
+            fprintf(stderr, "assets: item %zu: name \"%s\" is empty or longer than %d\n", i, name, ASSET_NAME_MAX_LEN);
+            free(name);
+            goto out;
+        }
+        memcpy(a->name, name, len + 1);
+        free(name);
+        if (a->prec < 0 || a->prec > DEC_MAX_SCALE) {
+            fprintf(stderr, "assets: %s: prec %d is not in [0, %d]\n", a->name, a->prec, DEC_MAX_SCALE);
+            goto out;
+        }
+        if (dict_find(by_name, a->name) || dict_find(by_id, (void *)(uintptr_t)a->id)) {
+            fprintf(stderr, "assets: %s: the name or the id %u is there twice\n", a->name, a->id);
+            goto out;
+        }
+        if (!dict_add(by_name, a->name, a) || !dict_add(by_id, (void *)(uintptr_t)a->id, a)) {
+            fprintf(stderr, "assets: out of memory\n");
+            goto out;
+        }
+    }
+    ret = 0;
+
+out:
+    json_free(root);
+    return ret;
+}
+
+const asset_t *asset_get(const char *name)
+{
+    dict_entry *e = dict_find(by_name, name);
+    return e ? e->val : NULL;
+}
+
+const asset_t *asset_get_id(uint32_t id)
+{
+    dict_entry *e = dict_find(by_id, (void *)(uintptr_t)id);
+    return e ? e->val : NULL;
+}
+
+size_t asset_count(void)
+{
+    return count;
+}
+
+const asset_t *asset_at(size_t index)
+{
+    return index < count ? &assets[index] : NULL;
+}
+
+const char *asset_str(const asset_t *asset, dec_t val)
+{
+    dec_t r;
+    if (dec_rescale(&r, val, asset->prec, DEC_ROUND_DOWN) < 0)
+        return dec_str(val);
+    return dec_str(r);
+}

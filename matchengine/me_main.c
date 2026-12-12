@@ -1,0 +1,142 @@
+/*
+ * matchengine: the start, the timers and the stop.
+ *
+ *     matchengine <config.json>
+ *
+ * Run by systemd: it restarts it, SIGTERM stops it in order (the binlog of
+ * every request done is written before it exits).
+ */
+
+# define _GNU_SOURCE
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <signal.h>
+# include <libgen.h>
+# include <unistd.h>
+# include <sys/wait.h>
+
+# include "me_config.h"
+# include "me_asset.h"
+# include "me_balance.h"
+# include "me_binlog.h"
+# include "me_cli.h"
+# include "me_fee.h"
+# include "me_funds.h"
+# include "me_market.h"
+# include "me_message.h"
+# include "me_server.h"
+# include "me_snapshot.h"
+# include "me_writer.h"
+# include "nw_loop.h"
+# include "nw_timer.h"
+# include "ut_log.h"
+# include "ut_misc.h"
+
+static nw_timer flush_timer;
+static nw_timer expire_timer;
+static nw_timer log_timer;
+
+static void on_flush(nw_timer *t, void *privdata)
+{
+    writer_flush_round(false);
+}
+
+static void on_expire(nw_timer *t, void *privdata)
+{
+    funds_expire(current_timestamp() - settings.update_keep_days * 86400.0);
+}
+
+static void on_log(nw_timer *t, void *privdata)
+{
+    dlog_check_all();
+}
+
+static void on_signal(int signum, void *privdata)
+{
+    log_info("signal %d: stopping", signum);
+    nw_loop_break();
+}
+
+static int init_log(void)
+{
+    char *copy = strdup(settings.log.path);
+    int ret = create_dir(dirname(copy));
+    free(copy);
+    if (ret < 0 || init_log_cfg(&settings.log) < 0) {
+        fprintf(stderr, "log: %s\n", ret < 0 ? "can't create its directory" : cfg_error());
+        return -1;
+    }
+    return 0;
+}
+
+int main(int argc, char *argv[])
+{
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s <config.json>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    if (init_config(argv[1]) < 0 || init_log() < 0)
+        return EXIT_FAILURE;
+    log_vip("matchengine starting");
+
+    if (init_asset(settings.assets_path) < 0 || init_market(settings.markets_path) < 0 ||
+            init_fee(settings.fee_path) < 0) {
+        log_fatal("configuration of assets, markets or fees: see stderr");
+        return EXIT_FAILURE;
+    }
+    if (init_balance() < 0 || init_funds() < 0) {
+        log_fatal("out of memory");
+        return EXIT_FAILURE;
+    }
+    nw_loop_init();
+    signal(SIGPIPE, SIG_IGN);
+
+    if (restore_state() < 0) {
+        log_fatal("the state can't be restored");
+        dlog_flush_all();
+        return EXIT_FAILURE;
+    }
+    if (init_message() < 0 || init_binlog() < 0 || init_writer() < 0 || init_reader() < 0 ||
+            init_snapshot() < 0) {
+        log_fatal("threads can't be started");
+        dlog_flush_all();
+        return EXIT_FAILURE;
+    }
+    if (init_server() < 0 || init_cli() < 0) {
+        log_fatal("rpc or cli can't listen");
+        dlog_flush_all();
+        return EXIT_FAILURE;
+    }
+
+    nw_timer_set(&flush_timer, settings.binlog_flush_interval, true, on_flush, NULL);
+    nw_timer_start(&flush_timer);
+    nw_timer_set(&expire_timer, 3600, true, on_expire, NULL);
+    nw_timer_start(&expire_timer);
+    nw_timer_set(&log_timer, 0.1, true, on_log, NULL);
+    nw_timer_start(&log_timer);
+    nw_loop_signal(SIGTERM, on_signal, NULL);
+    nw_loop_signal(SIGINT, on_signal, NULL);
+    on_expire(NULL, NULL);
+
+    log_vip("matchengine started: %zu assets, %zu markets, %d writers, %d readers",
+            asset_count(), market_count(), settings.writer_num, settings.reader_num);
+    nw_loop_run();
+
+    /* the stop: no new request; what is queued is done; the last binlog
+     * round written; then the output and the server */
+    stop_server();
+    fini_cli();
+    usleep(100 * 1000);         /* the IO threads finish what they were handing over */
+    writer_flush_round(true);
+    fini_reader();
+    fini_writer();
+    fini_binlog();
+    fini_message();
+    fini_server();
+    while (waitpid(-1, NULL, 0) > 0)
+        ;                       /* a snapshot being written */
+    log_vip("matchengine stopped");
+    dlog_flush_all();
+    return EXIT_SUCCESS;
+}

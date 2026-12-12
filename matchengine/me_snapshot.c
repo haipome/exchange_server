@@ -1,0 +1,441 @@
+/*
+ * Snapshots, see me_snapshot.h.
+ *
+ * A snapshot file, snapshot/<20 digits of the sequence number>.snap:
+ *
+ *   | "MESNAP01" | index u64 | items ... | 0 u8 | crc32 u32 of all before |
+ *
+ * an item is a binlog type (u8), the size of its payload (u32) and the
+ * payload as the binlog record of that type has it.
+ */
+
+# define _GNU_SOURCE
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <errno.h>
+# include <fcntl.h>
+# include <unistd.h>
+# include <dirent.h>
+# include <inttypes.h>
+# include <pthread.h>
+# include <sys/stat.h>
+# include <sys/wait.h>
+
+# include "me_snapshot.h"
+# include "me_config.h"
+# include "me_binlog.h"
+# include "me_balance.h"
+# include "me_match.h"
+# include "me_market.h"
+# include "me_funds.h"
+# include "me_writer.h"
+# include "nw_timer.h"
+# include "ut_pack.h"
+# include "ut_crc32.h"
+# include "ut_log.h"
+# include "ut_misc.h"
+
+# define SNAP_MAGIC "MESNAP01"
+
+static char        snap_dir[1024];
+static pthread_barrier_t arrived;
+static pthread_barrier_t released;
+static pid_t       child;
+static uint64_t    child_index;
+static uint64_t    last_index;
+static nw_timer    timer;
+static nw_timer    reap_timer;
+
+/*
+ * Writing, in the child: only the state and plain system calls (the other
+ * threads are gone, their locks are let go: they waited at the barrier).
+ */
+
+typedef struct out_buf {
+    char  *data;
+    size_t size;
+    size_t cap;
+} out_buf;
+
+static int out_reserve(out_buf *b, size_t need)
+{
+    if (b->cap - b->size >= need)
+        return 0;
+    size_t cap = b->cap ? b->cap : (1 << 20);
+    while (cap - b->size < need)
+        cap *= 2;
+    char *d = realloc(b->data, cap);
+    if (d == NULL)
+        return -1;
+    b->data = d;
+    b->cap = cap;
+    return 0;
+}
+
+/* an item: type, size, then what fill packs */
+static void *item_begin(out_buf *b, size_t *left)
+{
+    if (out_reserve(b, BINLOG_RECORD_MAX + 5) < 0)
+        return NULL;
+    *left = BINLOG_RECORD_MAX;
+    return b->data + b->size + 5;
+}
+
+static void item_end(out_buf *b, uint8_t type, void *end)
+{
+    char *start = b->data + b->size;
+    uint32_t size = (uint32_t)((char *)end - (start + 5));
+    void *p = start;
+    size_t left = 5;
+    pack_char(&p, &left, type);
+    pack_uint32_le(&p, &left, size);
+    b->size += 5 + size;
+}
+
+static void put_balance(uint32_t user_id, const asset_t *asset, const balance_t *bal, void *arg)
+{
+    size_t left;
+    void *p = item_begin(arg, &left);
+    if (p) {
+        binlog_pack_balance(&p, &left, user_id, asset->id, bal);
+        item_end(arg, BINLOG_BALANCE, p);
+    }
+}
+
+static void put_order(const order_t *order, void *arg)
+{
+    size_t left;
+    void *p = item_begin(arg, &left);
+    if (p) {
+        binlog_pack_order(&p, &left, order);
+        item_end(arg, BINLOG_ORDER, p);
+    }
+}
+
+static void put_funds(const funds_key *key, double time, void *arg)
+{
+    size_t left;
+    void *p = item_begin(arg, &left);
+    if (p) {
+        binlog_pack_funds(&p, &left, key, time);
+        item_end(arg, BINLOG_FUNDS, p);
+    }
+}
+
+static int write_all(int fd, const char *data, size_t size)
+{
+    while (size > 0) {
+        ssize_t n = write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return -1;
+        }
+        data += n;
+        size -= (size_t)n;
+    }
+    return 0;
+}
+
+/* the whole snapshot of index into its file; 0 or -1 */
+static int write_snapshot(uint64_t index)
+{
+    out_buf b = { NULL, 0, 0 };
+    if (out_reserve(&b, 64) < 0)
+        return -1;
+    memcpy(b.data, SNAP_MAGIC, 8);
+    b.size = 8;
+    void *p = b.data + b.size;
+    size_t left = 8;
+    pack_uint64_le(&p, &left, index);
+    b.size += 8;
+
+    for (size_t i = 0; i < market_count(); i++) {
+        size_t l;
+        void *q = item_begin(&b, &l);
+        if (q == NULL)
+            return -1;
+        binlog_pack_market(&q, &l, market_at(i));
+        item_end(&b, BINLOG_MARKET, q);
+    }
+    balance_walk(put_balance, &b);
+    match_walk(put_order, &b);
+    funds_walk(put_funds, &b);
+    size_t l;
+    void *q = item_begin(&b, &l);
+    if (q == NULL)
+        return -1;
+    binlog_pack_global(&q, &l);
+    item_end(&b, BINLOG_GLOBAL, q);
+
+    if (out_reserve(&b, 5) < 0)
+        return -1;
+    b.data[b.size++] = 0;
+    uint32_t crc = ut_crc32(b.data, b.size);
+    p = b.data + b.size;
+    left = 4;
+    pack_uint32_le(&p, &left, crc);
+    b.size += 4;
+
+    char tmp[1400], path[1400];
+    snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".snap.tmp", snap_dir, index);
+    snprintf(path, sizeof(path), "%s/%020"PRIu64".snap", snap_dir, index);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return -1;
+    if (write_all(fd, b.data, b.size) < 0 || fsync(fd) < 0) {
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
+    close(fd);
+    if (rename(tmp, path) < 0)
+        return -1;
+    return 0;
+}
+
+/*
+ * Taking one.
+ */
+
+void snapshot_barrier(void)
+{
+    pthread_barrier_wait(&arrived);
+    pthread_barrier_wait(&released);
+}
+
+int snapshot_start(void)
+{
+    if (child > 0) {
+        log_error("snapshot: one is being written, by process %d", (int)child);
+        return -1;
+    }
+    me_task t;
+    memset(&t, 0, sizeof(t));
+    t.type = TASK_SNAPSHOT;
+    worker_post_all(&t);
+    pthread_barrier_wait(&arrived);
+
+    /* every writer and reader waits: the state is that of index */
+    double start = current_timestamp();
+    uint64_t index = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    dlog_flush_all();
+    pid_t pid = fork();
+    if (pid == 0) {
+        int ret = write_snapshot(index);
+        _exit(ret == 0 ? 0 : 1);
+    }
+    pthread_barrier_wait(&released);
+
+    if (pid < 0) {
+        log_error("snapshot: fork: %s", strerror(errno));
+        return -1;
+    }
+    child = pid;
+    child_index = index;
+    log_info("snapshot %"PRIu64": process %d writes it, the threads waited %.3f ms",
+            index, (int)pid, (current_timestamp() - start) * 1000);
+    return 0;
+}
+
+uint64_t snapshot_last(void)
+{
+    return last_index;
+}
+
+/*
+ * The files.
+ */
+
+typedef struct snap_file {
+    uint64_t index;
+    char     path[1400];
+} snap_file;
+
+static int snap_compare(const void *a, const void *b)
+{
+    uint64_t x = ((const snap_file *)a)->index, y = ((const snap_file *)b)->index;
+    return (x < y) - (x > y);   /* newest first */
+}
+
+static snap_file *list_snapshots(size_t *count)
+{
+    *count = 0;
+    DIR *dir = opendir(snap_dir);
+    if (dir == NULL)
+        return NULL;
+    size_t cap = 8;
+    snap_file *files = malloc(cap * sizeof(snap_file));
+    struct dirent *ent;
+    while (files && (ent = readdir(dir)) != NULL) {
+        uint64_t index;
+        char tail[8];
+        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &index, tail) != 2 || strcmp(tail, ".snap") != 0)
+            continue;
+        if (*count == cap) {
+            cap *= 2;
+            snap_file *more = realloc(files, cap * sizeof(snap_file));
+            if (more == NULL)
+                break;
+            files = more;
+        }
+        files[*count].index = index;
+        snprintf(files[*count].path, sizeof(files[*count].path), "%s/%s", snap_dir, ent->d_name);
+        (*count)++;
+    }
+    closedir(dir);
+    if (files)
+        qsort(files, *count, sizeof(snap_file), snap_compare);
+    return files;
+}
+
+/* keep the newest snapshot_keep, and the binlog they need */
+static void clean(void)
+{
+    size_t count;
+    snap_file *files = list_snapshots(&count);
+    if (files == NULL)
+        return;
+    for (size_t i = (size_t)settings.snapshot_keep; i < count; i++) {
+        if (unlink(files[i].path) == 0)
+            log_info("snapshot: %s removed", files[i].path);
+    }
+    size_t oldest = count < (size_t)settings.snapshot_keep ? count : (size_t)settings.snapshot_keep;
+    if (oldest > 0)
+        binlog_clean(files[oldest - 1].index);
+    free(files);
+}
+
+static void on_reap(nw_timer *t, void *privdata)
+{
+    if (child <= 0)
+        return;
+    int status;
+    pid_t pid = waitpid(child, &status, WNOHANG);
+    if (pid == 0)
+        return;
+    if (pid == child && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+        last_index = child_index;
+        log_info("snapshot %"PRIu64" written", child_index);
+        clean();
+    } else {
+        log_fatal("snapshot %"PRIu64" failed, status %d", child_index, status);
+    }
+    child = 0;
+}
+
+static void on_timer(nw_timer *t, void *privdata)
+{
+    snapshot_start();
+}
+
+/*
+ * Loading.
+ */
+
+/* 0 and the index if the file is a good snapshot and was applied, -1 if it
+ * is damaged (nothing applied) */
+static int load_file(const snap_file *f, uint64_t *index)
+{
+    int fd = open(f->path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    struct stat st;
+    if (fstat(fd, &st) < 0 || st.st_size < 8 + 8 + 1 + 4) {
+        close(fd);
+        return -1;
+    }
+    size_t size = (size_t)st.st_size;
+    char *data = malloc(size);
+    size_t got = 0;
+    while (data && got < size) {
+        ssize_t n = read(fd, data + got, size - got);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (data == NULL || got != size || memcmp(data, SNAP_MAGIC, 8) != 0) {
+        free(data);
+        return -1;
+    }
+    void *p = data + size - 4;
+    size_t left = 4;
+    uint32_t crc;
+    unpack_uint32_le(&p, &left, &crc);
+    if (ut_crc32(data, size - 4) != crc) {
+        log_error("snapshot: %s: checksum", f->path);
+        free(data);
+        return -1;
+    }
+
+    p = data + 8;
+    left = size - 8 - 4;
+    unpack_uint64_le(&p, &left, index);
+    for (;;) {
+        uint8_t type;
+        uint32_t item;
+        if (unpack_char(&p, &left, &type) < 0)
+            break;
+        if (type == 0) {
+            free(data);
+            return 0;
+        }
+        if (unpack_uint32_le(&p, &left, &item) < 0 || item > left)
+            break;
+        if (binlog_apply(type, p, item) < 0) {
+            log_error("snapshot: %s: an item of type %u can't be applied", f->path, type);
+            break;
+        }
+        p = (char *)p + item;
+        left -= item;
+    }
+    /* the checksum was right, so this is a bug: the state is half loaded */
+    free(data);
+    log_fatal("snapshot: %s can't be loaded", f->path);
+    exit(EXIT_FAILURE);
+}
+
+int restore_state(void)
+{
+    snprintf(snap_dir, sizeof(snap_dir), "%s/snapshot", settings.data_dir);
+    if (create_dir(snap_dir) < 0) {
+        log_error("snapshot: can't create %s: %s", snap_dir, strerror(errno));
+        return -1;
+    }
+    double start = current_timestamp();
+    size_t count;
+    snap_file *files = list_snapshots(&count);
+    uint64_t index = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (load_file(&files[i], &index) == 0) {
+            log_info("snapshot: %s loaded", files[i].path);
+            break;
+        }
+        log_error("snapshot: %s is damaged, trying an older one", files[i].path);
+        index = 0;
+    }
+    free(files);
+    last_index = index;
+
+    int64_t n = binlog_replay(index);
+    if (n < 0)
+        return -1;
+    log_info("restored: snapshot %"PRIu64", %"PRId64" binlog records after it, up to %"PRIu64
+            ", %zu users, %zu orders, in %.3f s", index, n, binlog_index, balance_user_count(),
+            match_order_count(), current_timestamp() - start);
+    return 0;
+}
+
+int init_snapshot(void)
+{
+    unsigned n = (unsigned)(settings.writer_num + settings.reader_num + 1);
+    if (pthread_barrier_init(&arrived, NULL, n) != 0 || pthread_barrier_init(&released, NULL, n) != 0)
+        return -1;
+    nw_timer_set(&timer, settings.snapshot_interval, true, on_timer, NULL);
+    nw_timer_start(&timer);
+    nw_timer_set(&reap_timer, 1.0, true, on_reap, NULL);
+    nw_timer_start(&reap_timer);
+    return 0;
+}

@@ -52,9 +52,9 @@ json_val *cfg_load_file(const char *path)
             fail("%s: %s (%s)", path, err.msg, strerror(errno));
         return NULL;
     }
-    if (!json_is_obj(root)) {
+    if (!json_is_obj(root) && !json_is_arr(root)) {
         json_free(root);
-        fail("%s: not an object", path);
+        fail("%s: not an object or an array", path);
         return NULL;
     }
     return root;

@@ -1,0 +1,6 @@
+[
+    { "name": "BTCUSDT",  "stock": "BTC",  "money": "USDT", "price_prec": 2, "amount_prec": 6, "min_amount": "0.0001" },
+    { "name": "ETHUSDT",  "stock": "ETH",  "money": "USDT", "price_prec": 2, "amount_prec": 5, "min_amount": "0.001" },
+    { "name": "ETHBTC",   "stock": "ETH",  "money": "BTC",  "price_prec": 6, "amount_prec": 4, "min_amount": "0.001" },
+    { "name": "SHIBUSDT", "stock": "SHIB", "money": "USDT", "price_prec": 8, "amount_prec": 0, "min_amount": "10000" }
+]

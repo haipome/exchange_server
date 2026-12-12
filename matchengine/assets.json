@@ -1,0 +1,6 @@
+[
+    { "id": 1, "name": "BTC",  "prec": 8 },
+    { "id": 2, "name": "ETH",  "prec": 8 },
+    { "id": 3, "name": "USDT", "prec": 8 },
+    { "id": 4, "name": "SHIB", "prec": 2 }
+]

@@ -1,0 +1,837 @@
+/*
+ * The binlog, see me_binlog.h and doc/matchengine_design.md, 9.
+ *
+ * A record on disk:
+ *
+ *   | size u32 | crc32 u32 | index u64 | type u8 | payload |
+ *
+ * size counts what follows the crc32 (index, type, payload), and crc32 is
+ * the one of those bytes. The records of the files are the sequence
+ * numbers 1, 2, 3 ... without a gap; a file is named by the number of its
+ * first record, binlog/<20 digits>.bin.
+ */
+
+# define _GNU_SOURCE
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <pthread.h>
+# include <errno.h>
+# include <fcntl.h>
+# include <unistd.h>
+# include <dirent.h>
+# include <inttypes.h>
+# include <sys/stat.h>
+
+# include "me_binlog.h"
+# include "me_config.h"
+# include "me_balance.h"
+# include "me_match.h"
+# include "me_market.h"
+# include "me_funds.h"
+# include "nw_exe.h"
+# include "ut_pack.h"
+# include "ut_crc32.h"
+# include "ut_log.h"
+# include "ut_misc.h"
+
+uint64_t binlog_index;
+
+# define RECORD_HEAD    8           /* size and crc32 */
+# define RECORD_MAX     1024        /* the biggest record, with room */
+# define BUF_INIT       (64 << 10)
+
+typedef struct binlog_buf {
+    char  *data;
+    size_t size;
+    size_t cap;
+} binlog_buf;
+
+/* the buffer of a writer thread, and its number */
+static __thread binlog_buf *tl_buf;
+static __thread int tl_writer = -1;
+
+/* records are kept from init_binlog on */
+static bool active;
+
+/*
+ * Records.
+ */
+
+static int buf_reserve(binlog_buf *b, size_t need)
+{
+    if (b->cap - b->size >= need)
+        return 0;
+    size_t cap = b->cap ? b->cap : BUF_INIT;
+    while (cap - b->size < need)
+        cap *= 2;
+    char *data = realloc(b->data, cap);
+    if (data == NULL)
+        return -1;
+    b->data = data;
+    b->cap = cap;
+    return 0;
+}
+
+/* where the payload of a new record goes, and how much room it has; the
+ * sequence number is given in record_end, so that it is taken last */
+static void *record_begin(size_t *left)
+{
+    if (!active)
+        return NULL;
+    if (tl_buf == NULL) {
+        log_fatal("bug: a binlog record from a thread that is not a writer");
+        return NULL;
+    }
+    if (buf_reserve(tl_buf, RECORD_MAX) < 0) {
+        log_fatal("out of memory: a binlog record is lost");
+        return NULL;
+    }
+    *left = RECORD_MAX - RECORD_HEAD - 9;
+    return tl_buf->data + tl_buf->size + RECORD_HEAD + 9;
+}
+
+static void record_end(uint8_t type, void *end)
+{
+    char *start = tl_buf->data + tl_buf->size;
+    size_t body = (size_t)((char *)end - (start + RECORD_HEAD));
+    uint64_t index = __atomic_add_fetch(&binlog_index, 1, __ATOMIC_SEQ_CST);
+    void *p = start + RECORD_HEAD;
+    size_t left = 9;
+    pack_uint64_le(&p, &left, index);
+    pack_char(&p, &left, type);
+    /* the crc32 is computed by the binlog thread, not under the lock of
+     * what changed */
+    p = start;
+    left = RECORD_HEAD;
+    pack_uint32_le(&p, &left, (uint32_t)body);
+    pack_uint32_le(&p, &left, 0);
+    tl_buf->size += RECORD_HEAD + body;
+}
+
+void binlog_pack_balance(void **p, size_t *left, uint32_t user_id, uint32_t asset_id, const balance_t *b)
+{
+    pack_uint32_le(p, left, user_id);
+    pack_uint32_le(p, left, asset_id);
+    pack_dec(p, left, b->available);
+    pack_dec(p, left, b->frozen);
+    pack_dec(p, left, b->lock);
+}
+
+void binlog_balance(uint32_t user_id, uint32_t asset_id, const balance_t *b)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    binlog_pack_balance(&p, &left, user_id, asset_id, b);
+    record_end(BINLOG_BALANCE, p);
+}
+
+void binlog_pack_order(void **p, size_t *left, const order_t *o)
+{
+    pack_uint64_le(p, left, o->id);
+    pack_varstr(p, left, o->market->name, strlen(o->market->name));
+    pack_uint32_le(p, left, o->user_id);
+    pack_uint32_le(p, left, o->side);
+    pack_uint32_le(p, left, o->option);
+    pack_double_le(p, left, o->create_time);
+    pack_double_le(p, left, o->update_time);
+    pack_dec(p, left, o->price);
+    pack_dec(p, left, o->amount);
+    pack_dec(p, left, o->left);
+    pack_dec(p, left, o->frozen);
+    pack_dec(p, left, o->deal_stock);
+    pack_dec(p, left, o->deal_money);
+    pack_dec(p, left, o->money_fee);
+    pack_dec(p, left, o->stock_fee);
+    pack_varstr(p, left, o->source, strlen(o->source));
+}
+
+/* an order as pack_order wrote it; market NULL if it is not configured */
+static int unpack_order(void **p, size_t *left, order_t *o)
+{
+    const char *market, *source;
+    size_t market_len, source_len;
+    memset(o, 0, sizeof(*o));
+    if (unpack_uint64_le(p, left, &o->id) < 0 ||
+            unpack_varstr(p, left, &market, &market_len) < 0 ||
+            unpack_uint32_le(p, left, &o->user_id) < 0 ||
+            unpack_uint32_le(p, left, &o->side) < 0 ||
+            unpack_uint32_le(p, left, &o->option) < 0 ||
+            unpack_double_le(p, left, &o->create_time) < 0 ||
+            unpack_double_le(p, left, &o->update_time) < 0 ||
+            unpack_dec(p, left, &o->price) < 0 ||
+            unpack_dec(p, left, &o->amount) < 0 ||
+            unpack_dec(p, left, &o->left) < 0 ||
+            unpack_dec(p, left, &o->frozen) < 0 ||
+            unpack_dec(p, left, &o->deal_stock) < 0 ||
+            unpack_dec(p, left, &o->deal_money) < 0 ||
+            unpack_dec(p, left, &o->money_fee) < 0 ||
+            unpack_dec(p, left, &o->stock_fee) < 0 ||
+            unpack_varstr(p, left, &source, &source_len) < 0)
+        return -1;
+    o->market = market_get(market);
+    sstrncpy(o->source, source, sizeof(o->source));
+    return 0;
+}
+
+void binlog_order(const order_t *order)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    binlog_pack_order(&p, &left, order);
+    record_end(BINLOG_ORDER, p);
+}
+
+void binlog_order_del(const market_t *m, uint64_t order_id)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    pack_varstr(&p, &left, m->name, strlen(m->name));
+    pack_uint64_le(&p, &left, order_id);
+    record_end(BINLOG_ORDER_DEL, p);
+}
+
+void binlog_pack_market(void **p, size_t *left, const market_t *m)
+{
+    pack_varstr(p, left, m->name, strlen(m->name));
+    pack_uint32_le(p, left, m->status);
+    pack_dec(p, left, m->last);
+}
+
+void binlog_market(const market_t *m)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    binlog_pack_market(&p, &left, m);
+    record_end(BINLOG_MARKET, p);
+}
+
+void binlog_pack_funds(void **p, size_t *left, const funds_key *key, double time)
+{
+    pack_uint32_le(p, left, key->user_id);
+    pack_uint32_le(p, left, key->asset_id);
+    pack_uint32_le(p, left, key->type);
+    pack_varstr(p, left, key->business, strlen(key->business));
+    pack_uint64_le(p, left, key->business_id);
+    pack_double_le(p, left, time);
+}
+
+void binlog_funds(const funds_key *key, double time)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    binlog_pack_funds(&p, &left, key, time);
+    record_end(BINLOG_FUNDS, p);
+}
+
+void binlog_pack_global(void **p, size_t *left)
+{
+    pack_uint64_le(p, left, __atomic_load_n(&order_id_last, __ATOMIC_RELAXED));
+    pack_uint64_le(p, left, __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED));
+}
+
+void binlog_global(void)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    binlog_pack_global(&p, &left);
+    record_end(BINLOG_GLOBAL, p);
+}
+
+int binlog_thread_init(int index)
+{
+    tl_buf = calloc(1, sizeof(binlog_buf));
+    if (tl_buf == NULL || buf_reserve(tl_buf, BUF_INIT) < 0)
+        return -1;
+    tl_writer = index;
+    return 0;
+}
+
+void binlog_thread_fini(void)
+{
+    if (tl_buf) {
+        free(tl_buf->data);
+        free(tl_buf);
+        tl_buf = NULL;
+    }
+}
+
+/*
+ * Applying a record, while the state is restored.
+ */
+
+int binlog_apply(uint8_t type, void *p, size_t left)
+{
+    switch (type) {
+    case BINLOG_BALANCE: {
+        uint32_t user_id, asset_id;
+        balance_t b;
+        if (unpack_uint32_le(&p, &left, &user_id) < 0 || unpack_uint32_le(&p, &left, &asset_id) < 0 ||
+                unpack_dec(&p, &left, &b.available) < 0 || unpack_dec(&p, &left, &b.frozen) < 0 ||
+                unpack_dec(&p, &left, &b.lock) < 0)
+            return -1;
+        const asset_t *asset = asset_get_id(asset_id);
+        if (asset == NULL) {
+            log_error("restore: asset id %u is not in assets.json, a balance of user %u is dropped", asset_id, user_id);
+            return 0;
+        }
+        balance_user u;
+        if (balance_lock_write(&u, user_id) < 0)
+            return -1;
+        int ret = balance_set(&u, asset, &b);
+        balance_unlock(&u);
+        return ret;
+    }
+    case BINLOG_ORDER: {
+        order_t o;
+        if (unpack_order(&p, &left, &o) < 0)
+            return -1;
+        if (o.market == NULL)
+            return 0;
+        return match_restore_order(&o);
+    }
+    case BINLOG_ORDER_DEL: {
+        const char *name;
+        uint64_t id;
+        if (unpack_varstr(&p, &left, &name, NULL) < 0 || unpack_uint64_le(&p, &left, &id) < 0)
+            return -1;
+        market_t *m = market_get(name);
+        return m ? match_restore_delete(m, id) : 0;
+    }
+    case BINLOG_MARKET: {
+        const char *name;
+        uint32_t status;
+        dec_t last;
+        if (unpack_varstr(&p, &left, &name, NULL) < 0 || unpack_uint32_le(&p, &left, &status) < 0 ||
+                unpack_dec(&p, &left, &last) < 0)
+            return -1;
+        return market_restore(name, status, last);
+    }
+    case BINLOG_FUNDS: {
+        uint32_t user_id, asset_id, ftype;
+        const char *business;
+        uint64_t business_id;
+        double time;
+        if (unpack_uint32_le(&p, &left, &user_id) < 0 || unpack_uint32_le(&p, &left, &asset_id) < 0 ||
+                unpack_uint32_le(&p, &left, &ftype) < 0 || unpack_varstr(&p, &left, &business, NULL) < 0 ||
+                unpack_uint64_le(&p, &left, &business_id) < 0 || unpack_double_le(&p, &left, &time) < 0)
+            return -1;
+        funds_key key;
+        funds_key_make(&key, user_id, asset_id, ftype, business, business_id);
+        return funds_restore(&key, time);
+    }
+    case BINLOG_GLOBAL: {
+        uint64_t order_id, deal_id;
+        if (unpack_uint64_le(&p, &left, &order_id) < 0 || unpack_uint64_le(&p, &left, &deal_id) < 0)
+            return -1;
+        if (order_id > order_id_last)
+            order_id_last = order_id;
+        if (deal_id > deal_id_last)
+            deal_id_last = deal_id;
+        return 0;
+    }
+    default:
+        return -1;
+    }
+}
+
+/*
+ * The files.
+ */
+
+static char binlog_dir[1100];
+
+typedef struct file_info {
+    uint64_t start;
+    char     path[1400];
+} file_info;
+
+static int file_compare(const void *a, const void *b)
+{
+    uint64_t x = ((const file_info *)a)->start, y = ((const file_info *)b)->start;
+    return (x > y) - (x < y);
+}
+
+/* the files of the directory, by their first sequence number */
+static file_info *list_files(size_t *count)
+{
+    *count = 0;
+    DIR *dir = opendir(binlog_dir);
+    if (dir == NULL)
+        return NULL;
+    size_t cap = 16;
+    file_info *files = malloc(cap * sizeof(file_info));
+    struct dirent *ent;
+    while (files && (ent = readdir(dir)) != NULL) {
+        uint64_t start;
+        char tail[8];
+        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &start, tail) != 2 || strcmp(tail, ".bin") != 0)
+            continue;
+        if (*count == cap) {
+            cap *= 2;
+            file_info *more = realloc(files, cap * sizeof(file_info));
+            if (more == NULL)
+                break;
+            files = more;
+        }
+        files[*count].start = start;
+        snprintf(files[*count].path, sizeof(files[*count].path), "%s/%s", binlog_dir, ent->d_name);
+        (*count)++;
+    }
+    closedir(dir);
+    if (files)
+        qsort(files, *count, sizeof(file_info), file_compare);
+    return files;
+}
+
+/*
+ * Read a file: apply the records above `from`. *last is the last sequence
+ * number seen so far (to check there is no gap). Returns the records
+ * applied, or -1; a record cut short or damaged at the end of the last
+ * file is cut off the file, anywhere else it is an error.
+ */
+static int64_t replay_file(const file_info *f, bool is_last, uint64_t from, uint64_t *last)
+{
+    int fd = open(f->path, O_RDWR);
+    if (fd < 0) {
+        log_error("binlog: open %s: %s", f->path, strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        close(fd);
+        return -1;
+    }
+    size_t size = (size_t)st.st_size;
+    char *data = malloc(size ? size : 1);
+    if (data == NULL) {
+        close(fd);
+        return -1;
+    }
+    size_t got = 0;
+    while (got < size) {
+        ssize_t n = pread(fd, data + got, size - got, (off_t)got);
+        if (n <= 0)
+            break;
+        got += (size_t)n;
+    }
+    size = got;
+
+    int64_t applied = 0;
+    size_t pos = 0;
+    const char *bad = NULL;
+    while (pos < size) {
+        void *p = data + pos;
+        size_t left = size - pos;
+        uint32_t body, crc;
+        if (unpack_uint32_le(&p, &left, &body) < 0 || unpack_uint32_le(&p, &left, &crc) < 0 ||
+                body < 9 || body > left) {
+            bad = "cut short";
+            break;
+        }
+        if (ut_crc32(p, body) != crc) {
+            bad = "checksum";
+            break;
+        }
+        uint64_t index;
+        uint8_t type;
+        size_t rest = body;
+        unpack_uint64_le(&p, &rest, &index);
+        unpack_char(&p, &rest, &type);
+        if (index != *last + 1) {
+            log_error("binlog: %s: record %"PRIu64" after %"PRIu64": a gap", f->path, index, *last);
+            free(data);
+            close(fd);
+            return -1;
+        }
+        *last = index;
+        if (index > from) {
+            if (binlog_apply(type, p, rest) < 0) {
+                log_error("binlog: %s: record %"PRIu64" of type %u can't be applied", f->path, index, type);
+                free(data);
+                close(fd);
+                return -1;
+            }
+            applied++;
+        }
+        pos += RECORD_HEAD + body;
+    }
+    free(data);
+
+    if (bad) {
+        if (!is_last) {
+            log_error("binlog: %s: %s at byte %zu, and files follow it", f->path, bad, pos);
+            close(fd);
+            return -1;
+        }
+        log_error("binlog: %s: %s at byte %zu, the end of the file is cut off", f->path, bad, pos);
+        if (ftruncate(fd, (off_t)pos) < 0) {
+            close(fd);
+            return -1;
+        }
+    }
+    close(fd);
+    return applied;
+}
+
+int64_t binlog_replay(uint64_t from)
+{
+    snprintf(binlog_dir, sizeof(binlog_dir), "%s/binlog", settings.data_dir);
+    if (create_dir(binlog_dir) < 0) {
+        log_error("binlog: can't create %s: %s", binlog_dir, strerror(errno));
+        return -1;
+    }
+    size_t count;
+    file_info *files = list_files(&count);
+    if (count == 0) {
+        free(files);
+        binlog_index = from;
+        return 0;
+    }
+
+    /* the first file to read: the last one that starts at or before from + 1 */
+    size_t first = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (files[i].start <= from + 1)
+            first = i;
+    }
+    if (count > 0 && files[first].start > from + 1) {
+        log_error("binlog: the records after %"PRIu64" (the snapshot) are missing: the first file starts at %"PRIu64,
+                from, files[first].start);
+        free(files);
+        return -1;
+    }
+
+    /* every record follows the one before, from the first of the first
+     * file on, across the files */
+    uint64_t last = files[first].start - 1;
+    int64_t applied = 0;
+    for (size_t i = first; i < count; i++) {
+        if (files[i].start != last + 1) {
+            log_error("binlog: %s starts at %"PRIu64", after %"PRIu64": a gap", files[i].path, files[i].start, last);
+            free(files);
+            return -1;
+        }
+        int64_t n = replay_file(&files[i], i + 1 == count, from, &last);
+        if (n < 0) {
+            free(files);
+            return -1;
+        }
+        applied += n;
+    }
+    free(files);
+    binlog_index = last > from ? last : from;
+    return applied;
+}
+
+/*
+ * The thread of the binlog: batches of the writers, merged and written.
+ */
+
+typedef struct batch_task {
+    int      writer;
+    bool     final;
+    uint64_t round;
+    uint64_t watermark;
+    binlog_buf *buf;
+} batch_task;
+
+typedef struct batch_node {
+    batch_task task;
+    struct batch_node *next;
+} batch_node;
+
+static nw_exe      *exe;
+static batch_node **queue_head;     /* a queue of batches for every writer */
+static batch_node **queue_tail;
+static binlog_buf   carry;          /* records above the last watermark */
+static binlog_buf   out;
+static uint64_t     written_last;   /* the last sequence number in a file */
+static uint64_t     written_count;
+static int          fd = -1;
+static uint64_t     file_size;
+
+static int open_file(uint64_t start)
+{
+    char path[1400];
+    snprintf(path, sizeof(path), "%s/%020"PRIu64".bin", binlog_dir, start);
+    int f = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (f < 0) {
+        log_fatal("binlog: open %s: %s", path, strerror(errno));
+        return -1;
+    }
+    struct stat st;
+    file_size = fstat(f, &st) == 0 ? (uint64_t)st.st_size : 0;
+    if (fd >= 0)
+        close(fd);
+    fd = f;
+    return 0;
+}
+
+static void write_out(void)
+{
+    if (out.size == 0)
+        return;
+    if (file_size >= settings.binlog_file_size) {
+        uint64_t first;
+        void *p = out.data + RECORD_HEAD;
+        size_t left = 8;
+        unpack_uint64_le(&p, &left, &first);
+        open_file(first);
+    }
+    size_t done = 0;
+    while (done < out.size) {
+        ssize_t n = write(fd, out.data + done, out.size - done);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            log_fatal("binlog: write: %s, %zu bytes lost", strerror(errno), out.size - done);
+            break;
+        }
+        done += (size_t)n;
+    }
+    if (settings.binlog_fsync)
+        fdatasync(fd);
+    file_size += out.size;
+    out.size = 0;
+}
+
+/* a buffer of records in order, read from the front */
+typedef struct rec_reader {
+    const char *data;
+    size_t      size;
+    size_t      pos;
+    uint64_t    index;      /* of the record at pos, UINT64_MAX at the end */
+    size_t      len;        /* of the record at pos, head included */
+} rec_reader;
+
+static void reader_peek(rec_reader *r)
+{
+    if (r->pos + RECORD_HEAD + 9 > r->size) {
+        r->index = UINT64_MAX;
+        return;
+    }
+    void *p = (char *)r->data + r->pos;
+    size_t left = r->size - r->pos;
+    uint32_t body, crc;
+    unpack_uint32_le(&p, &left, &body);
+    unpack_uint32_le(&p, &left, &crc);
+    unpack_uint64_le(&p, &left, &r->index);
+    r->len = RECORD_HEAD + body;
+}
+
+static void buf_append(binlog_buf *b, const char *data, size_t len)
+{
+    if (buf_reserve(b, len) < 0) {
+        log_fatal("out of memory: a binlog record is lost");
+        return;
+    }
+    memcpy(b->data + b->size, data, len);
+    b->size += len;
+}
+
+/*
+ * A round: the first batch of every writer is there. The batches and the
+ * carry are each in order: merged, what is <= the lowest watermark is
+ * written (with its crc32), the rest carried to the next round.
+ */
+static void write_round(void)
+{
+    int n_writers = settings.writer_num;
+    uint64_t c = UINT64_MAX;
+    bool final = false;
+    batch_node *nodes[256];
+    rec_reader in[257];
+    int n_in = 0;
+
+    in[n_in++] = (rec_reader){ carry.data, carry.size, 0, 0, 0 };
+    for (int i = 0; i < n_writers; i++) {
+        nodes[i] = queue_head[i];
+        queue_head[i] = nodes[i]->next;
+        if (queue_head[i] == NULL)
+            queue_tail[i] = NULL;
+        if (nodes[i]->task.watermark < c)
+            c = nodes[i]->task.watermark;
+        final = final || nodes[i]->task.final;
+        in[n_in++] = (rec_reader){ nodes[i]->task.buf->data, nodes[i]->task.buf->size, 0, 0, 0 };
+    }
+    if (final)
+        c = UINT64_MAX;     /* every writer has stopped: all of it */
+    for (int i = 0; i < n_in; i++)
+        reader_peek(&in[i]);
+
+    binlog_buf rest = { NULL, 0, 0 };
+    for (;;) {
+        int k = -1;
+        for (int i = 0; i < n_in; i++) {
+            if (in[i].index != UINT64_MAX && (k < 0 || in[i].index < in[k].index))
+                k = i;
+        }
+        if (k < 0)
+            break;
+        char *rec = (char *)in[k].data + in[k].pos;
+        if (in[k].index <= c) {
+            if (in[k].index != written_last + 1)
+                log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, in[k].index, written_last);
+            size_t at = out.size;
+            buf_append(&out, rec, in[k].len);
+            if (out.size == at + in[k].len) {
+                void *p = out.data + at + 4;
+                size_t left = 4;
+                pack_uint32_le(&p, &left, ut_crc32(out.data + at + RECORD_HEAD, in[k].len - RECORD_HEAD));
+            }
+            __atomic_store_n(&written_last, in[k].index, __ATOMIC_RELAXED);
+            written_count++;
+        } else {
+            buf_append(&rest, rec, in[k].len);
+        }
+        in[k].pos += in[k].len;
+        reader_peek(&in[k]);
+    }
+    write_out();
+
+    free(carry.data);
+    carry = rest;
+    for (int i = 0; i < n_writers; i++) {
+        free(nodes[i]->task.buf->data);
+        free(nodes[i]->task.buf);
+        free(nodes[i]);
+    }
+}
+
+static int on_thread_start(nw_exe *e)
+{
+    pthread_setname_np(pthread_self(), "me_binlog");
+    return 0;
+}
+
+static void on_task(nw_exe *e, void *data, size_t size)
+{
+    batch_node *node = malloc(sizeof(batch_node));
+    if (node == NULL) {
+        log_fatal("out of memory: a binlog batch is lost");
+        return;
+    }
+    node->task = *(batch_task *)data;
+    node->next = NULL;
+    int w = node->task.writer;
+    if (queue_tail[w])
+        queue_tail[w]->next = node;
+    else
+        queue_head[w] = node;
+    queue_tail[w] = node;
+
+    for (;;) {
+        for (int i = 0; i < settings.writer_num; i++) {
+            if (queue_head[i] == NULL)
+                return;
+        }
+        write_round();
+    }
+}
+
+void binlog_flush_thread(uint64_t round, bool final)
+{
+    if (tl_buf == NULL)
+        return;
+    /* the counters, if they moved since this thread wrote them last (an
+     * idle engine writes nothing); then the watermark: every number this
+     * thread gives from now on is above it */
+    static __thread uint64_t last_order, last_deal;
+    uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
+    uint64_t deal = __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED);
+    if (order != last_order || deal != last_deal) {
+        binlog_global();
+        last_order = order;
+        last_deal = deal;
+    }
+    batch_task task;
+    task.writer = tl_writer;
+    task.final = final;
+    task.round = round;
+    task.watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    task.buf = tl_buf;
+
+    binlog_buf *fresh = calloc(1, sizeof(binlog_buf));
+    if (fresh == NULL || buf_reserve(fresh, BUF_INIT) < 0) {
+        free(fresh);
+        log_fatal("out of memory: the binlog of this round waits for the next");
+        return;
+    }
+    while (nw_exe_add(exe, &task, sizeof(task)) < 0)
+        usleep(100);
+    tl_buf = fresh;
+}
+
+int init_binlog(void)
+{
+    written_last = binlog_index;
+    if (open_file(binlog_index + 1) < 0)
+        return -1;
+    queue_head = calloc((size_t)settings.writer_num, sizeof(batch_node *));
+    queue_tail = calloc((size_t)settings.writer_num, sizeof(batch_node *));
+    if (queue_head == NULL || queue_tail == NULL)
+        return -1;
+
+    nw_exe_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.queue_size = 1 << 20;
+    nw_exe_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_task = on_task;
+    type.on_thread_start = on_thread_start;
+    exe = nw_exe_create(&cfg, &type, NULL);
+    if (exe == NULL)
+        return -1;
+    active = true;
+    return 0;
+}
+
+void fini_binlog(void)
+{
+    if (exe == NULL)
+        return;
+    nw_exe_stop(exe);
+    if (carry.size)
+        log_error("binlog: %zu bytes were left unwritten at the stop", carry.size);
+    if (fd >= 0) {
+        fdatasync(fd);
+        close(fd);
+        fd = -1;
+    }
+    log_info("binlog: %"PRIu64" records written, the last is %"PRIu64, written_count, written_last);
+}
+
+uint64_t binlog_written(void)
+{
+    return __atomic_load_n(&written_last, __ATOMIC_RELAXED);
+}
+
+void binlog_clean(uint64_t index)
+{
+    size_t count;
+    file_info *files = list_files(&count);
+    if (files == NULL)
+        return;
+    /* file i holds the records from its start to the start of i + 1, minus
+     * one; the last one is being written */
+    for (size_t i = 0; i + 1 < count; i++) {
+        if (files[i + 1].start - 1 <= index) {
+            if (unlink(files[i].path) == 0)
+                log_info("binlog: %s removed", files[i].path);
+        }
+    }
+    free(files);
+}

@@ -1,0 +1,21 @@
+{
+    "log": { "path": "/var/lib/matchengine/log/me", "flag": "fatal, error, warn, info", "shift": "day", "keep": 7 },
+    "svr": { "bind": "tcp@0.0.0.0:7316", "max_pkg_size": 1048576, "thread_count": 4, "heartbeat_timeout": 10 },
+    "cli": { "bind": "tcp@127.0.0.1:7317" },
+    "writer_num": 4,
+    "reader_num": 2,
+    "writer_queue": 4194304,
+    "assets": "assets.json",
+    "markets": "markets.json",
+    "fee": "fee.json",
+    "default_taker_fee": "0.002",
+    "default_maker_fee": "0.001",
+    "data_dir": "/var/lib/matchengine",
+    "binlog_flush_interval": 0.05,
+    "binlog_fsync": false,
+    "binlog_file_size": 1073741824,
+    "snapshot_interval": 3600,
+    "snapshot_keep": 3,
+    "update_keep_days": 7,
+    "message_keep_days": 3
+}

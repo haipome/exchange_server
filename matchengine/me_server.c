@@ -1,0 +1,523 @@
+/*
+ * The rpc server, see me_server.h.
+ */
+
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <stddef.h>
+# include <inttypes.h>
+
+# include "me_server.h"
+# include "me_config.h"
+# include "me_writer.h"
+# include "me_asset.h"
+# include "ut_define.h"
+# include "ut_log.h"
+# include "ut_misc.h"
+
+static rpc_svr *svr;
+static bool     stopping;
+
+/*
+ * Replies.
+ */
+
+static const char *error_message(int code)
+{
+    switch (code) {
+    case ERR_INVALID_ARGUMENT:      return "invalid argument";
+    case ERR_INTERNAL:              return "internal error";
+    case ERR_SERVICE_UNAVAILABLE:   return "service unavailable";
+    case ERR_METHOD_NOT_FOUND:      return "method not found";
+    case ERR_SERVICE_BUSY:          return "service busy";
+    case ERR_BALANCE_NOT_ENOUGH:    return "balance not enough";
+    case ERR_AMOUNT_TOO_SMALL:      return "amount too small";
+    case ERR_ORDER_NOT_FOUND:       return "order not found";
+    case ERR_USER_NOT_MATCH:        return "user not match";
+    case ERR_REPEAT_UPDATE:         return "repeat update";
+    case ERR_MARKET_SUSPENDED:      return "market suspended";
+    default:                        return "error";
+    }
+}
+
+static json_writer *thread_writer(void)
+{
+    static __thread json_writer w;
+    static __thread bool ready;
+    if (!ready) {
+        json_writer_init(&w, 0);
+        ready = true;
+    }
+    json_writer_reset(&w);
+    return &w;
+}
+
+static void send_body(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code,
+        const char *body, size_t size)
+{
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = command;
+    pkg.pkg_type = RPC_PKG_TYPE_REPLY;
+    pkg.result = (uint32_t)code;
+    pkg.sequence = sequence;
+    pkg.req_id = req_id;
+    pkg.body = (void *)body;
+    pkg.body_size = (uint32_t)size;
+    if (rpc_svr_send(svr, ses_id, &pkg) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", ses_id);
+}
+
+static void send_writer(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code, json_writer *w)
+{
+    size_t len;
+    const char *text = json_writer_data(w, &len);
+    if (text == NULL) {
+        log_error("reply of command %u can't be written: %d", command, json_writer_error(w));
+        return;
+    }
+    send_body(ses_id, command, sequence, req_id, code, text, len);
+}
+
+static void error_to(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code)
+{
+    json_writer *w = thread_writer();
+    json_begin_obj(w);
+    json_add_obj(w, "error");
+    json_add_int(w, "code", code);
+    json_add_str(w, "message", error_message(code));
+    json_end_obj(w);
+    json_add_null(w, "result");
+    json_add_uint(w, "id", req_id);
+    json_end_obj(w);
+    send_writer(ses_id, command, sequence, req_id, code, w);
+}
+
+/*
+ * A reply handed to the IO thread of its connection: the writer copies the
+ * values, the IO thread puts them into JSON and a packet (on_hub_send).
+ */
+enum { HUB_ERROR = 1, HUB_SUCCESS, HUB_ORDER };
+
+typedef struct hub_reply {
+    uint32_t kind;
+    uint32_t command;
+    uint32_t sequence;
+    int32_t  code;
+    uint64_t req_id;
+    order_t  order;
+} hub_reply;
+
+static int hub_send(const me_task *task, uint32_t kind, int code, const order_t *order)
+{
+    hub_reply r;
+    size_t size = offsetof(hub_reply, order);
+    r.kind = kind;
+    r.command = task->command;
+    r.sequence = task->sequence;
+    r.code = code;
+    r.req_id = task->req_id;
+    if (order) {
+        r.order = *order;
+        size = sizeof(r);
+    }
+    return rpc_hub_send(svr, task->ses_id, &r, size);
+}
+
+static void on_hub_send(nw_ses *ses, const void *data, size_t size)
+{
+    const hub_reply *r = data;
+    if (r->kind == HUB_ERROR) {
+        error_to(ses->id, r->command, r->sequence, r->req_id, r->code);
+        return;
+    }
+    json_writer *w = thread_writer();
+    json_begin_obj(w);
+    json_add_null(w, "error");
+    json_put_key(w, "result");
+    if (r->kind == HUB_ORDER)
+        write_order(w, &r->order);
+    else
+        json_put_str(w, "success");
+    json_add_uint(w, "id", r->req_id);
+    json_end_obj(w);
+    size_t len;
+    const char *text = json_writer_data(w, &len);
+    if (text == NULL)
+        return;
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = r->command;
+    pkg.pkg_type = RPC_PKG_TYPE_REPLY;
+    pkg.sequence = r->sequence;
+    pkg.req_id = r->req_id;
+    pkg.body = (void *)text;
+    pkg.body_size = (uint32_t)len;
+    rpc_send(ses, &pkg);
+}
+
+void reply_error(const me_task *task, int code)
+{
+    if (hub_send(task, HUB_ERROR, code, NULL) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", task->ses_id);
+}
+
+void reply_order(const me_task *task, const order_t *order)
+{
+    if (hub_send(task, HUB_ORDER, 0, order) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", task->ses_id);
+}
+
+json_writer *reply_begin(void)
+{
+    json_writer *w = thread_writer();
+    json_begin_obj(w);
+    json_add_null(w, "error");
+    json_put_key(w, "result");
+    return w;
+}
+
+void reply_end(const me_task *task, json_writer *w)
+{
+    json_add_uint(w, "id", task->req_id);
+    json_end_obj(w);
+    send_writer(task->ses_id, task->command, task->sequence, task->req_id, 0, w);
+}
+
+void reply_success(const me_task *task)
+{
+    if (hub_send(task, HUB_SUCCESS, 0, NULL) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", task->ses_id);
+}
+
+void write_order(json_writer *w, const order_t *o)
+{
+    json_begin_obj(w);
+    json_add_uint(w, "id", o->id);
+    json_add_str(w, "market", o->market->name);
+    json_add_uint(w, "user", o->user_id);
+    json_add_int(w, "side", o->side);
+    json_add_real(w, "ctime", o->create_time);
+    json_add_real(w, "mtime", o->update_time);
+    json_add_str(w, "price", dec_str(o->price));
+    json_add_str(w, "amount", dec_str(o->amount));
+    json_add_str(w, "left", dec_str(o->left));
+    json_add_str(w, "frozen", dec_str(o->frozen));
+    json_add_str(w, "deal_stock", dec_str(o->deal_stock));
+    json_add_str(w, "deal_money", dec_str(o->deal_money));
+    json_add_str(w, "money_fee", dec_str(o->money_fee));
+    json_add_str(w, "stock_fee", dec_str(o->stock_fee));
+    json_add_str(w, "source", o->source);
+    json_end_obj(w);
+}
+
+/*
+ * Parameters. Each returns 0, or -1 if the parameter is missing or wrong.
+ */
+
+static int get_uint32(const json_val *params, size_t i, uint32_t *out)
+{
+    uint64_t v;
+    if (json_arr_get_uint(params, i, &v) < 0 || v > UINT32_MAX)
+        return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
+static int get_name(const json_val *params, size_t i, char *out, size_t size)
+{
+    const char *s;
+    if (json_arr_get_str(params, i, &s) < 0)
+        return -1;
+    size_t len = json_get_len(json_arr_get(params, i));
+    if (len >= size || strlen(s) != len)
+        return -1;
+    memcpy(out, s, len + 1);
+    return 0;
+}
+
+static market_t *get_market(const json_val *params, size_t i)
+{
+    char name[MARKET_NAME_MAX_LEN + 1];
+    if (get_name(params, i, name, sizeof(name)) < 0)
+        return NULL;
+    return market_get(name);
+}
+
+static const asset_t *get_asset(const json_val *params, size_t i)
+{
+    char name[ASSET_NAME_MAX_LEN + 1];
+    if (get_name(params, i, name, sizeof(name)) < 0)
+        return NULL;
+    return asset_get(name);
+}
+
+/* a decimal string with at most prec decimals, as a dec_t of scale prec;
+ * |coef| <= ME_MAX_COEF */
+static int get_dec(const json_val *params, size_t i, int prec, dec_t *out)
+{
+    const char *s;
+    if (json_arr_get_str(params, i, &s) < 0)
+        return -1;
+    dec_t d;
+    if (dec_from_strn(&d, s, json_get_len(json_arr_get(params, i))) < 0 || d.scale > prec ||
+            dec_rescale(&d, d, prec, DEC_ROUND_DOWN) < 0)
+        return -1;
+    if (d.coef > ME_MAX_COEF || d.coef < -ME_MAX_COEF)
+        return -1;
+    *out = d;
+    return 0;
+}
+
+/*
+ * The checks of each request, into a task.
+ */
+
+static int check_funds(const json_val *params, me_task *t, bool update)
+{
+    /* user_id, asset, business, business_id, change or amount[, detail] */
+    uint64_t business_id;
+    if (get_uint32(params, 0, &t->user_id) < 0 || (t->asset = get_asset(params, 1)) == NULL ||
+            get_name(params, 2, t->funds.business, sizeof(t->funds.business)) < 0 ||
+            json_arr_get_uint(params, 3, &business_id) < 0 ||
+            get_dec(params, 4, t->asset->prec, &t->funds.amount) < 0)
+        return ERR_INVALID_ARGUMENT;
+    t->funds.business_id = business_id;
+    if (update ? dec_is_zero(t->funds.amount) : dec_sign(t->funds.amount) <= 0)
+        return ERR_INVALID_ARGUMENT;
+    if (update) {
+        const json_val *detail = json_arr_get(params, 5);
+        if (detail && !json_is_null(detail)) {
+            json_writer w;
+            json_writer_init_buf(&w, t->tail, ME_TASK_TAIL_MAX, 0);
+            json_put_val(&w, detail);
+            size_t len;
+            if (json_writer_data(&w, &len) == NULL)
+                return ERR_INVALID_ARGUMENT;
+            t->tail_len = (uint32_t)len;
+        }
+    }
+    return 0;
+}
+
+static int check_put_limit(const json_val *params, me_task *t)
+{
+    /* user_id, market, side, amount, price[, source[, option]] */
+    market_t *m;
+    if (get_uint32(params, 0, &t->user_id) < 0 || t->user_id == SYSTEM_USER ||
+            (m = get_market(params, 1)) == NULL || get_uint32(params, 2, &t->put.side) < 0 ||
+            (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID) ||
+            get_dec(params, 3, m->amount_prec, &t->put.amount) < 0 ||
+            get_dec(params, 4, m->price_prec, &t->put.price) < 0 ||
+            dec_sign(t->put.amount) <= 0 || dec_sign(t->put.price) <= 0)
+        return ERR_INVALID_ARGUMENT;
+    t->market = m;
+    if (json_arr_size(params) > 5 && !json_is_null(json_arr_get(params, 5)) &&
+            get_name(params, 5, t->put.source, sizeof(t->put.source)) < 0)
+        return ERR_INVALID_ARGUMENT;
+    if (json_arr_size(params) > 6 && get_uint32(params, 6, &t->put.option) < 0)
+        return ERR_INVALID_ARGUMENT;
+    if (dec_cmp(t->put.amount, m->min_amount) < 0)
+        return ERR_AMOUNT_TOO_SMALL;
+    /* the amount in the stock, and the value in the money, stay far from
+     * an overflow: nothing that follows can make one */
+    dec_t stock, value;
+    if (dec_rescale(&stock, t->put.amount, m->stock->prec, DEC_ROUND_DOWN) < 0 || stock.coef > ME_MAX_COEF ||
+            dec_mul(&value, t->put.price, t->put.amount, m->money->prec, DEC_ROUND_UP) < 0 || value.coef > ME_MAX_COEF)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+/* asset.list and market.list: what never changes, answered here */
+static void reply_asset_list(const me_task *t)
+{
+    json_writer *w = reply_begin();
+    json_begin_arr(w);
+    for (size_t i = 0; i < asset_count(); i++) {
+        const asset_t *a = asset_at(i);
+        json_begin_obj(w);
+        json_add_str(w, "name", a->name);
+        json_add_uint(w, "id", a->id);
+        json_add_int(w, "prec", a->prec);
+        json_end_obj(w);
+    }
+    json_end_arr(w);
+    reply_end(t, w);
+}
+
+static void reply_market_list(const me_task *t)
+{
+    json_writer *w = reply_begin();
+    json_begin_arr(w);
+    for (size_t i = 0; i < market_count(); i++) {
+        const market_t *m = market_at(i);
+        json_begin_obj(w);
+        json_add_str(w, "name", m->name);
+        json_add_str(w, "stock", m->stock->name);
+        json_add_str(w, "money", m->money->name);
+        json_add_int(w, "stock_prec", m->stock->prec);
+        json_add_int(w, "money_prec", m->money->prec);
+        json_add_int(w, "price_prec", m->price_prec);
+        json_add_int(w, "amount_prec", m->amount_prec);
+        json_add_str(w, "min_amount", dec_str(m->min_amount));
+        json_end_obj(w);
+    }
+    json_end_arr(w);
+    reply_end(t, w);
+}
+
+static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
+{
+    if (pkg->pkg_type != RPC_PKG_TYPE_REQUEST)
+        return;
+
+    char buf[sizeof(me_task) + ME_TASK_TAIL_MAX];
+    me_task *t = (me_task *)buf;
+    memset(t, 0, sizeof(me_task));
+    t->type = TASK_REQUEST;
+    t->command = pkg->command;
+    t->ses_id = ses->id;
+    t->sequence = pkg->sequence;
+    t->req_id = pkg->req_id;
+
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+        reply_error(t, ERR_SERVICE_UNAVAILABLE);
+        return;
+    }
+
+    json_err err;
+    json_val *params = json_parse(pkg->body ? pkg->body : "", pkg->body_size, 0, &err);
+    if (params == NULL || !json_is_arr(params)) {
+        json_free(params);
+        reply_error(t, ERR_INVALID_ARGUMENT);
+        return;
+    }
+
+    int ret = 0;
+    bool write = false;
+    switch (pkg->command) {
+    case CMD_ASSET_LIST:
+        reply_asset_list(t);
+        goto out;
+    case CMD_MARKET_LIST:
+        reply_market_list(t);
+        goto out;
+    case CMD_ASSET_QUERY: {
+        /* user_id[, asset ...] */
+        if (get_uint32(params, 0, &t->user_id) < 0) {
+            ret = ERR_INVALID_ARGUMENT;
+            break;
+        }
+        size_t n = json_arr_size(params) - 1;
+        if (n * sizeof(uint32_t) > ME_TASK_TAIL_MAX) {
+            ret = ERR_INVALID_ARGUMENT;
+            break;
+        }
+        uint32_t *ids = (uint32_t *)t->tail;
+        for (size_t i = 0; i < n; i++) {
+            const asset_t *a = get_asset(params, i + 1);
+            if (a == NULL) {
+                ret = ERR_INVALID_ARGUMENT;
+                break;
+            }
+            ids[i] = a->id;
+        }
+        t->query.count = (uint32_t)n;
+        t->tail_len = (uint32_t)(n * sizeof(uint32_t));
+        break;
+    }
+    case CMD_ASSET_UPDATE:
+        ret = check_funds(params, t, true);
+        write = true;
+        break;
+    case CMD_ASSET_LOCK:
+    case CMD_ASSET_UNLOCK:
+        ret = check_funds(params, t, false);
+        write = true;
+        break;
+    case CMD_ORDER_PUT_LIMIT:
+        ret = check_put_limit(params, t);
+        write = true;
+        break;
+    case CMD_ORDER_CANCEL:
+        /* user_id, market, order_id */
+        if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
+                json_arr_get_uint(params, 2, &t->order.order_id) < 0)
+            ret = ERR_INVALID_ARGUMENT;
+        write = true;
+        break;
+    case CMD_ORDER_DEPTH:
+        /* market, limit */
+        if ((t->market = get_market(params, 0)) == NULL || get_uint32(params, 1, &t->depth.limit) < 0 ||
+                t->depth.limit == 0 || t->depth.limit > 1000)
+            ret = ERR_INVALID_ARGUMENT;
+        break;
+    case CMD_ORDER_PENDING:
+        /* user_id, market, offset, limit */
+        if (get_uint32(params, 0, &t->user_id) < 0 || (t->market = get_market(params, 1)) == NULL ||
+                json_arr_get_uint(params, 2, &t->pending.offset) < 0 ||
+                json_arr_get_uint(params, 3, &t->pending.limit) < 0 ||
+                t->pending.limit == 0 || t->pending.limit > 100)
+            ret = ERR_INVALID_ARGUMENT;
+        break;
+    case CMD_ORDER_PENDING_DETAIL:
+        /* market, order_id */
+        if ((t->market = get_market(params, 0)) == NULL || json_arr_get_uint(params, 1, &t->order.order_id) < 0)
+            ret = ERR_INVALID_ARGUMENT;
+        break;
+    case CMD_MARKET_STATUS:
+        /* market */
+        if ((t->market = get_market(params, 0)) == NULL)
+            ret = ERR_INVALID_ARGUMENT;
+        break;
+    default:
+        ret = ERR_METHOD_NOT_FOUND;
+        break;
+    }
+
+    if (ret != 0) {
+        reply_error(t, ret);
+        goto out;
+    }
+    size_t size = sizeof(me_task) + t->tail_len;
+    if ((write ? writer_post(t->user_id, t, size) : reader_post(t, size)) < 0)
+        reply_error(t, ERR_SERVICE_BUSY);
+
+out:
+    json_free(params);
+}
+
+static void on_error_msg(nw_ses *ses, const char *msg)
+{
+    log_error("rpc: connection %"PRIu64": %s", ses ? ses->id : 0, msg);
+}
+
+int init_server(void)
+{
+    rpc_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_recv_pkg = on_recv_pkg;
+    type.on_error_msg = on_error_msg;
+    type.on_hub_send = on_hub_send;
+    svr = rpc_svr_create(&settings.svr, &type, NULL);
+    if (svr == NULL)
+        return -1;
+    return rpc_svr_start(svr);
+}
+
+void stop_server(void)
+{
+    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+    if (svr)
+        rpc_svr_stop(svr);
+}
+
+void fini_server(void)
+{
+    if (svr) {
+        rpc_svr_stop(svr);
+        rpc_svr_release(svr);
+        svr = NULL;
+    }
+}

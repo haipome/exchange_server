@@ -1,0 +1,148 @@
+/*
+ * The command line, see me_cli.h and doc/matchengine_design.md, 12.
+ */
+
+# include <stdio.h>
+# include <stdlib.h>
+# include <string.h>
+# include <inttypes.h>
+
+# include "me_cli.h"
+# include "me_config.h"
+# include "me_balance.h"
+# include "me_binlog.h"
+# include "me_fee.h"
+# include "me_funds.h"
+# include "me_market.h"
+# include "me_match.h"
+# include "me_message.h"
+# include "me_snapshot.h"
+# include "me_writer.h"
+# include "nw_cli.h"
+# include "ut_log.h"
+
+static nw_cli *cli;
+
+static void on_status(nw_ses *ses, int argc, char *argv[])
+{
+    nw_cli_printf(ses, "users: %zu\n", balance_user_count());
+    nw_cli_printf(ses, "orders: %zu\n", match_order_count());
+    nw_cli_printf(ses, "business ids: %zu\n", funds_count());
+    nw_cli_printf(ses, "order id: %"PRIu64", deal id: %"PRIu64"\n", __atomic_load_n(&order_id_last, __ATOMIC_RELAXED),
+            __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED));
+    nw_cli_printf(ses, "binlog: %"PRIu64" given, %"PRIu64" written\n", __atomic_load_n(&binlog_index, __ATOMIC_RELAXED),
+            binlog_written());
+    nw_cli_printf(ses, "snapshot: %"PRIu64"\n", snapshot_last());
+    nw_cli_printf(ses, "queues: writers %u, readers %u\n", writer_pending(), reader_pending());
+    nw_cli_printf(ses, "messages dropped: %"PRIu64"\n", message_dropped());
+    nw_cli_printf(ses, "special fees: %zu\n", fee_special_count());
+}
+
+static void on_market(nw_ses *ses, int argc, char *argv[])
+{
+    if (argc == 1) {
+        for (size_t i = 0; i < market_count(); i++) {
+            market_t *m = market_at(i);
+            market_lock_read(m);
+            nw_cli_printf(ses, "%-16s %-9s last %-20s orders %u\n", m->name,
+                    m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended", dec_str(m->last), dict_size(m->orders));
+            market_unlock(m);
+        }
+        return;
+    }
+    if (argc != 3 || (strcmp(argv[1], "suspend") != 0 && strcmp(argv[1], "resume") != 0)) {
+        nw_cli_printf(ses, "usage: market [suspend|resume <name>]\n");
+        return;
+    }
+    market_t *m = market_get(argv[2]);
+    if (m == NULL) {
+        nw_cli_printf(ses, "no market %s\n", argv[2]);
+        return;
+    }
+    /* a writer does it: the change goes to the binlog from there */
+    me_task t;
+    memset(&t, 0, sizeof(t));
+    t.type = TASK_MARKET_STATUS;
+    t.market = m;
+    t.status.status = strcmp(argv[1], "suspend") == 0 ? MARKET_STATUS_SUSPENDED : MARKET_STATUS_NORMAL;
+    if (writer_post(0, &t, sizeof(t)) < 0) {
+        nw_cli_printf(ses, "the writer is busy, try again\n");
+        return;
+    }
+    log_info("cli: market %s %s", argv[1], m->name);
+    nw_cli_printf(ses, "ok\n");
+}
+
+static void on_fee(nw_ses *ses, int argc, char *argv[])
+{
+    if (argc == 2 && strcmp(argv[1], "reload") == 0) {
+        char err[512];
+        if (fee_reload(err, sizeof(err)) < 0) {
+            nw_cli_printf(ses, "not reloaded: %s\n", err);
+            return;
+        }
+        log_info("cli: fee reloaded, %zu users with special rates", fee_special_count());
+        nw_cli_printf(ses, "ok, %zu users with special rates\n", fee_special_count());
+        return;
+    }
+    if (argc == 3 && strcmp(argv[1], "show") == 0) {
+        fee_rate rate;
+        fee_get((uint32_t)strtoul(argv[2], NULL, 10), &rate);
+        nw_cli_printf(ses, "taker %s, maker %s\n", dec_str(rate.taker), dec_str(rate.maker));
+        return;
+    }
+    nw_cli_printf(ses, "usage: fee reload | fee show <user_id>\n");
+}
+
+static void on_snapshot(nw_ses *ses, int argc, char *argv[])
+{
+    if (snapshot_start() < 0)
+        nw_cli_printf(ses, "not started: one is being written\n");
+    else
+        nw_cli_printf(ses, "started\n");
+}
+
+static void on_log(nw_ses *ses, int argc, char *argv[])
+{
+    if (argc < 2) {
+        nw_cli_printf(ses, "usage: log <levels: fatal error warn info notice debug trace>\n");
+        return;
+    }
+    char levels[256] = "";
+    for (int i = 1; i < argc; i++) {
+        strncat(levels, argv[i], sizeof(levels) - strlen(levels) - 2);
+        strcat(levels, ",");
+    }
+    int flag = dlog_read_flag(levels);
+    __atomic_store_n(&dlog_default_flag, flag, __ATOMIC_RELAXED);
+    nw_cli_printf(ses, "ok\n");
+}
+
+static void on_error_msg(nw_ses *ses, const char *msg)
+{
+    log_error("cli: %s", msg);
+}
+
+int init_cli(void)
+{
+    nw_cli_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_error_msg = on_error_msg;
+    cli = nw_cli_create(&settings.cli, &type, NULL);
+    if (cli == NULL)
+        return -1;
+    nw_cli_add_cmd(cli, "status", "counts, queues, binlog", on_status);
+    nw_cli_add_cmd(cli, "market", "market [suspend|resume <name>]", on_market);
+    nw_cli_add_cmd(cli, "fee", "fee reload | fee show <user_id>", on_fee);
+    nw_cli_add_cmd(cli, "snapshot", "take a snapshot now", on_snapshot);
+    nw_cli_add_cmd(cli, "log", "log <levels>: what the log writes", on_log);
+    return nw_cli_start(cli);
+}
+
+void fini_cli(void)
+{
+    if (cli) {
+        nw_cli_release(cli);
+        cli = NULL;
+    }
+}

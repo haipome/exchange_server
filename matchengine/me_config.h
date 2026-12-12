@@ -1,0 +1,49 @@
+/*
+ * The main configuration of matchengine, read once at the start.
+ */
+
+# ifndef _ME_CONFIG_H_
+# define _ME_CONFIG_H_
+
+# include <stdbool.h>
+# include <stdint.h>
+
+# include "ut_config.h"
+# include "ut_dec.h"
+
+typedef struct me_settings {
+    log_cfg         log;
+    rpc_svr_cfg     svr;
+    nw_cli_cfg      cli;
+
+    int             writer_num;         /* writer threads, a user goes to user_id % writer_num */
+    int             reader_num;
+    uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
+
+    /* the other files, relative to the directory of the main one */
+    char           *assets_path;
+    char           *markets_path;
+    char           *fee_path;
+
+    dec_t           default_taker_fee;
+    dec_t           default_maker_fee;
+
+    char           *data_dir;           /* binlog/ and snapshot/ below it */
+    double          binlog_flush_interval;
+    bool            binlog_fsync;
+    uint64_t        binlog_file_size;   /* a new file from this size on */
+    int             snapshot_interval;  /* seconds */
+    int             snapshot_keep;      /* snapshots kept */
+    int             update_keep_days;   /* business ids remembered */
+
+    char           *message_dir;        /* orders, deals, balances */
+    int             message_keep_days;
+} me_settings;
+
+extern me_settings settings;
+
+/* read the main file and resolve the paths of the others. -1 on failure,
+ * with the reason on stderr */
+int init_config(const char *path);
+
+# endif

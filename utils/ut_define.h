@@ -1,0 +1,60 @@
+/*
+ * Definitions shared by the services: rpc commands, error codes, limits.
+ */
+
+# ifndef _UT_DEFINE_H_
+# define _UT_DEFINE_H_
+
+/*
+ * rpc commands. The body of a request is a JSON array of parameters, the
+ * body of a reply {"error": null or {"code", "message"}, "result", "id"}.
+ * The numbers are those of coinex.
+ */
+# define CMD_ASSET_LIST             101
+# define CMD_ASSET_QUERY            103
+# define CMD_ASSET_UPDATE           104
+# define CMD_ASSET_LOCK             106
+# define CMD_ASSET_UNLOCK           107
+
+# define CMD_ORDER_PUT_LIMIT        201
+# define CMD_ORDER_CANCEL           203
+# define CMD_ORDER_DEPTH            205
+# define CMD_ORDER_PENDING          206
+# define CMD_ORDER_PENDING_DETAIL   207
+
+# define CMD_MARKET_LIST            301
+# define CMD_MARKET_STATUS          303
+
+/*
+ * Error codes, in the "code" of the error of a reply.
+ */
+# define ERR_INVALID_ARGUMENT       1
+# define ERR_INTERNAL               2
+# define ERR_SERVICE_UNAVAILABLE    3
+# define ERR_METHOD_NOT_FOUND       4
+# define ERR_SERVICE_BUSY           8   /* a queue is full: try again */
+# define ERR_BALANCE_NOT_ENOUGH     10
+# define ERR_AMOUNT_TOO_SMALL       11
+# define ERR_ORDER_NOT_FOUND        12
+# define ERR_USER_NOT_MATCH         13
+# define ERR_REPEAT_UPDATE          14  /* the business id was done already */
+# define ERR_MARKET_SUSPENDED       15
+
+/*
+ * Sides of an order.
+ */
+# define MARKET_ORDER_SIDE_ASK      1
+# define MARKET_ORDER_SIDE_BID      2
+
+/*
+ * Limits of names in requests.
+ */
+# define ASSET_NAME_MAX_LEN         15
+# define MARKET_NAME_MAX_LEN        31
+# define BUSINESS_NAME_MAX_LEN      31
+# define SOURCE_MAX_LEN             31
+
+/* the user who receives the fees */
+# define SYSTEM_USER                0
+
+# endif

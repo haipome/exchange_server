@@ -38,8 +38,9 @@
 /* the message of the last failure of the calling thread */
 const char *cfg_error(void);
 
-/* parse a configuration file. NULL on failure (cfg_error says where).
- * Free it with json_free() when everything has been read from it */
+/* parse a configuration file: an object, or an array (of assets, say).
+ * NULL on failure (cfg_error says where). Free it with json_free() when
+ * everything has been read from it */
 json_val *cfg_load_file(const char *path);
 
 /*

@@ -1,0 +1,308 @@
+/*
+ * The balances of the users, see me_balance.h.
+ */
+
+# include <stdlib.h>
+# include <string.h>
+
+# include "me_balance.h"
+# include "me_binlog.h"
+# include "ut_log.h"
+
+static dict_mt_t *dict_balance;     /* user_id -> dict_t of asset id -> balance_t */
+
+static uint32_t id_hash(const void *key)
+{
+    return dict_hash_u32((uint32_t)(uintptr_t)key);
+}
+
+static int id_compare(const void *a, const void *b)
+{
+    return a != b;
+}
+
+static void user_free(void *val)
+{
+    dict_release(val);
+}
+
+static dict_t *user_create(void)
+{
+    dict_types type = { id_hash, id_compare, NULL, NULL, NULL, free };
+    return dict_create(&type, 8);
+}
+
+int init_balance(void)
+{
+    dict_types type = { id_hash, id_compare, NULL, NULL, NULL, user_free };
+    dict_balance = dict_mt_create(&type, 1 << 16);
+    return dict_balance ? 0 : -1;
+}
+
+int balance_lock_write(balance_user *u, uint32_t user_id)
+{
+    u->user_id = user_id;
+    u->write = true;
+    u->ndirty = 0;
+    u->entry = dict_mt_get_wlock(dict_balance, (void *)(uintptr_t)user_id);
+    if (u->entry)
+        return 0;
+
+    /* the first asset of this user: its table is made outside the lock */
+    dict_t *assets = user_create();
+    if (assets == NULL)
+        return -1;
+    bool exist;
+    u->entry = dict_mt_add_wlock(dict_balance, (void *)(uintptr_t)user_id, assets, &exist);
+    if (u->entry == NULL || exist)
+        dict_release(assets);
+    return u->entry ? 0 : -1;
+}
+
+int balance_lock_read(balance_user *u, uint32_t user_id)
+{
+    u->user_id = user_id;
+    u->write = false;
+    u->ndirty = 0;
+    u->entry = dict_mt_get_rlock(dict_balance, (void *)(uintptr_t)user_id);
+    return u->entry ? 0 : -1;
+}
+
+static void flush_dirty(balance_user *u);
+
+void balance_unlock(balance_user *u)
+{
+    flush_dirty(u);
+    if (u->write && dict_size((dict_t *)u->entry->val) == 0)
+        dict_mt_delete_locked(dict_balance, u->entry);
+    else
+        dict_mt_restore(dict_balance, u->entry);
+    u->entry = NULL;
+}
+
+static balance_t *find(balance_user *u, const asset_t *asset)
+{
+    dict_entry *e = dict_find(u->entry->val, (void *)(uintptr_t)asset->id);
+    return e ? e->val : NULL;
+}
+
+static void zero(const asset_t *asset, balance_t *b)
+{
+    dec_make(&b->available, 0, asset->prec);
+    dec_make(&b->frozen, 0, asset->prec);
+    dec_make(&b->lock, 0, asset->prec);
+}
+
+void balance_get(balance_user *u, const asset_t *asset, balance_t *b)
+{
+    balance_t *found = find(u, asset);
+    if (found)
+        *b = *found;
+    else
+        zero(asset, b);
+}
+
+struct foreach_arg {
+    void (*fn)(const asset_t *, const balance_t *, void *);
+    void *arg;
+};
+
+void balance_foreach(balance_user *u, void (*fn)(const asset_t *asset, const balance_t *b, void *arg), void *arg)
+{
+    dict_iterator iter;
+    dict_entry *e;
+    dict_iter_init(&iter, u->entry->val);
+    while ((e = dict_next(&iter)) != NULL) {
+        const asset_t *asset = asset_get_id((uint32_t)(uintptr_t)e->key);
+        if (asset)
+            fn(asset, e->val, arg);
+    }
+}
+
+/* the balance of an asset to change, made if missing */
+static balance_t *touch(balance_user *u, const asset_t *asset)
+{
+    balance_t *b = find(u, asset);
+    if (b)
+        return b;
+    b = malloc(sizeof(balance_t));
+    if (b == NULL)
+        return NULL;
+    zero(asset, b);
+    if (dict_add(u->entry->val, (void *)(uintptr_t)asset->id, b) == NULL) {
+        free(b);
+        return NULL;
+    }
+    return b;
+}
+
+/* the changed balances: their record to the binlog, and away if they are
+ * all zeros */
+static void flush_dirty(balance_user *u)
+{
+    for (int i = 0; i < u->ndirty; i++) {
+        const asset_t *asset = u->dirty[i];
+        balance_t *b = find(u, asset);
+        if (b == NULL)
+            continue;
+        binlog_balance(u->user_id, asset->id, b);
+        if (dec_is_zero(b->available) && dec_is_zero(b->frozen) && dec_is_zero(b->lock))
+            dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
+    }
+    u->ndirty = 0;
+}
+
+/* after a change: noted for the binlog */
+static void commit(balance_user *u, const asset_t *asset, balance_t *b)
+{
+    for (int i = 0; i < u->ndirty; i++) {
+        if (u->dirty[i] == asset)
+            return;
+    }
+    if (u->ndirty == BALANCE_DIRTY_MAX)
+        flush_dirty(u);
+    u->dirty[u->ndirty++] = asset;
+}
+
+/* amount as a positive value of the scale of the asset */
+static int to_prec(const asset_t *asset, dec_t amount, dec_t *out)
+{
+    if (dec_sign(amount) <= 0 || amount.scale > asset->prec ||
+            dec_rescale(out, amount, asset->prec, DEC_ROUND_DOWN) < 0) {
+        log_fatal("bug: amount %s of %s (prec %d)", dec_str(amount), asset->name, asset->prec);
+        return -2;
+    }
+    return 0;
+}
+
+/*
+ * Move amount from one field to another (from or to NULL: in or out of the
+ * balance). -1 if from has not enough.
+ */
+static int move(balance_user *u, const asset_t *asset, dec_t amount, size_t from, size_t to)
+{
+    if (!u->write) {
+        log_fatal("bug: a change of the balance of user %u without the write lock", u->user_id);
+        return -2;
+    }
+    dec_t a;
+    if (to_prec(asset, amount, &a) < 0)
+        return -2;
+    balance_t *b = touch(u, asset);
+    if (b == NULL) {
+        log_fatal("out of memory");
+        return -2;
+    }
+
+    dec_t *src = from == (size_t)-1 ? NULL : (dec_t *)((char *)b + from);
+    dec_t *dst = to == (size_t)-1 ? NULL : (dec_t *)((char *)b + to);
+    dec_t s = { 0, 0 }, d = { 0, 0 };
+    if (src) {
+        if (dec_cmp(*src, a) < 0) {
+            if (dec_is_zero(b->available) && dec_is_zero(b->frozen) && dec_is_zero(b->lock))
+                dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
+            return -1;
+        }
+        if (dec_sub(&s, *src, a) < 0)
+            goto overflow;
+    }
+    if (dst && dec_add(&d, *dst, a) < 0)
+        goto overflow;
+    if (src)
+        *src = s;
+    if (dst)
+        *dst = d;
+    commit(u, asset, b);
+    return 0;
+
+overflow:
+    log_fatal("bug: overflow, user %u, %s %s", u->user_id, asset->name, dec_str(a));
+    return -2;
+}
+
+# define NONE      ((size_t)-1)
+# define AVAILABLE offsetof(balance_t, available)
+# define FROZEN    offsetof(balance_t, frozen)
+# define LOCK      offsetof(balance_t, lock)
+
+int balance_add(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, NONE, AVAILABLE);
+}
+
+int balance_sub(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, AVAILABLE, NONE);
+}
+
+int balance_freeze(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, AVAILABLE, FROZEN);
+}
+
+int balance_unfreeze(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, FROZEN, AVAILABLE);
+}
+
+int balance_sub_frozen(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, FROZEN, NONE);
+}
+
+int balance_lock(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, AVAILABLE, LOCK);
+}
+
+int balance_unlock_asset(balance_user *u, const asset_t *asset, dec_t amount)
+{
+    return move(u, asset, amount, LOCK, AVAILABLE);
+}
+
+int balance_set(balance_user *u, const asset_t *asset, const balance_t *src)
+{
+    balance_t *b = touch(u, asset);
+    if (b == NULL)
+        return -1;
+    if (dec_rescale(&b->available, src->available, asset->prec, DEC_ROUND_DOWN) < 0 ||
+            dec_rescale(&b->frozen, src->frozen, asset->prec, DEC_ROUND_DOWN) < 0 ||
+            dec_rescale(&b->lock, src->lock, asset->prec, DEC_ROUND_DOWN) < 0)
+        return -1;
+    if (dec_is_zero(b->available) && dec_is_zero(b->frozen) && dec_is_zero(b->lock))
+        dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
+    return 0;
+}
+
+dec_t balance_total(const balance_t *b)
+{
+    dec_t t = b->available;
+    dec_add(&t, t, b->frozen);
+    dec_add(&t, t, b->lock);
+    return t;
+}
+
+void balance_walk(void (*fn)(uint32_t user_id, const asset_t *asset, const balance_t *b, void *arg), void *arg)
+{
+    dict_mt_iterator iter;
+    dict_mt_entry *e;
+    if (dict_mt_iter_init(&iter, dict_balance, false) < 0)
+        return;
+    while ((e = dict_mt_iter_next(&iter)) != NULL) {
+        uint32_t user_id = (uint32_t)(uintptr_t)e->key;
+        dict_iterator it;
+        dict_entry *a;
+        dict_iter_init(&it, e->val);
+        while ((a = dict_next(&it)) != NULL) {
+            const asset_t *asset = asset_get_id((uint32_t)(uintptr_t)a->key);
+            if (asset)
+                fn(user_id, asset, a->val, arg);
+        }
+    }
+    dict_mt_iter_release(&iter);
+}
+
+size_t balance_user_count(void)
+{
+    return dict_mt_size(dict_balance);
+}
