@@ -2,7 +2,7 @@
 
 撮合引擎 demo 的设计。进程模型和模块划分参考 coinex_exchange_server 的 matchengine，在其基础上简化，并采纳 `coinex_exchange_server/doc/matchengine_concurrency.md` 中讨论过的改进。
 
-状态：**待确认**。确认后按第 13 节的顺序实现。
+状态：**待确认**（第二稿）。确认后按第 13 节的顺序实现。
 
 ---
 
@@ -15,7 +15,7 @@
 - 用户资产：可用、冻结、锁定三个字段；充值、提现（按业务 id 去重）、锁定、解锁。
 - 费率跟随用户：默认费率在主配置，特殊费率在独立文件，可通过 cli 重新加载。
 - 持久化：状态变化 binlog + 本地文件快照，重启后恢复。
-- 输出：订单、成交、余额变更写本地文件（每行一条 JSON），代替 Kafka 和历史库。
+- 输出：订单、成交、余额流水写本地文件（每行一条 JSON），代替 Kafka 和历史库。只记录有实质内容的：余额总额变化了才记流水，订单有成交才记录（第 11 节）。
 - 一个压测客户端。
 
 **不做的**（相对 coinex）
@@ -34,6 +34,7 @@
 exchange_server/
 ├── asnw/                   网络库
 ├── utils/                  通用组件（已有），本次新增：
+│   ├── ut_define.h         各服务共用：rpc 命令号、错误码、公共常量
 │   ├── ut_skiplist.c/.h    从 coinex 移植，订单簿用
 │   └── ut_list.c/.h        从 coinex 移植（如需要）
 ├── matchengine/
@@ -44,13 +45,12 @@ exchange_server/
 │   ├── fee.json            特殊费率表
 │   ├── me_main.c           入口：加载配置、初始化顺序、退出
 │   ├── me_config.c/.h      主配置（settings）
-│   ├── me_define.h         公共常量：错误码、命令号、上限
 │   ├── me_asset.c/.h       资产表：id、名字、精度
 │   ├── me_fee.c/.h         费率：默认费率、特殊费率表、重新加载
 │   ├── me_balance.c/.h     用户资产：按用户加锁、三个字段
-│   ├── me_update.c/.h      余额变更、锁定、解锁、业务 id 去重
-│   ├── me_market.c/.h      市场：订单簿、下单、撤单、撮合、结算、查询
-│   ├── me_trade.c/.h       市场表：加载、按名字查找、市场锁
+│   ├── me_funds.c/.h       资金操作：充值、提现、锁定、解锁、业务 id 去重
+│   ├── me_market.c/.h      市场表：加载、按名字查找、市场锁、暂停与恢复
+│   ├── me_match.c/.h       订单簿：下单、撤单、撮合、结算、查询
 │   ├── me_server.c/.h      rpc 服务：收包、分发、回包编码
 │   ├── me_writer.c/.h      写线程（nw_exe）和写命令
 │   ├── me_reader.c/.h      读线程（nw_exe）和读命令
@@ -64,7 +64,21 @@ exchange_server/
     └── matchengine_design.md
 ```
 
-与 coinex 的对应：`me_dump` + `me_load` + `me_persist` 合并为 `me_snapshot`；`me_history` 并入 `me_message`；`me_request`（从 HTTP 拉配置）去掉；新增 `me_fee`、`me_define`。
+与 coinex 的对应：
+
+| coinex | 新 | 说明 |
+|--------|----|------|
+| `me_update` | `me_funds` | coinex 里它做的是余额变更和业务去重，"update" 太泛；改名后和 `me_balance`（余额的存取）分开 |
+| `me_trade` | `me_market` | coinex 的 `me_trade` 管的是市场表（加载、查找、市场锁），名字和内容不符 |
+| `me_market` | `me_match` | coinex 的 `me_market` 是订单簿和撮合，改名后一看就知道 |
+| `me_dump` + `me_load` + `me_persist` | `me_snapshot` | 快照的写入、加载、清理放在一起 |
+| `me_history` | 并入 `me_message` | 历史记录也写本地文件 |
+| `me_request` | 去掉 | 不再从 HTTP 拉配置 |
+| — | `me_fee` | 新增：用户费率 |
+
+命令号、错误码等各服务共用的定义放在 `utils/ut_define.h`，不放在 matchengine 里。
+
+另一组可选的名字：`me_funds` 也可以叫 `me_transfer`（资金划转）或 `me_ledger`；`me_match` 也可以叫 `me_book`（订单簿）。
 
 ---
 
@@ -120,17 +134,17 @@ exchange_server/
 ```json
 [
     { "user_id": 10001, "taker": "0.0005", "maker": "0" },
-    { "user_id": 10002, "taker": "0.001",  "maker": "-0.0001" }
+    { "user_id": 10002, "taker": "0.001",  "maker": "0.0002" }
 ]
 ```
 
-是否允许负的挂单费率（返佣）：**待定**，见第 14 节。
+费率不允许为负（不做返佣）。
 
 **启动时校验**（不通过就拒绝启动，并通过 `cfg_error()` 报出具体位置）
 
 - 资产：id 不重复、名字不重复；`0 ≤ prec ≤ 18`。
 - 市场：stock、money 是已配置的资产；`amount_prec ≤ stock.prec`；`price_prec ≤ 18`；`min_amount > 0`，且其小数位数不超过 `amount_prec`。
-- 费率：`0 ≤ 费率 < 1`；费率的小数位数作为 `fee_prec`，不超过 18。
+- 费率：`0 ≤ 费率 < 1`，不允许为负；小数位数不超过 18。
 - 数值范围：每个市场按配置算出下单数量和价格的上限（替代 coinex 写死的 `mpd_maximum = 1e17`），保证冻结额、成交额都放得进 int64。
 
 ---
@@ -234,6 +248,7 @@ typedef struct order_t {
 ```
 
 - 订单号、成交号由全局原子计数器分配；计数器的当前值随 binlog 和快照保存。
+- 没有单个用户的挂单数上限、单个市场的挂单数上限：挂单受用户余额限制。
 - 时间戳由写线程取（`current_timestamp()`），写进订单和 binlog；恢复时不重新计算。
 
 ---
@@ -295,7 +310,7 @@ typedef struct order_t {
 | 卖方 | `deal × 费率`，从收到的定价货币中扣 |
 | 买方 | 若**可用**定价货币 ≥ `deal × 费率`，从可用定价货币中扣；否则改为 `a × 费率`，从收到的基础货币中扣 |
 
-手续费一律**向零截断**到所扣资产的精度（同 coinex）。扣下的手续费计入系统用户（user_id = 0）的可用余额。
+手续费一律**向零截断**到所扣资产的精度（同 coinex）。扣下的手续费计入系统用户（user_id = 0，同 coinex）的可用余额。费率不允许为负，所以不存在返佣的支付。
 
 ### 7.4 费率表
 
@@ -318,7 +333,7 @@ typedef struct order_t {
 |------|----|------|------|------|
 | `asset.list` | 101 | 读 | — | 资产列表 `[{name, prec}]` |
 | `asset.query` | 103 | 读 | `user_id, [asset ...]` | `{asset: {available, frozen, lock}}`，不传资产时返回全部 |
-| `asset.update` | 104 | 写 | `user_id, asset, business, business_id, change, detail` | `"success"`；重复的业务 id 返回错误码 |
+| `asset.update` | 104 | 写 | `user_id, asset, business, business_id, change, detail` | `"success"`；重复的业务 id 返回错误码；`change` 为负（提现）而可用余额不足时直接拒绝（同 coinex） |
 | `asset.lock` | 106 | 写 | `user_id, asset, business, business_id, amount` | 同上 |
 | `asset.unlock` | 107 | 写 | `user_id, asset, business, business_id, amount` | 同上 |
 | `order.put_limit` | 201 | 写 | `user_id, market, side, amount, price, source, option` | 订单详情 |
@@ -329,7 +344,7 @@ typedef struct order_t {
 | `market.list` | 301 | 读 | — | 市场列表和配置 |
 | `market.status` | 303 | 读 | `market` | 状态、最新价、买一卖一 |
 
-错误码沿用 coinex：1 参数错误、2 内部错误、3 服务不可用（含队列满）、10 余额不足、11 数量太小、市场暂停等。
+错误码沿用 coinex：1 参数错误、2 内部错误、3 服务不可用（含队列满）、10 余额不足、11 数量太小、市场暂停等。命令号和错误码定义在 `utils/ut_define.h`。
 
 ---
 
@@ -385,11 +400,12 @@ typedef struct order_t {
 ## 11. 输出（代替 Kafka 和历史库）
 
 - 写线程生成事件结构体，交给输出线程（`nw_exe`），由它用 hijson 编码并写文件。
-- 三类文件，每行一条 JSON，用 `ut_log`（dlog）的切分和保留功能：
-  - `orders`：订单创建、更新、完成；
-  - `deals`：成交（含双方订单号、价格、数量、成交额、双方手续费和费率）；
-  - `balances`：余额变更流水（业务类型、变化量、变更后余额）。
+- 三类文件，每行一条 JSON，用 `ut_log`（dlog）的切分和保留功能，**按小时切分，保留 3 天**：
+  - `orders`：**只记录有成交的订单**，在它结束时记一次：完全成交，或部分成交后被撤销。没有任何成交就撤销的订单不记录（同 coinex 的历史库：`append_order_history` 只在 `amount > left` 时调用）。
+  - `deals`：每笔成交（含双方订单号、价格、数量、成交额、双方手续费和费率）。
+  - `balances`：**余额流水，只在用户某个资产的总额（可用 + 冻结 + 锁定）变化时记录**：充值、提现、成交的收付、手续费。冻结、解冻、锁定、解锁只是在三个字段之间移动，总额不变，不记录。
 - 事件带 binlog 序号，下游可按序号去重。
+- 这里说的"不记录"只针对输出文件。binlog 和快照照常保存所有挂单和余额，恢复不受影响。
 
 ---
 
@@ -408,10 +424,10 @@ typedef struct order_t {
 
 ## 13. 实现顺序
 
-1. **utils**：移植 `ut_skiplist`（及 `ut_list`）。
+1. **utils**：`ut_define.h`；移植 `ut_skiplist`（及 `ut_list`）。
 2. **骨架**：`me_config`、`me_asset`、`me_fee`、`me_main`，能读取全部配置并校验。
-3. **资产**：`me_balance`、`me_update`，单元测试（并发下的守恒）。
-4. **市场**：`me_trade`、`me_market`，单元测试（下单、撮合、撤单、手续费、冻结退回）。
+3. **资产**：`me_balance`、`me_funds`，单元测试（并发下的守恒）。
+4. **市场**：`me_market`、`me_match`，单元测试（下单、撮合、撤单、手续费、冻结退回）。
 5. **服务**：`me_server`、`me_writer`、`me_reader`，可以通过 rpc 下单和查询。
 6. **输出**：`me_message`。
 7. **持久化**：`me_binlog`、`me_snapshot`，故障注入测试（随机 kill 后恢复，校验守恒）。
@@ -422,10 +438,20 @@ typedef struct order_t {
 
 ---
 
-## 14. 待确认
+## 14. 已确定的取舍
 
-1. 挂单费率是否允许为负（返佣）？允许的话，返佣从系统用户支付，向零截断。
-2. 系统用户的 user_id 是否用 0（同 coinex）？
-3. 用户订单数量上限、每个市场挂单数上限，是否需要（防止单个用户占满内存）？
-4. `asset.update` 的 `change` 为负（提现）时，可用余额不足直接拒绝（同 coinex），对吗？
-5. 输出文件按小时切分、保留 3 天，可以吗？
+| 问题 | 结论 |
+|------|------|
+| 挂单费率能否为负（返佣） | 不能 |
+| 系统用户的 user_id | 0（同 coinex） |
+| 用户挂单数、市场挂单数上限 | 不设，受余额限制 |
+| 提现时可用余额不足 | 直接拒绝（同 coinex） |
+| 输出文件 | 按小时切分，保留 3 天 |
+| 余额流水 | 只在资产总额变化时记录 |
+| 订单历史 | 只记录有成交的订单，在结束时记录 |
+| 命令号、错误码 | 放在 `utils/ut_define.h` |
+
+## 15. 待确认
+
+1. 模块命名：`me_funds`、`me_market`（市场表）、`me_match`（订单簿），见第 2 节，也可以选其他名字。
+2. 锁定、解锁是否也写余额流水？按"总额不变"的规则不写；但如果下游需要知道锁定资金的来龙去脉（比如质押、活动冻结），可以单独记一类事件。
