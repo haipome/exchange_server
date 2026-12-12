@@ -84,6 +84,7 @@ static volatile int stop;
 typedef struct stats {
     uint64_t ok, err, balance;
     uint64_t puts, cancels, cancel_gone;    /* cancel_gone: dealt before the cancel came */
+    uint64_t codes[2][32];      /* errors by request (order, cancel) and code, 31: any above */
     double  *lat;
     size_t   nlat, cap;
 } stats;
@@ -364,6 +365,8 @@ static void *worker(void *arg)
                     st->balance++;
                 else
                     st->err++;
+                if (error)
+                    st->codes[f->cancel][error < 31 ? error : 31]++;
                 if (st->nlat == st->cap) {
                     st->cap = st->cap ? st->cap * 2 : 1 << 16;
                     st->lat = realloc(st->lat, st->cap * sizeof(double));
@@ -502,6 +505,15 @@ int main(int argc, char *argv[])
             conns, window, elapsed, (unsigned long long)ok, ok / elapsed, (unsigned long long)bal, (unsigned long long)err);
     printf("orders %llu (%.0f/s), cancels %llu (%.0f/s), of which %llu had dealt already\n",
             (unsigned long long)puts, puts / elapsed, (unsigned long long)cancels, cancels / elapsed, (unsigned long long)gone);
+    for (int c = 0; c < 2; c++)
+        for (int e = 1; e < 32; e++) {
+            uint64_t sum_e = 0;
+            for (int i = 0; i < conns; i++)
+                sum_e += st[i].codes[c][e];
+            if (sum_e)
+                printf("%s error %d%s: %llu\n", c ? "cancel" : "order", e, e == 31 ? "+" : "",
+                        (unsigned long long)sum_e);
+        }
     if (n)
         printf("latency: avg %.3f ms, p50 %.3f ms, p99 %.3f ms, max %.3f ms\n", sum / n * 1000,
                 all[n / 2] * 1000, all[n * 99 / 100] * 1000, all[n - 1] * 1000);
