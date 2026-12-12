@@ -1,71 +1,109 @@
 /*
- * Load test of matchengine: limit orders of many users on one market, from
- * several connections, each with a window of requests in flight.
+ * Load test of matchengine, on asnw.
  *
- *     me_bench <host> <port> <connections> <seconds> [window] [users] [cross%] [markets] [depth]
- *              [hot%] [depth_other]
+ *     me_bench [options]
  *
- * hot%: the share of the orders that go to the first market (BTCUSDT), the
- * rest spread evenly on the others; without it, all markets alike.
- * depth_other: the depth of the markets but the first (depth by default).
+ *     -h, --host HOST          server (127.0.0.1)
+ *     -p, --port PORT          rpc port (7316)
+ *     -c, --connections N      connections (4)
+ *     -t, --threads N          threads the connections are spread on (as
+ *                              many as connections, at most 4)
+ *     -s, --seconds S          seconds counted (10)
+ *     -W, --warmup S           seconds before counting (2 with --depth, else 0)
+ *     -w, --window N           requests in flight on a connection (100)
+ *     -u, --users N            users, funded first (10000)
+ *     -x, --cross PCT          percent of the orders that cross the book; -1
+ *                              (default): prices around the middle, about
+ *                              half of the orders deal
+ *     -m, --markets N          markets the orders go to (1)
+ *     -d, --depth N            resting orders to keep on each side of a
+ *                              market, with cancels (0: never cancel)
+ *     -D, --depth-other N      the same for the markets but the first (--depth)
+ *     -H, --hot PCT            percent of the orders on the first market, the
+ *                              rest even on the others (-1: all even)
+ *     -S, --sweep N            orders that cross are N times bigger: each
+ *                              takes about N resting orders (1)
+ *     -K, --no-checksum        send packets without a checksum, which the
+ *                              server then does not check
  *
- * depth: the resting orders to keep on each side of each market (0, the
- * default: never cancel). Each connection keeps its share: once it has
- * more resting orders on a side than that, it cancels one of them, picked
- * at random, in place of the next order. The first two seconds fill the
- * books and are not counted.
+ * The first four markets are BTCUSDT, ETHUSDT, BCHUSDT, LTCUSDT; past them,
+ * copies of these four named BTCUSDT4, ETHUSDT5 ..., which the server must
+ * have configured with the parameters of the one they copy.
  *
- * markets: how many markets the orders go to, one of them at random for
- * each order (1 by default: BTCUSDT). The first four are BTCUSDT, ETHUSDT,
- * BCHUSDT, LTCUSDT; past them, copies of these four named BTCUSDT4,
- * ETHUSDT5 ..., which the server must have configured.
+ * With --depth, each connection keeps its share of the resting orders of a
+ * side: once it has more, it cancels one of its own, picked at random, in
+ * place of its next order.
  *
- * Without cross%, prices are drawn around 50000, so that about half of the
- * orders deal. With it, an order crosses the book (a bid at 50100, an ask
- * at 49900) with that probability, and else rests on its side without
- * crossing (asks above 50000, bids below). It prints the orders done a
- * second and the latency of a request.
+ * Every connection keeps --window requests in flight. Each thread runs an
+ * asnw loop with its connections: a reply makes the next request, and what
+ * the replies of one turn of the loop make is sent at the end of the turn,
+ * in one write a connection.
  */
 
 # define _GNU_SOURCE
+
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
 # include <stdint.h>
+# include <stdbool.h>
+# include <math.h>
 # include <time.h>
-# include <unistd.h>
+# include <getopt.h>
 # include <pthread.h>
-# include <netdb.h>
-# include <arpa/inet.h>
-# include <netinet/tcp.h>
-# include <sys/socket.h>
 
-# pragma pack(1)
-typedef struct head {
-    uint32_t magic, command;
-    uint16_t pkg_type, ext_size;
-    uint32_t result, crc32, sequence;
-    uint64_t req_id;
-    uint32_t body_size, resv;
-} head;
-# pragma pack()
+# include "nw_loop.h"
+# include "nw_timer.h"
+# include "nw_sock.h"
+# include "ut_rpc_clt.h"
 
-static const char *host;
-static int port, conns, seconds, window = 100, users = 10000;
-static int cross = -1;      /* percent of orders that cross, -1: prices around the middle */
-static int nmarkets = 1;
-static int depth;           /* resting orders a side of a market, 0: no cancels */
-static int depth_other = -1;    /* of the markets but the first, -1: as depth */
-static int hot = -1;        /* percent of orders to the first market, -1: even */
-static volatile double measure_from;    /* counted from then on */
+/* command numbers and error codes, see utils/ut_define.h */
+# define CMD_ASSET_UPDATE       104
+# define CMD_ORDER_PUT_LIMIT    201
+# define CMD_ORDER_CANCEL       203
+# define CMD_MARKET_STATUS      303
+# define ERR_BALANCE_NOT_ENOUGH 10
+# define ERR_ORDER_NOT_FOUND    12
 
-/* the markets: middle price in cents, amount decimals, amount range in
- * units of those decimals */
+/*
+ * Options.
+ */
+
+typedef struct bench_opts {
+    const char *host;
+    int         port;
+    int         connections;
+    int         threads;
+    double      seconds;
+    double      warmup;
+    int         window;
+    int         users;
+    int         cross;
+    int         markets;
+    int         depth;
+    int         depth_other;
+    int         hot;
+    int         sweep;
+    bool        no_checksum;
+} bench_opts;
+
+static bench_opts opts = {
+    .host = "127.0.0.1", .port = 7316, .connections = 4, .threads = 0, .seconds = 10, .warmup = -1,
+    .window = 100, .users = 10000, .cross = -1, .markets = 1, .depth = 0, .depth_other = -1,
+    .hot = -1, .sweep = 1,
+};
+
+/*
+ * Markets: middle price in cents, amount decimals, amount range in units of
+ * those decimals.
+ */
+
 typedef struct bench_market {
-    char        name[32];
-    unsigned    mid;
-    int         prec;
-    unsigned    amin, amax;
+    char     name[32];
+    unsigned mid;
+    int      prec;
+    unsigned amin;
+    unsigned amax;
 } bench_market;
 
 static const bench_market templates[] = {
@@ -75,133 +113,156 @@ static const bench_market templates[] = {
     { "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
 };
 
-/* the markets of the run: the four above, then copies of them named
- * BTCUSDT4, ETHUSDT5 ... (the server must have them configured) */
 static bench_market *markets;
 
-static volatile int stop;
+/*
+ * Statistics, one per thread, added up at the end. The latency is kept in
+ * a histogram of 64 buckets for each power of two of nanoseconds, about
+ * 1% wide: what it takes does not grow with the requests.
+ */
+
+enum { REQ_PUT = 0, REQ_CANCEL, REQ_KINDS };
+
+# define HIST_SUB       64
+# define HIST_BUCKETS   (40 * HIST_SUB)
+# define CODE_MAX       32
+
+typedef struct histogram {
+    uint64_t count[HIST_BUCKETS];
+    uint64_t total;
+    double   sum;
+    double   max;
+} histogram;
 
 typedef struct stats {
-    uint64_t ok, err, balance;
-    uint64_t puts, cancels, cancel_gone;    /* cancel_gone: dealt before the cancel came */
-    uint64_t codes[2][32];      /* errors by request (order, cancel) and code, 31: any above */
-    double  *lat;
-    size_t   nlat, cap;
+    uint64_t  done[REQ_KINDS];
+    uint64_t  cancel_gone;                  /* cancels of orders that had dealt already */
+    uint64_t  codes[REQ_KINDS][CODE_MAX];   /* errors by code, the last for any above */
+    uint64_t  lost;                         /* replies to requests the ring no longer holds */
+    histogram latency;
 } stats;
 
 static double now(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec * 1e-9;
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-static int connect_to(void)
+static int hist_index(double seconds)
 {
-    struct addrinfo hints = { 0 }, *res;
-    hints.ai_socktype = SOCK_STREAM;
-    char p[16];
-    snprintf(p, sizeof(p), "%d", port);
-    if (getaddrinfo(host, p, &hints, &res) != 0)
-        return -1;
-    int fd = socket(res->ai_family, SOCK_STREAM, 0);
-    if (connect(fd, res->ai_addr, res->ai_addrlen) < 0) {
-        perror("connect");
-        exit(1);
-    }
-    freeaddrinfo(res);
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-    return fd;
-}
-
-static void write_all(int fd, const char *buf, size_t n)
-{
-    size_t done = 0;
-    while (done < n) {
-        ssize_t w = write(fd, buf + done, n - done);
-        if (w <= 0) {
-            perror("write");
-            exit(1);
-        }
-        done += (size_t)w;
-    }
-}
-
-/* add a request to out, which has room for one more (1024 bytes) */
-static size_t put_pkg(char *out, uint32_t command, uint32_t seq, const char *body)
-{
-    head h = { 0x6d637072, command, 0, 0, 0, 0, seq, seq, (uint32_t)strlen(body), 0 };
-    memcpy(out, &h, sizeof(h));
-    memcpy(out + sizeof(h), body, h.body_size);
-    return sizeof(h) + h.body_size;
-}
-
-static void send_pkg(int fd, uint32_t command, uint32_t seq, const char *body)
-{
-    char buf[1024];
-    write_all(fd, buf, put_pkg(buf, command, seq, body));
-}
-
-typedef struct reader {
-    int    fd;
-    char  *buf;
-    size_t size, used, off;     /* off: where the next reply starts */
-} reader;
-
-/* the next reply that is already read, without reading: 1 if there is
- * one, 0 if not. body points into the buffer, up to the next call. */
-static int next_reply(reader *r, uint32_t *seq, int *error, uint32_t *command, const char **body, size_t *len)
-{
-    if (r->used - r->off < sizeof(head))
+    double ns = seconds * 1e9;
+    if (ns < 1)
         return 0;
-    head h;
-    memcpy(&h, r->buf + r->off, sizeof(h));
-    size_t n = sizeof(h) + h.ext_size + h.body_size;
-    if (r->used - r->off < n)
-        return 0;
-    *seq = h.sequence;
-    *command = h.command;
-    *error = (int)h.result;
-    *body = r->buf + r->off + sizeof(h) + h.ext_size;
-    *len = h.body_size;
-    r->off += n;
-    return 1;
+    int i = (int)(log2(ns) * HIST_SUB);
+    return i < HIST_BUCKETS ? i : HIST_BUCKETS - 1;
 }
 
-/* read more, after the replies already taken; -1 if closed */
-static int fill(reader *r)
+/* the top of a bucket, in seconds */
+static double hist_value(int index)
 {
-    if (r->off) {
-        memmove(r->buf, r->buf + r->off, r->used - r->off);
-        r->used -= r->off;
-        r->off = 0;
-    }
-    if (r->used >= sizeof(head)) {
-        head h;
-        memcpy(&h, r->buf, sizeof(h));
-        size_t n = sizeof(h) + h.ext_size + h.body_size;
-        if (n > r->size) {
-            r->size = n * 2;
-            r->buf = realloc(r->buf, r->size);
-        }
-    }
-    ssize_t got = read(r->fd, r->buf + r->used, r->size - r->used);
-    if (got <= 0)
-        return -1;
-    r->used += (size_t)got;
-    return 0;
+    return exp2((double)(index + 1) / HIST_SUB) * 1e-9;
 }
 
-/* the next reply, reading as needed; -1 if closed */
-static int read_reply(reader *r, uint32_t *seq, int *error, uint32_t *command)
+static void hist_add(histogram *h, double seconds)
 {
-    const char *body;
-    size_t len;
-    while (!next_reply(r, seq, error, command, &body, &len))
-        if (fill(r) < 0)
-            return -1;
-    return 0;
+    h->count[hist_index(seconds)]++;
+    h->total++;
+    h->sum += seconds;
+    if (seconds > h->max)
+        h->max = seconds;
+}
+
+static void hist_merge(histogram *to, const histogram *from)
+{
+    for (int i = 0; i < HIST_BUCKETS; i++)
+        to->count[i] += from->count[i];
+    to->total += from->total;
+    to->sum += from->sum;
+    if (from->max > to->max)
+        to->max = from->max;
+}
+
+static double hist_percentile(const histogram *h, double p)
+{
+    uint64_t want = (uint64_t)((double)h->total * p);
+    uint64_t seen = 0;
+    for (int i = 0; i < HIST_BUCKETS; i++) {
+        seen += h->count[i];
+        if (seen > want)
+            return hist_value(i) < h->max ? hist_value(i) : h->max;
+    }
+    return h->max;
+}
+
+/*
+ * A connection of the test, and the thread it is on.
+ */
+
+typedef struct inflight {
+    double   sent;
+    uint32_t seq;
+    uint32_t kind;          /* REQ_ */
+    uint32_t market;
+    uint32_t side;          /* 1 ask, 2 bid */
+    uint32_t user;
+} inflight;
+
+typedef struct resting {
+    uint64_t id;
+    uint32_t user;
+} resting;
+
+/* the resting orders a connection has on a side of a market */
+typedef struct resting_list {
+    resting *items;
+    size_t   count;
+    size_t   cap;
+} resting_list;
+
+typedef struct worker worker;
+
+typedef struct conn {
+    worker       *w;
+    rpc_clt      *clt;
+    uint64_t      seed;
+    uint32_t      seq;
+    inflight     *ring;         /* the requests in flight, by sequence */
+    size_t        ring_size;
+    resting_list *books;        /* markets * 2, by market then side */
+    char         *out;          /* requests made in this turn of the loop */
+    size_t        out_len;
+    size_t        out_cap;
+    bool          dirty;
+    struct conn  *next_dirty;
+} conn;
+
+struct worker {
+    int         index;
+    pthread_t   thread;
+    conn       *conns;
+    int         nconns;
+    conn       *dirty;          /* the connections with something to send */
+    ev_prepare  flush;
+    nw_timer    tick;
+    stats       st;
+};
+
+static int    stop_flag;
+static int    failed;
+static double measure_from;     /* replies are counted between the two */
+static double measure_to;
+
+static void fail(const char *what)
+{
+    fprintf(stderr, "me_bench: %s\n", what);
+    __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
+    __atomic_store_n(&stop_flag, 1, __ATOMIC_RELAXED);
+}
+
+static bool stopping(void)
+{
+    return __atomic_load_n(&stop_flag, __ATOMIC_RELAXED);
 }
 
 static uint32_t rnd(uint64_t *s)
@@ -212,47 +273,147 @@ static uint32_t rnd(uint64_t *s)
     return (uint32_t)(*s >> 32);
 }
 
-static void order_body(char *body, size_t size, uint64_t *seed, int mk, int side, uint32_t user)
+/*
+ * What to ask next.
+ */
+
+static uint32_t pick_market(uint64_t *seed)
 {
-    const struct bench_market *m = &markets[mk];
-    unsigned amount = m->amin + rnd(seed) % (m->amax - m->amin + 1);
-    unsigned band = m->mid / 1000;                              /* 0.1% of the price */
-    unsigned price;                                             /* in cents */
-    if (cross < 0) {
-        price = m->mid - band + rnd(seed) % (2 * band + 1);     /* around the middle */
-    } else if (rnd(seed) % 10000 < (unsigned)cross * 100) {
-        price = side == 1 ? m->mid - 2 * band : m->mid + 2 * band;  /* takes the best of the other side */
-    } else {
-        unsigned off = 1 + rnd(seed) % band;                    /* away from the middle */
-        price = side == 1 ? m->mid + off : m->mid - off;
-    }
-    unsigned scale = 1;
-    for (int i = 0; i < m->prec; i++)
-        scale *= 10;
-    snprintf(body, size, "[%u,\"%s\",%d,\"%u.%0*u\",\"%u.%02u\",\"bench\"]",
-            user, m->name, side, amount / scale, m->prec, amount % scale, price / 100, price % 100);
+    if (opts.hot < 0 || opts.markets == 1)
+        return rnd(seed) % (uint32_t)opts.markets;
+    if (rnd(seed) % 100 < (uint32_t)opts.hot)
+        return 0;
+    return 1 + rnd(seed) % (uint32_t)(opts.markets - 1);
 }
 
-/* a resting order of this connection */
-typedef struct resting {
-    uint64_t id;
-    uint32_t user;
-} resting;
+/* the resting orders a connection keeps on a side of a market */
+static size_t share_of(uint32_t market)
+{
+    int depth = market == 0 ? opts.depth : opts.depth_other;
+    return ((size_t)depth + (size_t)opts.connections - 1) / (size_t)opts.connections;
+}
 
-typedef struct side_book {
-    resting *items;
-    size_t   count, cap;
-} side_book;
+static resting_list *book_of(conn *c, uint32_t market, uint32_t side)
+{
+    return &c->books[market * 2 + (side - 1)];
+}
 
-/* what a request in flight was */
-typedef struct inflight {
-    double   sent;
-    uint16_t market;
-    uint8_t  cancel, side;
-} inflight;
+/* the price of an order, in cents */
+static unsigned order_price(const bench_market *m, uint32_t side, uint64_t *seed, bool *crossing)
+{
+    unsigned band = m->mid / 1000;      /* 0.1% of the price */
+    *crossing = false;
+    if (opts.cross < 0)
+        return m->mid - band + rnd(seed) % (2 * band + 1);     /* around the middle */
+    if (rnd(seed) % 10000 < (unsigned)opts.cross * 100) {
+        *crossing = true;               /* takes the best of the other side */
+        return side == 1 ? m->mid - 2 * band : m->mid + 2 * band;
+    }
+    unsigned off = 1 + rnd(seed) % band;                      /* away from the middle */
+    return side == 1 ? m->mid + off : m->mid - off;
+}
 
-/* the order id and whether it rests, from the reply of an order */
-static int parse_order(const char *body, size_t len, uint64_t *id, int *rests)
+static void body_put(char *body, size_t size, const inflight *f, uint64_t *seed)
+{
+    const bench_market *m = &markets[f->market];
+    bool crossing;
+    unsigned price = order_price(m, f->side, seed, &crossing);
+    uint64_t amount = m->amin + rnd(seed) % (m->amax - m->amin + 1);
+    if (crossing)
+        amount *= (uint64_t)opts.sweep;
+    uint64_t scale = 1;
+    for (int i = 0; i < m->prec; i++)
+        scale *= 10;
+    snprintf(body, size, "[%u,\"%s\",%u,\"%llu.%0*llu\",\"%u.%02u\",\"bench\"]", f->user, m->name, f->side,
+            (unsigned long long)(amount / scale), m->prec, (unsigned long long)(amount % scale),
+            price / 100, price % 100);
+}
+
+/* takes one of the resting orders of the connection off its list */
+static void body_cancel(char *body, size_t size, inflight *f, resting_list *book, uint64_t *seed)
+{
+    size_t k = rnd(seed) % book->count;
+    resting o = book->items[k];
+    book->items[k] = book->items[--book->count];
+    f->user = o.user;
+    snprintf(body, size, "[%u,\"%s\",%llu]", o.user, markets[f->market].name, (unsigned long long)o.id);
+}
+
+static void out_append(conn *c, const void *data, size_t len)
+{
+    if (c->out_len + len > c->out_cap) {
+        size_t cap = c->out_cap ? c->out_cap * 2 : 64 << 10;
+        while (cap < c->out_len + len)
+            cap *= 2;
+        char *more = realloc(c->out, cap);
+        if (more == NULL) {
+            fail("out of memory");
+            return;
+        }
+        c->out = more;
+        c->out_cap = cap;
+    }
+    memcpy(c->out + c->out_len, data, len);
+    c->out_len += len;
+    if (!c->dirty) {
+        c->dirty = true;
+        c->next_dirty = c->w->dirty;
+        c->w->dirty = c;
+    }
+}
+
+static void queue_pkg(conn *c, uint32_t command, uint32_t seq, const char *body)
+{
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = command;
+    pkg.pkg_type = RPC_PKG_TYPE_REQUEST;
+    pkg.sequence = seq;
+    pkg.req_id = seq;
+    pkg.body = (void *)body;
+    pkg.body_size = (uint32_t)strlen(body);
+    uint32_t size;
+    void *data = rpc_pack(&pkg, &size);
+    if (data == NULL) {
+        fail("rpc_pack failed");
+        return;
+    }
+    out_append(c, data, size);
+}
+
+static void next_request(conn *c, double t)
+{
+    inflight *f = &c->ring[++c->seq % c->ring_size];
+    f->sent = t;
+    f->seq = c->seq;
+    f->market = pick_market(&c->seed);
+    f->side = 1 + (rnd(&c->seed) & 1);
+    f->user = 1 + rnd(&c->seed) % (uint32_t)opts.users;
+
+    resting_list *book = book_of(c, f->market, f->side);
+    f->kind = opts.depth && book->count > share_of(f->market) ? REQ_CANCEL : REQ_PUT;
+
+    char body[256];
+    switch (f->kind) {
+    case REQ_PUT:
+        body_put(body, sizeof(body), f, &c->seed);
+        queue_pkg(c, CMD_ORDER_PUT_LIMIT, f->seq, body);
+        break;
+    case REQ_CANCEL:
+        body_cancel(body, sizeof(body), f, book, &c->seed);
+        queue_pkg(c, CMD_ORDER_CANCEL, f->seq, body);
+        break;
+    default:
+        break;
+    }
+}
+
+/*
+ * Replies.
+ */
+
+/* the order id and whether it rests, from the result of an order */
+static int parse_order(const char *body, size_t len, uint64_t *id, bool *rests)
 {
     const char *end = body + len;
     const char *p = memmem(body, len, "\"result\"", 8);
@@ -265,280 +426,555 @@ static int parse_order(const char *body, size_t len, uint64_t *id, int *rests)
     return 0;
 }
 
-/* the market of the next order */
-static int pick_market(uint64_t *seed)
+static void on_put_reply(conn *c, const inflight *f, const rpc_pkg *pkg)
 {
-    if (hot < 0 || nmarkets == 1)
-        return (int)(rnd(seed) % (uint32_t)nmarkets);
-    if (rnd(seed) % 100 < (uint32_t)hot)
-        return 0;
-    return 1 + (int)(rnd(seed) % (uint32_t)(nmarkets - 1));
+    if (pkg->result != 0 || opts.depth == 0)
+        return;
+    uint64_t id;
+    bool rests;
+    if (parse_order(pkg->body, pkg->body_size, &id, &rests) < 0 || !rests)
+        return;
+    resting_list *book = book_of(c, f->market, f->side);
+    if (book->count == book->cap) {
+        size_t cap = book->cap ? book->cap * 2 : 1024;
+        resting *more = realloc(book->items, cap * sizeof(resting));
+        if (more == NULL) {
+            fail("out of memory");
+            return;
+        }
+        book->items = more;
+        book->cap = cap;
+    }
+    book->items[book->count++] = (resting){ id, f->user };
 }
 
-/* one connection: keep `window` requests in flight */
-static void *worker(void *arg)
+static void count_reply(stats *st, const inflight *f, int error, double t)
 {
-    stats *st = arg;
-    int fd = connect_to();
-    reader r = { fd, malloc(1 << 16), 1 << 16, 0, 0 };
-    uint64_t seed = 0x9E3779B97F4A7C15ULL * (uint64_t)(uintptr_t)arg;
-    size_t ring = (size_t)window * 4;
-    inflight *fl = calloc(ring, sizeof(inflight));
-    side_book (*books)[2] = calloc((size_t)nmarkets, sizeof(*books));
-    size_t share = depth ? ((size_t)depth + (size_t)conns - 1) / (size_t)conns : 0;
-    size_t share_other = depth ? ((size_t)depth_other + (size_t)conns - 1) / (size_t)conns : 0;
-    char *out = malloc((size_t)window * 1024 + 1024);
-    size_t out_len = 0;
-    uint32_t seq = 0;
-    double last_hb = now();
-    char body[256];
+    if (t < measure_from || t > measure_to)
+        return;
+    st->done[f->kind]++;
+    if (f->kind == REQ_CANCEL && error == ERR_ORDER_NOT_FOUND)
+        st->cancel_gone++;
+    else if (error)
+        st->codes[f->kind][error < CODE_MAX - 1 ? error : CODE_MAX - 1]++;
+    hist_add(&st->latency, t - f->sent);
+}
 
-    /* the next request, added to out */
-    #define NEXT_REQUEST(t) do {                                                    \
-        int mk_ = pick_market(&seed);                                             \
-        int sd_ = (int)(rnd(&seed) & 1);                                          \
-        side_book *b_ = &books[mk_][sd_];                                         \
-        inflight *f_ = &fl[++seq % ring];                                         \
-        f_->sent = (t);                                                           \
-        f_->market = (uint16_t)mk_;                                               \
-        f_->side = (uint8_t)sd_;                                                  \
-        if (share && b_->count > (mk_ ? share_other : share)) {                   \
-            size_t k_ = rnd(&seed) % b_->count;                                   \
-            resting o_ = b_->items[k_];                                           \
-            b_->items[k_] = b_->items[--b_->count];                               \
-            snprintf(body, sizeof(body), "[%u,\"%s\",%llu]", o_.user,              \
-                    markets[mk_].name, (unsigned long long)o_.id);                \
-            f_->cancel = 1;                                                       \
-            out_len += put_pkg(out + out_len, 203, seq, body);                    \
-        } else {                                                                  \
-            order_body(body, sizeof(body), &seed, mk_, sd_ + 1,                   \
-                    1 + rnd(&seed) % (uint32_t)users);                            \
-            f_->cancel = 0;                                                       \
-            out_len += put_pkg(out + out_len, 201, seq, body);                    \
-        }                                                                         \
-    } while (0)
-
-    for (int i = 0; i < window; i++)
-        NEXT_REQUEST(now());
-    write_all(fd, out, out_len);
-    out_len = 0;
-
-    while (!stop) {
-        if (fill(&r) < 0)
+static void on_test_reply(nw_ses *ses, rpc_pkg *pkg)
+{
+    conn *c = rpc_clt_of(ses)->privdata;
+    if (stopping())
+        return;
+    double t = now();
+    const inflight *f = &c->ring[pkg->sequence % c->ring_size];
+    if (f->seq != pkg->sequence) {
+        c->w->st.lost++;
+    } else {
+        switch (f->kind) {
+        case REQ_PUT:
+            on_put_reply(c, f, pkg);
             break;
-        double t = now();
-        uint32_t s, command;
-        int error;
-        const char *rb;
-        size_t len;
-        while (next_reply(&r, &s, &error, &command, &rb, &len)) {
-            if (command == 0)
-                continue;   /* heartbeat */
-            inflight *f = &fl[s % ring];
-            if (!f->cancel && error == 0 && share) {
-                uint64_t id;
-                int rests;
-                if (parse_order(rb, len, &id, &rests) == 0 && rests) {
-                    side_book *b = &books[f->market][f->side];
-                    if (b->count == b->cap) {
-                        b->cap = b->cap ? b->cap * 2 : 1024;
-                        b->items = realloc(b->items, b->cap * sizeof(resting));
-                    }
-                    uint32_t user;
-                    /* the user is in the reply too */
-                    const char *u = memmem(rb, len, "\"user\":", 7);
-                    user = u ? (uint32_t)strtoul(u + 7, NULL, 10) : 0;
-                    b->items[b->count++] = (resting){ id, user };
-                }
-            }
-            if (t >= measure_from) {
-                if (f->cancel) {
-                    st->cancels++;
-                    if (error == 12)
-                        st->cancel_gone++;
-                } else {
-                    st->puts++;
-                }
-                if (error == 0 || (f->cancel && error == 12))
-                    st->ok++;
-                else if (error == 10)
-                    st->balance++;
-                else
-                    st->err++;
-                if (error)
-                    st->codes[f->cancel][error < 31 ? error : 31]++;
-                if (st->nlat == st->cap) {
-                    st->cap = st->cap ? st->cap * 2 : 1 << 16;
-                    st->lat = realloc(st->lat, st->cap * sizeof(double));
-                }
-                st->lat[st->nlat++] = t - f->sent;
-            }
-            NEXT_REQUEST(t);
+        case REQ_CANCEL:
+            break;      /* off the list since it was sent */
+        default:
+            break;
         }
-        if (t - last_hb > 1.0) {
-            out_len += put_pkg(out + out_len, 0, 0, "");
-            last_hb = t;
-        }
-        if (out_len) {
-            write_all(fd, out, out_len);
-            out_len = 0;
-        }
+        count_reply(&c->w->st, f, (int)pkg->result, t);
     }
-    #undef NEXT_REQUEST
-    close(fd);
+    next_request(c, t);
+}
+
+static void on_test_connect(nw_ses *ses, bool result)
+{
+    conn *c = rpc_clt_of(ses)->privdata;
+    if (!result) {
+        fail("can't connect");
+        return;
+    }
+    double t = now();
+    for (int i = 0; i < opts.window; i++)
+        next_request(c, t);
+}
+
+static void on_test_close(nw_ses *ses)
+{
+    if (!stopping())
+        fail("a connection was lost");
+}
+
+static void on_error_msg(nw_ses *ses, const char *msg)
+{
+    fprintf(stderr, "me_bench: %s\n", msg);
+}
+
+/*
+ * The threads of the test.
+ */
+
+/* the loop is about to wait: what the replies of this turn made goes out */
+static void on_flush(struct ev_loop *loop, ev_prepare *watcher, int events)
+{
+    worker *w = watcher->data;
+    while (w->dirty) {
+        conn *c = w->dirty;
+        w->dirty = c->next_dirty;
+        c->dirty = false;
+        if (c->out_len && rpc_clt_connected(c->clt) &&
+                nw_ses_send(&c->clt->raw_clt->ses, c->out, c->out_len) < 0 && !stopping())
+            fail("can't send");
+        c->out_len = 0;
+    }
+}
+
+static void on_tick(nw_timer *timer, void *privdata)
+{
+    if (stopping())
+        nw_loop_break();
+}
+
+static rpc_clt *make_client(const char *name, rpc_clt_type *type, void *privdata)
+{
+    char addr[300];
+    snprintf(addr, sizeof(addr), "tcp@%s:%d", opts.host, opts.port);
+    nw_addr a;
+    int sock_type;
+    if (nw_sock_addr_parse(addr, &a, &sock_type) < 0)
+        return NULL;
+    rpc_clt_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.name = (char *)name;
+    cfg.addr_count = 1;
+    cfg.addrs = &a;
+    cfg.sock_type = sock_type;
+    cfg.max_pkg_size = 1 << 20;
+    cfg.heartbeat_timeout = 30;
+    return rpc_clt_create(&cfg, type, privdata);
+}
+
+static int conn_init(conn *c, worker *w, int i, rpc_clt_type *type)
+{
+    c->w = w;
+    c->seed = 0x9E3779B97F4A7C15ULL * (uint64_t)(w->index * 1000 + i + 1);
+    c->ring_size = (size_t)opts.window * 64;
+    c->ring = calloc(c->ring_size, sizeof(inflight));
+    c->books = calloc((size_t)opts.markets * 2, sizeof(resting_list));
+    c->clt = make_client("matchengine", type, c);
+    if (c->ring == NULL || c->books == NULL || c->clt == NULL)
+        return -1;
+    return rpc_clt_start(c->clt);
+}
+
+static void conn_release(conn *c)
+{
+    if (c->clt)
+        rpc_clt_release(c->clt);
+    for (int k = 0; c->books && k < opts.markets * 2; k++)
+        free(c->books[k].items);
+    free(c->books);
+    free(c->ring);
+    free(c->out);
+}
+
+static void *worker_main(void *arg)
+{
+    worker *w = arg;
+    rpc_clt_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_recv_pkg = on_test_reply;
+    type.on_connect = on_test_connect;
+    type.on_close = on_test_close;
+    type.on_error_msg = on_error_msg;
+
+    for (int i = 0; i < w->nconns; i++)
+        if (conn_init(&w->conns[i], w, i, &type) < 0) {
+            fail("can't make a connection");
+            break;
+        }
+    ev_prepare_init(&w->flush, on_flush);
+    w->flush.data = w;
+    ev_prepare_start(nw_default_loop, &w->flush);
+    nw_timer_set(&w->tick, 0.01, true, on_tick, w);
+    nw_timer_start(&w->tick);
+
+    nw_loop_run();
+
+    nw_timer_stop(&w->tick);
+    ev_prepare_stop(nw_default_loop, &w->flush);
+    for (int i = 0; i < w->nconns; i++)
+        conn_release(&w->conns[i]);
+    nw_loop_release();
     return NULL;
 }
 
-static int dcmp(const void *a, const void *b)
+/*
+ * The main thread: funds the users, waits for the test, then asks for the
+ * books, with a client of its own.
+ */
+
+enum { PHASE_FUND = 1, PHASE_STATUS };
+
+typedef struct control {
+    rpc_clt *clt;
+    int      phase;
+    uint32_t sent;
+    uint32_t done;
+    uint32_t total;
+    uint32_t errors;
+    uint64_t business;
+    uint64_t resting;
+} control;
+
+static control ctl;
+
+# define COINS          5
+# define FUND_WINDOW    1000
+
+static const char *coins[COINS] = { "USDT", "BTC", "ETH", "BCH", "LTC" };
+static const char *coin_amounts[COINS] = { "100000000", "10000", "100000", "1000000", "1000000" };
+
+static void send_control(uint32_t command, const char *body)
 {
-    double x = *(const double *)a, y = *(const double *)b;
-    return (x > y) - (x < y);
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = command;
+    pkg.pkg_type = RPC_PKG_TYPE_REQUEST;
+    pkg.sequence = ++ctl.sent;
+    pkg.body = (void *)body;
+    pkg.body_size = (uint32_t)strlen(body);
+    if (rpc_clt_send(ctl.clt, &pkg) < 0) {
+        fail("can't send");
+        nw_loop_break();
+    }
 }
 
-int main(int argc, char *argv[])
+/* deposit n: of user n / COINS + 1, in coin n % COINS */
+static void send_deposit(uint32_t n)
 {
-    if (argc < 5) {
-        fprintf(stderr, "usage: %s <host> <port> <connections> <seconds> [window] [users] [cross%%] [markets] [depth]\n", argv[0]);
-        return 1;
+    char body[256];
+    uint32_t user = n / COINS + 1, k = n % COINS;
+    snprintf(body, sizeof(body), "[%u,\"%s\",\"deposit\",%llu,\"%s\",null]", user, coins[k],
+            (unsigned long long)(ctl.business + n), coin_amounts[k]);
+    send_control(CMD_ASSET_UPDATE, body);
+}
+
+static void send_status(uint32_t market)
+{
+    char body[64];
+    snprintf(body, sizeof(body), "[\"%s\"]", markets[market].name);
+    send_control(CMD_MARKET_STATUS, body);
+}
+
+static void start_phase(void)
+{
+    ctl.sent = 0;
+    ctl.done = 0;
+    ctl.errors = 0;
+    switch (ctl.phase) {
+    case PHASE_FUND:
+        ctl.total = (uint32_t)opts.users * COINS;
+        while (ctl.sent < ctl.total && ctl.sent < FUND_WINDOW)
+            send_deposit(ctl.sent);
+        break;
+    case PHASE_STATUS:
+        ctl.total = (uint32_t)opts.markets;
+        ctl.resting = 0;
+        for (uint32_t k = 0; k < ctl.total; k++)
+            send_status(k);
+        break;
+    default:
+        break;
     }
-    host = argv[1];
-    port = atoi(argv[2]);
-    conns = atoi(argv[3]);
-    seconds = atoi(argv[4]);
-    if (argc > 5)
-        window = atoi(argv[5]);
-    if (argc > 6)
-        users = atoi(argv[6]);
-    if (argc > 7)
-        cross = atoi(argv[7]);
-    if (argc > 8)
-        nmarkets = atoi(argv[8]);
-    if (nmarkets < 1 || nmarkets > 4096)
-        nmarkets = 1;
-    markets = calloc((size_t)nmarkets, sizeof(bench_market));
-    for (int k = 0; k < nmarkets; k++) {
+}
+
+static void on_status_reply(const rpc_pkg *pkg)
+{
+    const char *o = memmem(pkg->body, pkg->body_size, "\"orders\":", 9);
+    uint64_t n = o ? strtoull(o + 9, NULL, 10) : 0;
+    uint32_t k = pkg->sequence - 1;
+    ctl.resting += n;
+    if (opts.markets <= 8 || k == 0)
+        printf("%s: %llu resting orders\n", markets[k].name, (unsigned long long)n);
+}
+
+static void on_control_reply(nw_ses *ses, rpc_pkg *pkg)
+{
+    if (pkg->result != 0)
+        ctl.errors++;
+    ctl.done++;
+    switch (ctl.phase) {
+    case PHASE_FUND:
+        if (ctl.sent < ctl.total)
+            send_deposit(ctl.sent);
+        break;
+    case PHASE_STATUS:
+        if (pkg->result == 0)
+            on_status_reply(pkg);
+        break;
+    default:
+        break;
+    }
+    if (ctl.done == ctl.total)
+        nw_loop_break();
+}
+
+static void on_control_connect(nw_ses *ses, bool result)
+{
+    if (!result) {
+        fail("can't connect");
+        nw_loop_break();
+        return;
+    }
+    start_phase();
+}
+
+static void on_end(nw_timer *timer, void *privdata)
+{
+    __atomic_store_n(&stop_flag, 1, __ATOMIC_RELAXED);
+    nw_loop_break();
+}
+
+static void on_watch(nw_timer *timer, void *privdata)
+{
+    if (stopping())
+        nw_loop_break();
+}
+
+/* run the loop of the main thread until the phase is done */
+static int run_phase(int phase)
+{
+    ctl.phase = phase;
+    if (rpc_clt_connected(ctl.clt))
+        start_phase();
+    else if (rpc_clt_start(ctl.clt) < 0)
+        return -1;
+    nw_loop_run();
+    return stopping() || ctl.done < ctl.total ? -1 : 0;
+}
+
+/* run the test for its time, on the threads */
+static int run_test(worker *workers, conn *conns)
+{
+    for (int i = 0, at = 0; i < opts.threads; i++) {
+        int n = opts.connections / opts.threads + (i < opts.connections % opts.threads ? 1 : 0);
+        workers[i].index = i;
+        workers[i].conns = conns + at;
+        workers[i].nconns = n;
+        at += n;
+    }
+    measure_from = now() + opts.warmup;
+    measure_to = measure_from + opts.seconds;
+    for (int i = 0; i < opts.threads; i++)
+        pthread_create(&workers[i].thread, NULL, worker_main, &workers[i]);
+
+    /* the main loop keeps the heartbeats of the control client going */
+    nw_timer end, watch;
+    nw_timer_set(&end, opts.warmup + opts.seconds, false, on_end, NULL);
+    nw_timer_start(&end);
+    nw_timer_set(&watch, 0.1, true, on_watch, NULL);
+    nw_timer_start(&watch);
+    nw_loop_run();
+    nw_timer_stop(&end);
+    nw_timer_stop(&watch);
+
+    __atomic_store_n(&stop_flag, 1, __ATOMIC_RELAXED);
+    for (int i = 0; i < opts.threads; i++)
+        pthread_join(workers[i].thread, NULL);
+    if (now() < measure_to)
+        measure_to = now();
+    return __atomic_load_n(&failed, __ATOMIC_RELAXED) ? -1 : 0;
+}
+
+/*
+ * The report.
+ */
+
+static void stats_merge(stats *to, const stats *from)
+{
+    for (int k = 0; k < REQ_KINDS; k++) {
+        to->done[k] += from->done[k];
+        for (int e = 0; e < CODE_MAX; e++)
+            to->codes[k][e] += from->codes[k][e];
+    }
+    to->cancel_gone += from->cancel_gone;
+    to->lost += from->lost;
+    hist_merge(&to->latency, &from->latency);
+}
+
+static void report(const worker *workers)
+{
+    static stats all;
+    for (int i = 0; i < opts.threads; i++)
+        stats_merge(&all, &workers[i].st);
+
+    double elapsed = measure_to - measure_from;
+    uint64_t total = all.done[REQ_PUT] + all.done[REQ_CANCEL];
+    uint64_t refused = all.codes[REQ_PUT][ERR_BALANCE_NOT_ENOUGH];
+    uint64_t errors = 0;
+    for (int k = 0; k < REQ_KINDS; k++)
+        for (int e = 0; e < CODE_MAX; e++)
+            errors += all.codes[k][e];
+    errors -= refused;
+
+    printf("%d connections x window %d on %d threads, %.1f s: %llu requests done (%.0f/s), "
+            "%llu refused for balance, %llu other errors\n", opts.connections, opts.window, opts.threads,
+            elapsed, (unsigned long long)total, (double)total / elapsed, (unsigned long long)refused,
+            (unsigned long long)errors);
+    printf("orders %llu (%.0f/s), cancels %llu (%.0f/s), of which %llu had dealt already\n",
+            (unsigned long long)all.done[REQ_PUT], (double)all.done[REQ_PUT] / elapsed,
+            (unsigned long long)all.done[REQ_CANCEL], (double)all.done[REQ_CANCEL] / elapsed,
+            (unsigned long long)all.cancel_gone);
+    static const char *kind_names[REQ_KINDS] = { "order", "cancel" };
+    for (int k = 0; k < REQ_KINDS; k++)
+        for (int e = 1; e < CODE_MAX; e++)
+            if (all.codes[k][e])
+                printf("%s error %d%s: %llu\n", kind_names[k], e, e == CODE_MAX - 1 ? "+" : "",
+                        (unsigned long long)all.codes[k][e]);
+    if (all.lost)
+        printf("replies to requests no longer tracked: %llu\n", (unsigned long long)all.lost);
+    const histogram *h = &all.latency;
+    if (h->total)
+        printf("latency: avg %.3f ms, p50 %.3f ms, p99 %.3f ms, p999 %.3f ms, max %.3f ms\n",
+                h->sum / (double)h->total * 1e3, hist_percentile(h, 0.50) * 1e3, hist_percentile(h, 0.99) * 1e3,
+                hist_percentile(h, 0.999) * 1e3, h->max * 1e3);
+}
+
+/*
+ * Options and the start.
+ */
+
+static void usage(void)
+{
+    fprintf(stderr,
+        "usage: me_bench [options]\n"
+        "  -h, --host HOST          server (127.0.0.1)\n"
+        "  -p, --port PORT          rpc port (7316)\n"
+        "  -c, --connections N      connections (4)\n"
+        "  -t, --threads N          threads of the connections (as many as connections, at most 4)\n"
+        "  -s, --seconds S          seconds counted (10)\n"
+        "  -W, --warmup S           seconds before counting (2 with --depth, else 0)\n"
+        "  -w, --window N           requests in flight on a connection (100)\n"
+        "  -u, --users N            users (10000)\n"
+        "  -x, --cross PCT          percent of orders that cross; -1: around the middle (-1)\n"
+        "  -m, --markets N          markets (1)\n"
+        "  -d, --depth N            resting orders kept on a side of a market, with cancels (0)\n"
+        "  -D, --depth-other N      the same for the markets but the first (--depth)\n"
+        "  -H, --hot PCT            percent of orders on the first market (-1: all even)\n"
+        "  -S, --sweep N            orders that cross are N times bigger (1)\n"
+        "  -K, --no-checksum        send packets without a checksum\n");
+}
+
+static int parse_options(int argc, char *argv[])
+{
+    static const struct option longs[] = {
+        { "host",        required_argument, NULL, 'h' },
+        { "port",        required_argument, NULL, 'p' },
+        { "connections", required_argument, NULL, 'c' },
+        { "threads",     required_argument, NULL, 't' },
+        { "seconds",     required_argument, NULL, 's' },
+        { "warmup",      required_argument, NULL, 'W' },
+        { "window",      required_argument, NULL, 'w' },
+        { "users",       required_argument, NULL, 'u' },
+        { "cross",       required_argument, NULL, 'x' },
+        { "markets",     required_argument, NULL, 'm' },
+        { "depth",       required_argument, NULL, 'd' },
+        { "depth-other", required_argument, NULL, 'D' },
+        { "hot",         required_argument, NULL, 'H' },
+        { "sweep",       required_argument, NULL, 'S' },
+        { "no-checksum", no_argument,       NULL, 'K' },
+        { "help",        no_argument,       NULL, '?' },
+        { NULL, 0, NULL, 0 },
+    };
+    int ch;
+    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:u:x:m:d:D:H:S:K", longs, NULL)) != -1) {
+        switch (ch) {
+        case 'h': opts.host = optarg; break;
+        case 'p': opts.port = atoi(optarg); break;
+        case 'c': opts.connections = atoi(optarg); break;
+        case 't': opts.threads = atoi(optarg); break;
+        case 's': opts.seconds = atof(optarg); break;
+        case 'W': opts.warmup = atof(optarg); break;
+        case 'w': opts.window = atoi(optarg); break;
+        case 'u': opts.users = atoi(optarg); break;
+        case 'x': opts.cross = atoi(optarg); break;
+        case 'm': opts.markets = atoi(optarg); break;
+        case 'd': opts.depth = atoi(optarg); break;
+        case 'D': opts.depth_other = atoi(optarg); break;
+        case 'H': opts.hot = atoi(optarg); break;
+        case 'S': opts.sweep = atoi(optarg); break;
+        case 'K': opts.no_checksum = true; break;
+        default:
+            usage();
+            return -1;
+        }
+    }
+    if (optind < argc) {
+        usage();
+        return -1;
+    }
+    if (opts.threads <= 0)
+        opts.threads = opts.connections < 4 ? opts.connections : 4;
+    if (opts.threads > opts.connections)
+        opts.threads = opts.connections;
+    if (opts.depth_other < 0)
+        opts.depth_other = opts.depth;
+    if (opts.warmup < 0)
+        opts.warmup = opts.depth ? 2 : 0;
+    if (opts.port <= 0 || opts.connections < 1 || opts.seconds <= 0 || opts.window < 1 || opts.users < 1 ||
+            opts.cross > 100 || opts.markets < 1 || opts.markets > 4096 || opts.depth < 0 || opts.hot > 100 ||
+            opts.sweep < 1) {
+        fprintf(stderr, "me_bench: an option is out of range\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int make_markets(void)
+{
+    markets = calloc((size_t)opts.markets, sizeof(bench_market));
+    if (markets == NULL)
+        return -1;
+    for (int k = 0; k < opts.markets; k++) {
         markets[k] = templates[k % 4];
         if (k >= 4)
             snprintf(markets[k].name, sizeof(markets[k].name), "%s%d", templates[k % 4].name, k);
     }
-    if (argc > 9)
-        depth = atoi(argv[9]);
-    if (argc > 10)
-        hot = atoi(argv[10]);
-    if (argc > 11)
-        depth_other = atoi(argv[11]);
-    if (depth_other < 0)
-        depth_other = depth;
+    return 0;
+}
 
-    /* money for every user, in flight too */
-    int fd = connect_to();
-    reader r = { fd, malloc(1 << 16), 1 << 16, 0, 0 };
-    char body[256];
-    uint32_t seq = 0, done = 0;
-    uint64_t business = (uint64_t)time(NULL) * 1000000;
-    for (int u = 1; u <= users; u++) {
-        snprintf(body, sizeof(body), "[%d,\"USDT\",\"deposit\",%llu,\"100000000\",null]", u, (unsigned long long)business + u * 8);
-        send_pkg(fd, 104, ++seq, body);
-        static const char *coins[] = { "BTC", "ETH", "BCH", "LTC" };
-        static const char *amounts[] = { "10000", "100000", "1000000", "1000000" };
-        for (int k = 0; k < 4; k++) {
-            snprintf(body, sizeof(body), "[%d,\"%s\",\"deposit\",%llu,\"%s\",null]", u, coins[k],
-                    (unsigned long long)business + u * 8 + 1 + k, amounts[k]);
-            send_pkg(fd, 104, ++seq, body);
-        }
-        while (seq - done > 1000) {
-            uint32_t s, c;
-            int e;
-            if (read_reply(&r, &s, &e, &c) < 0)
-                return 1;
-            if (c)
-                done++;
-        }
-    }
-    while (done < seq) {
-        uint32_t s, c;
-        int e;
-        if (read_reply(&r, &s, &e, &c) < 0)
-            return 1;
-        if (c)
-            done++;
-    }
-    close(fd);
-    printf("%d users funded\n", users);
+int main(int argc, char *argv[])
+{
+    if (parse_options(argc, argv) < 0 || make_markets() < 0)
+        return 1;
+    if (opts.no_checksum)
+        rpc_set_checksum(false);
 
-    pthread_t *th = calloc((size_t)conns, sizeof(pthread_t));
-    stats *st = calloc((size_t)conns, sizeof(stats));
-    double warm = depth ? 2 : 0;
-    measure_from = now() + warm;
-    for (int i = 0; i < conns; i++)
-        pthread_create(&th[i], NULL, worker, &st[i]);
-    sleep((unsigned)(seconds + warm));
-    stop = 1;
-    double elapsed = now() - measure_from;
-    for (int i = 0; i < conns; i++)
-        pthread_cancel(th[i]);
-    for (int i = 0; i < conns; i++)
-        pthread_join(th[i], NULL);
+    rpc_clt_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_recv_pkg = on_control_reply;
+    type.on_connect = on_control_connect;
+    type.on_error_msg = on_error_msg;
+    ctl.clt = make_client("control", &type, NULL);
+    ctl.business = (uint64_t)time(NULL) * 1000000;
+    if (ctl.clt == NULL || run_phase(PHASE_FUND) < 0) {
+        fprintf(stderr, "me_bench: funding the users failed\n");
+        return 1;
+    }
+    printf("%d users funded%s\n", opts.users, ctl.errors ? ", with errors" : "");
 
-    uint64_t ok = 0, err = 0, bal = 0, puts = 0, cancels = 0, gone = 0;
-    size_t n = 0;
-    for (int i = 0; i < conns; i++) {
-        puts += st[i].puts;
-        cancels += st[i].cancels;
-        gone += st[i].cancel_gone;
-        ok += st[i].ok;
-        err += st[i].err;
-        bal += st[i].balance;
-        n += st[i].nlat;
-    }
-    double *all = malloc(n * sizeof(double));
-    size_t k = 0;
-    for (int i = 0; i < conns; i++) {
-        memcpy(all + k, st[i].lat, st[i].nlat * sizeof(double));
-        k += st[i].nlat;
-    }
-    qsort(all, n, sizeof(double), dcmp);
-    double sum = 0;
-    for (size_t i = 0; i < n; i++)
-        sum += all[i];
-    printf("%d connections x window %d, %.1f s: %llu requests done (%.0f/s), %llu refused for balance, %llu other errors\n",
-            conns, window, elapsed, (unsigned long long)ok, ok / elapsed, (unsigned long long)bal, (unsigned long long)err);
-    printf("orders %llu (%.0f/s), cancels %llu (%.0f/s), of which %llu had dealt already\n",
-            (unsigned long long)puts, puts / elapsed, (unsigned long long)cancels, cancels / elapsed, (unsigned long long)gone);
-    for (int c = 0; c < 2; c++)
-        for (int e = 1; e < 32; e++) {
-            uint64_t sum_e = 0;
-            for (int i = 0; i < conns; i++)
-                sum_e += st[i].codes[c][e];
-            if (sum_e)
-                printf("%s error %d%s: %llu\n", c ? "cancel" : "order", e, e == 31 ? "+" : "",
-                        (unsigned long long)sum_e);
-        }
-    if (n)
-        printf("latency: avg %.3f ms, p50 %.3f ms, p99 %.3f ms, max %.3f ms\n", sum / n * 1000,
-                all[n / 2] * 1000, all[n * 99 / 100] * 1000, all[n - 1] * 1000);
+    worker *workers = calloc((size_t)opts.threads, sizeof(worker));
+    conn *conns = calloc((size_t)opts.connections, sizeof(conn));
+    if (workers == NULL || conns == NULL || run_test(workers, conns) < 0)
+        return 1;
+    report(workers);
 
-    /* the books at the end */
-    fd = connect_to();
-    r = (reader){ fd, r.buf, r.size, 0, 0 };
-    uint64_t total_resting = 0;
-    for (int k = 0; k < nmarkets; k++) {
-        snprintf(body, sizeof(body), "[\"%s\"]", markets[k].name);
-        send_pkg(fd, 303, (uint32_t)(k + 1), body);
-        uint32_t s, c;
-        int e;
-        const char *rb;
-        size_t len;
-        while (!next_reply(&r, &s, &e, &c, &rb, &len) || c == 0)
-            if (r.used - r.off < sizeof(head) && fill(&r) < 0)
-                return 1;
-        const char *o = memmem(rb, len, "\"orders\":", 9);
-        uint64_t cnt = o ? strtoull(o + 9, NULL, 10) : 0;
-        total_resting += cnt;
-        if (nmarkets <= 8 || k == 0)
-            printf("%s: %llu resting orders\n", markets[k].name, (unsigned long long)cnt);
-    }
-    printf("%d markets, %llu resting orders in all\n", nmarkets, (unsigned long long)total_resting);
-    close(fd);
+    __atomic_store_n(&stop_flag, 0, __ATOMIC_RELAXED);
+    if (run_phase(PHASE_STATUS) == 0)
+        printf("%d markets, %llu resting orders in all\n", opts.markets, (unsigned long long)ctl.resting);
+
+    rpc_clt_release(ctl.clt);
+    free(workers);
+    free(conns);
+    free(markets);
+    nw_loop_release();
     return 0;
 }
