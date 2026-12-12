@@ -35,6 +35,18 @@ static int id_compare(const void *a, const void *b)
     return a != b;
 }
 
+/* the fields of an asset; -1 with cfg_error at the first that is wrong */
+static int read_asset(const json_val *node, asset_t *a, char **name)
+{
+    if (read_cfg_uint32(node, "id", &a->id, true, 0) < 0)
+        return -1;
+    if (read_cfg_str(node, "name", name, true, NULL) < 0)
+        return -1;
+    if (read_cfg_int(node, "prec", &a->prec, true, 0) < 0)
+        return -1;
+    return 0;
+}
+
 int init_asset(const char *path)
 {
     json_val *root = cfg_load_file(path);
@@ -63,11 +75,12 @@ int init_asset(const char *path)
         const json_val *node = json_arr_get(root, i);
         asset_t *a = &assets[i];
         char *name = NULL;
-        if (!json_is_obj(node) ||
-                read_cfg_uint32(node, "id", &a->id, true, 0) < 0 ||
-                read_cfg_str(node, "name", &name, true, NULL) < 0 ||
-                read_cfg_int(node, "prec", &a->prec, true, 0) < 0) {
-            fprintf(stderr, "assets: item %zu: %s\n", i, json_is_obj(node) ? cfg_error() : "not an object");
+        if (!json_is_obj(node)) {
+            fprintf(stderr, "assets: item %zu: not an object\n", i);
+            goto out;
+        }
+        if (read_asset(node, a, &name) < 0) {
+            fprintf(stderr, "assets: item %zu: %s\n", i, cfg_error());
             free(name);
             goto out;
         }

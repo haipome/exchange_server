@@ -235,16 +235,18 @@ int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
         return fail("%s: required, an object", key);
 
     char *flag = NULL, *shift = NULL;
-    if (read_cfg_str(node, "path", &cfg->path, true, NULL) < 0 ||
-            read_cfg_str(node, "flag", &flag, false, "fatal, error") < 0 ||
-            read_cfg_str(node, "shift", &shift, false, "day") < 0 ||
-            read_cfg_int(node, "max", &cfg->max, false, 1000 * 1000 * 1000) < 0 ||
-            read_cfg_int(node, "num", &cfg->num, false, 100) < 0 ||
-            read_cfg_int(node, "keep", &cfg->keep, false, 7) < 0) {
-        free(flag);
-        free(shift);
-        return fail_in(key);
-    }
+    if (read_cfg_str(node, "path", &cfg->path, true, NULL) < 0)
+        goto bad;
+    if (read_cfg_str(node, "flag", &flag, false, "fatal, error") < 0)
+        goto bad;
+    if (read_cfg_str(node, "shift", &shift, false, "day") < 0)
+        goto bad;
+    if (read_cfg_int(node, "max", &cfg->max, false, 1000 * 1000 * 1000) < 0)
+        goto bad;
+    if (read_cfg_int(node, "num", &cfg->num, false, 100) < 0)
+        goto bad;
+    if (read_cfg_int(node, "keep", &cfg->keep, false, 7) < 0)
+        goto bad;
 
     cfg->flag = dlog_read_flag(flag);
     free(flag);
@@ -264,6 +266,11 @@ int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
     }
     free(shift);
     return 0;
+
+bad:
+    free(flag);
+    free(shift);
+    return fail_in(key);
 }
 
 int init_log_cfg(const log_cfg *cfg)
@@ -374,14 +381,21 @@ int load_cfg_svr(const json_val *root, const char *key, nw_svr_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
-    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0 ||
-            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
-            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
-            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
-            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
-            read_cfg_real(node, "idle_timeout", &cfg->idle_timeout, false, 0) < 0 ||
-            read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0 ||
-            read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0)
+    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_real(node, "idle_timeout", &cfg->idle_timeout, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0)
+        return fail_in(key);
+    if (read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0)
         return fail_in(key);
     return 0;
 }
@@ -391,12 +405,17 @@ int load_cfg_clt(const json_val *root, const char *key, nw_clt_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
-    if (read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0 ||
-            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
-            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
-            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
-            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
-            read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0)
+    if (read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0)
         return fail_in(key);
     return 0;
 }
@@ -407,16 +426,25 @@ int load_cfg_rpc_svr(const json_val *root, const char *key, rpc_svr_cfg *cfg)
     if (node == NULL)
         return -1;
     uint64_t queue_limit = 0;
-    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0 ||
-            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
-            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
-            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
-            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
-            read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0 ||
-            read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0 ||
-            read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0 ||
-            read_cfg_uint32(node, "thread_count", &cfg->thread_count, false, 0) < 0 ||
-            read_cfg_uint64(node, "queue_limit", &queue_limit, false, 0) < 0)
+    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0)
+        return fail_in(key);
+    if (read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0)
+        return fail_in(key);
+    if (read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "thread_count", &cfg->thread_count, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint64(node, "queue_limit", &queue_limit, false, 0) < 0)
         return fail_in(key);
     cfg->queue_limit = (size_t)queue_limit;
     return 0;
@@ -427,14 +455,21 @@ int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
-    if (read_cfg_str(node, "name", &cfg->name, false, key) < 0 ||
-            read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0 ||
-            read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0 ||
-            read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0 ||
-            read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0 ||
-            read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0 ||
-            read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0 ||
-            read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0)
+    if (read_cfg_str(node, "name", &cfg->name, false, key) < 0)
+        return fail_in(key);
+    if (read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0)
+        return fail_in(key);
+    if (read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0)
         return fail_in(key);
     return 0;
 }
@@ -444,8 +479,9 @@ int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
-    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0 ||
-            read_cfg_uint32(node, "max_line_size", &cfg->max_line_size, false, 0) < 0)
+    if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0)
+        return fail_in(key);
+    if (read_cfg_uint32(node, "max_line_size", &cfg->max_line_size, false, 0) < 0)
         return fail_in(key);
     return 0;
 }

@@ -38,6 +38,26 @@ static int id_compare(const void *a, const void *b)
     return (uint32_t)(uintptr_t)a == (uint32_t)(uintptr_t)b ? 0 : 1;
 }
 
+/* the fields of a market; -1 with cfg_error at the first that is wrong */
+static int read_market(const json_val *node, market_t *m, char **name, char **stock, char **money)
+{
+    if (read_cfg_uint32(node, "id", &m->id, true, 0) < 0)
+        return -1;
+    if (read_cfg_str(node, "name", name, true, NULL) < 0)
+        return -1;
+    if (read_cfg_str(node, "stock", stock, true, NULL) < 0)
+        return -1;
+    if (read_cfg_str(node, "money", money, true, NULL) < 0)
+        return -1;
+    if (read_cfg_int(node, "price_prec", &m->price_prec, true, 0) < 0)
+        return -1;
+    if (read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0) < 0)
+        return -1;
+    if (read_cfg_dec(node, "min_amount", &m->min_amount, true, NULL) < 0)
+        return -1;
+    return 0;
+}
+
 static int load_one(const json_val *node, market_t *m, size_t i)
 {
     char *name = NULL, *stock = NULL, *money = NULL;
@@ -46,13 +66,7 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: item %zu: not an object\n", i);
         return -1;
     }
-    if (read_cfg_uint32(node, "id", &m->id, true, 0) < 0 ||
-            read_cfg_str(node, "name", &name, true, NULL) < 0 ||
-            read_cfg_str(node, "stock", &stock, true, NULL) < 0 ||
-            read_cfg_str(node, "money", &money, true, NULL) < 0 ||
-            read_cfg_int(node, "price_prec", &m->price_prec, true, 0) < 0 ||
-            read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0) < 0 ||
-            read_cfg_dec(node, "min_amount", &m->min_amount, true, NULL) < 0) {
+    if (read_market(node, m, &name, &stock, &money) < 0) {
         fprintf(stderr, "markets: item %zu: %s\n", i, cfg_error());
         goto out;
     }

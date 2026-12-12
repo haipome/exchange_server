@@ -56,6 +56,18 @@ static int check_rate(dec_t rate)
     return dec_sign(rate) >= 0 && dec_cmp(rate, one) < 0 ? 0 : -1;
 }
 
+/* the fields of a special rate; -1 with cfg_error at the first that is wrong */
+static int read_rate(const json_val *node, uint32_t *user_id, fee_rate *r)
+{
+    if (read_cfg_uint32(node, "user_id", user_id, true, 0) < 0)
+        return -1;
+    if (read_cfg_dec(node, "taker", &r->taker, true, NULL) < 0)
+        return -1;
+    if (read_cfg_dec(node, "maker", &r->maker, true, NULL) < 0)
+        return -1;
+    return 0;
+}
+
 /* a new table from the file, or NULL and a message */
 static fee_table *table_load(const char *path, char *err, size_t err_size)
 {
@@ -94,15 +106,20 @@ static fee_table *table_load(const char *path, char *err, size_t err_size)
         const json_val *node = json_arr_get(root, i);
         uint32_t user_id;
         fee_rate *r = &t->rates[i];
-        if (!json_is_obj(node) ||
-                read_cfg_uint32(node, "user_id", &user_id, true, 0) < 0 ||
-                read_cfg_dec(node, "taker", &r->taker, true, NULL) < 0 ||
-                read_cfg_dec(node, "maker", &r->maker, true, NULL) < 0) {
-            snprintf(err, err_size, "item %zu: %s", i, json_is_obj(node) ? cfg_error() : "not an object");
+        if (!json_is_obj(node)) {
+            snprintf(err, err_size, "item %zu: not an object", i);
             goto fail;
         }
-        if (check_rate(r->taker) < 0 || check_rate(r->maker) < 0) {
-            snprintf(err, err_size, "user %u: a rate is not in [0, 1)", user_id);
+        if (read_rate(node, &user_id, r) < 0) {
+            snprintf(err, err_size, "item %zu: %s", i, cfg_error());
+            goto fail;
+        }
+        if (check_rate(r->taker) < 0) {
+            snprintf(err, err_size, "user %u: the taker rate is not in [0, 1)", user_id);
+            goto fail;
+        }
+        if (check_rate(r->maker) < 0) {
+            snprintf(err, err_size, "user %u: the maker rate is not in [0, 1)", user_id);
             goto fail;
         }
         if (dict_find(t->dict, (void *)(uintptr_t)user_id)) {
