@@ -89,6 +89,19 @@ int dec_from_str(dec_t *r, const char *s);
 int dec_from_strn(dec_t *r, const char *s, size_t len);
 int dec_to_str(char *buf, size_t size, dec_t a);
 
+/*
+ * The string form of a, as dec_to_str writes it, for logs and messages:
+ *
+ *     log_info("price %s amount %s", dec_str(price), dec_str(amount));
+ *
+ * Thread safe: the text is in buffers of the calling thread, DEC_STR_RING
+ * of them used in turn, so that as many calls can be the arguments of one
+ * printf. The (DEC_STR_RING + 1)th call of a thread overwrites the first:
+ * copy a string that has to last longer. "(invalid)" for a bad scale.
+ */
+#define DEC_STR_RING    8
+const char *dec_str(dec_t a);
+
 const char *dec_strerror(int err);
 
 /* ---- inline fast paths: same scale is the common case ---- */

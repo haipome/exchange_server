@@ -533,6 +533,16 @@ int dec_to_str(char *buf, size_t size, dec_t a)
     return (int)n;
 }
 
+const char *dec_str(dec_t a)
+{
+    static __thread char ring[DEC_STR_RING][DEC_STR_SIZE];
+    static __thread unsigned next;
+    char *buf = ring[next++ % DEC_STR_RING];
+    if (dec_to_str(buf, DEC_STR_SIZE, a) < 0)
+        return "(invalid)";
+    return buf;
+}
+
 const char *dec_strerror(int err)
 {
     switch (err) {
