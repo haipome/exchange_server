@@ -6,7 +6,7 @@ INCS    := -I ../asnw
 
 .PHONY : all clean
 
-TARGET  := libutrpc.a
+TARGET  := libutils.a
 
 all : $(TARGET)
 
