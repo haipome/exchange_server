@@ -384,10 +384,10 @@ Things the code depends on that are easy to break:
   threads of the program. The signals of a fault (SIGSEGV, SIGBUS, SIGFPE,
   SIGILL, SIGABRT, SIGTRAP, SIGSYS) stay open, so that a crash handler of
   the program runs on the worker that crashed (`nw_loop_block_signals`).
-  `nw_loop_signal` watches one on the loop of the
-  calling thread, the callback runs in the loop; one thread per signal
-  (libev aborts on a second loop), and `nw_loop_release` gives the
-  thread's signals up, as libev would keep them bound to a dead loop.
+  `nw_loop_signal` watches one on the loop of the calling thread, the
+  callback runs in the loop; one thread per signal (libev aborts on a
+  second loop), and `nw_loop_release` gives the thread's signals up, as
+  libev would keep them bound to a dead loop.
 - Code that runs on a worker thread (`on_job` of `nw_job`, and the inside
   of `nw_dns` and `nw_req`) uses nothing of the library but what it was
   given. The thread of a `nw_exe` is not one of those: it is a loop thread,

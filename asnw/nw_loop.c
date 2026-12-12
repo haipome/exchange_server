@@ -54,7 +54,9 @@ static double read_clock(clockid_t id)
 
 void nw_loop_block_signals(sigset_t *old)
 {
-    static const int faults[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS };
+    static const int faults[] = {
+        SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS,
+    };
     sigset_t set;
     sigfillset(&set);
     for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++)

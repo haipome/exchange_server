@@ -102,9 +102,8 @@ void nw_loop_break_later(double waittime);
  * and the like, see nw_loop_block_signals), which go to the thread that
  * faults and must reach a handler of a crash there. while a signal is
  * watched, the loop has something to wait for: nw_loop_run does not
- * return by itself, so a
- * main thread that only waits for SIGTERM can just run its loop.
- * nw_loop_release stops what the thread watches */
+ * return by itself, so a main thread that only waits for SIGTERM can just
+ * run its loop. nw_loop_release stops what the thread watches */
 int nw_loop_signal(int signum, void (*fn)(int signum, void *privdata), void *privdata);
 
 /* stop watching signum, which has its default action again. on a thread
