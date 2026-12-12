@@ -2,7 +2,7 @@
 
 撮合引擎 demo 的设计。进程模型和模块划分参考 coinex_exchange_server 的 matchengine，在其基础上简化，并采纳 `coinex_exchange_server/doc/matchengine_concurrency.md` 中讨论过的改进。
 
-状态：**待确认**（第二稿）。确认后按第 13 节的顺序实现。
+状态：**已确认**。按第 13 节的顺序实现。
 
 ---
 
@@ -78,7 +78,6 @@ exchange_server/
 
 命令号、错误码等各服务共用的定义放在 `utils/ut_define.h`，不放在 matchengine 里。
 
-另一组可选的名字：`me_funds` 也可以叫 `me_transfer`（资金划转）或 `me_ledger`；`me_match` 也可以叫 `me_book`（订单簿）。
 
 ---
 
@@ -450,8 +449,5 @@ typedef struct order_t {
 | 余额流水 | 只在资产总额变化时记录 |
 | 订单历史 | 只记录有成交的订单，在结束时记录 |
 | 命令号、错误码 | 放在 `utils/ut_define.h` |
-
-## 15. 待确认
-
-1. 模块命名：`me_funds`、`me_market`（市场表）、`me_match`（订单簿），见第 2 节，也可以选其他名字。
-2. 锁定、解锁是否也写余额流水？按"总额不变"的规则不写；但如果下游需要知道锁定资金的来龙去脉（比如质押、活动冻结），可以单独记一类事件。
+| 模块命名 | `me_funds`、`me_market`（市场表）、`me_match`（订单簿） |
+| 锁定、解锁是否记余额流水 | 不记（总额不变） |
