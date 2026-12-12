@@ -52,6 +52,16 @@ static double read_clock(clockid_t id)
     return ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+void nw_loop_block_signals(sigset_t *old)
+{
+    static const int faults[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP, SIGSYS };
+    sigset_t set;
+    sigfillset(&set);
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++)
+        sigdelset(&set, faults[i]);
+    pthread_sigmask(SIG_BLOCK, &set, old);
+}
+
 double nw_loop_monotonic(void)
 {
     /* kept only while the loop runs, which marks it stale before it

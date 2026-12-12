@@ -35,6 +35,7 @@
 # include "nw_timer.h"
 # include "ut_log.h"
 # include "ut_misc.h"
+# include "ut_signal.h"
 
 static nw_timer flush_timer;
 static nw_timer expire_timer;
@@ -81,6 +82,11 @@ int main(int argc, char *argv[])
     }
     if (init_config(argv[1]) < 0 || init_log() < 0)
         return EXIT_FAILURE;
+    /* a crash writes out the logs and its stack before the process ends */
+    if (signal_crash_init(dlog_default, NULL) < 0) {
+        log_fatal("the handlers of a crash can't be set");
+        return EXIT_FAILURE;
+    }
     rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     /* before any thread sends: inside the network of the exchange TCP's own
      * check is enough, the crc32 of every packet costs both sides */
@@ -97,7 +103,7 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
     nw_loop_init();
-    signal(SIGPIPE, SIG_IGN);
+    signal_ignore_pipe();
 
     if (restore_state() < 0) {
         log_fatal("the state can't be restored");
