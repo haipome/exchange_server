@@ -166,13 +166,6 @@ def test_basic(c, eng):
     b = balances(c, 1, "USDT")["USDT"]
     check(b["available"] == D("79980") and b["frozen"] == 0, f"after cancel {b}")
 
-    # lock and unlock
-    c.call(CMD_ASSET_LOCK, 2, A["BTC"], "stake", 1, "1")
-    b = balances(c, 2, "BTC")["BTC"]
-    check(b["available"] == D("8.6") and b["lock"] == 1, f"lock {b}")
-    c.call(CMD_ASSET_UNLOCK, 2, A["BTC"], "stake", 1, "1")
-    check(avail(c, 2, "BTC") == D("9.6"), "unlock")
-
     # the bid fee from the stock when the money is not enough: user 3 has
     # just the 0.1 * 50000 it freezes
     c.call(CMD_ASSET_UPDATE, 3, A["USDT"], "deposit", 3, "5000", None)
@@ -232,7 +225,7 @@ def totals(c, users):
     t = {}
     for u in users + [0]:
         for a, b in balances(c, u, "BTC", "USDT", "SHIB").items():
-            t[a] = t.get(a, 0) + b["available"] + b["frozen"] + b["lock"]
+            t[a] = t.get(a, 0) + b["available"] + b["frozen"]
     return t
 
 

@@ -12,7 +12,7 @@
 
 - 多 IO 线程、多写线程、多读线程，共享内存加锁（同 coinex）。
 - 现货限价单：下单、撤单、查询；自成交允许，不做防护。
-- 用户资产：可用、冻结、锁定三个字段；充值、提现（按业务 id 去重）、锁定、解锁。
+- 用户资产：可用、冻结两个字段；充值、提现（按业务 id 去重）。
 - 费率跟随用户：默认费率在主配置，特殊费率在独立文件，可通过 cli 重新加载。
 - 持久化：状态变化 binlog + 本地文件快照，重启后恢复。
 - 输出：订单、成交、余额流水写本地文件（每行一条 JSON），代替 Kafka 和历史库。只记录有实质内容的：余额总额变化了才记流水，订单有成交才记录（第 11 节）。
@@ -49,7 +49,7 @@ exchange_server/
 │   ├── me_asset.c/.h       资产表：id、名字、精度
 │   ├── me_fee.c/.h         费率：默认费率、特殊费率表、重新加载
 │   ├── me_balance.c/.h     用户资产：按用户加锁、三个字段
-│   ├── me_funds.c/.h       资金操作：充值、提现、锁定、解锁、业务 id 去重
+│   ├── me_funds.c/.h       资金操作：充值、提现、业务 id 去重
 │   ├── me_market.c/.h      市场表：加载、按 id 和名字查找、市场锁、暂停与恢复
 │   ├── me_match.c/.h       订单簿：下单、撤单、撮合、结算、查询
 │   ├── me_server.c/.h      rpc 服务：收包、分发、回包编码
@@ -200,13 +200,12 @@ typedef struct asset_t {
 ```c
 typedef struct balance_t {
     dec_t available;
-    dec_t frozen;
-    dec_t lock;
+    dec_t frozen;       /* 挂单冻结 */
 } balance_t;
 ```
 
 - `dict_balance`：`ut_dict_mt`，键 user_id，值是这个用户的 `ut_dict`。
-- 每个用户的 `ut_dict`：键是资产 id（`dict_hash_u32`），值是 `balance_t`。只有实际持有的资产才有记录，三个字段都为 0 时删除这条记录。
+- 每个用户的 `ut_dict`：键是资产 id（`dict_hash_u32`），值是 `balance_t`。只有实际持有的资产才有记录，两个字段都为 0 时删除这条记录。
 - 写余额的函数统一把结果调整到资产精度（`DEC_ROUND_DOWN`）。
 
 **市场**
@@ -340,10 +339,8 @@ typedef struct order_t {
 | 命令 | 号 | 读/写 | 参数 | 结果 |
 |------|----|------|------|------|
 | `asset.list` | 101 | 读 | — | 资产列表 `[{id, name, prec}]` |
-| `asset.query` | 103 | 读 | `user_id, [asset_id ...]` | `{名字: {id, available, frozen, lock}}`，不传资产时返回全部 |
+| `asset.query` | 103 | 读 | `user_id, [asset_id ...]` | `{名字: {id, available, frozen}}`，不传资产时返回全部 |
 | `asset.update` | 104 | 写 | `user_id, asset_id, business, business_id, change, detail` | `"success"`；重复的业务 id 返回错误码；`change` 为负（提现）而可用余额不足时直接拒绝（同 coinex） |
-| `asset.lock` | 106 | 写 | `user_id, asset_id, business, business_id, amount` | 同上 |
-| `asset.unlock` | 107 | 写 | `user_id, asset_id, business, business_id, amount` | 同上 |
 | `order.put_limit` | 201 | 写 | `user_id, market_id, side, amount, price, source, option` | 订单详情（含 `market_id` 和 `market`） |
 | `order.cancel` | 203 | 写 | `user_id, market_id, order_id` | 订单详情 |
 | `order.depth` | 205 | 读 | `market_id, limit` | `{asks: [[price, amount] ...], bids: [...]}` |
@@ -364,7 +361,7 @@ typedef struct order_t {
 
 | 类型 | 内容 |
 |------|------|
-| 余额 | user_id、asset_id、available、frozen、lock |
+| 余额 | user_id、asset_id、available、frozen |
 | 订单创建 / 更新 | 订单的全部字段 |
 | 订单删除 | order_id、market |
 | 市场 | market、status、last |
@@ -413,7 +410,7 @@ typedef struct order_t {
 - 三类文件，每行一条 JSON，用 `ut_log`（dlog）的切分和保留功能，**按小时切分，保留 3 天**：
   - `orders`：**只记录有成交的订单**，在它结束时记一次：完全成交，或部分成交后被撤销。没有任何成交就撤销的订单不记录（同 coinex 的历史库：`append_order_history` 只在 `amount > left` 时调用）。
   - `deals`：每笔成交（含双方订单号、价格、数量、成交额、双方手续费和费率）。
-  - `balances`：**余额流水，只在用户某个资产的总额（可用 + 冻结 + 锁定）变化时记录**：充值、提现、成交的收付、手续费。冻结、解冻、锁定、解锁只是在三个字段之间移动，总额不变，不记录。
+  - `balances`：**余额流水，只在用户某个资产的总额（可用 + 冻结）变化时记录**：充值、提现、成交的收付、手续费。冻结、解冻只是在两个字段之间移动，总额不变，不记录。
 - 事件带 binlog 序号，下游可按序号去重。
 - 这里说的"不记录"只针对输出文件。binlog 和快照照常保存所有挂单和余额，恢复不受影响。
 
@@ -461,7 +458,6 @@ typedef struct order_t {
 | 订单历史 | 只记录有成交的订单，在结束时记录 |
 | 命令号、错误码 | 放在 `utils/ut_define.h` |
 | 模块命名 | `me_funds`、`me_market`（市场表）、`me_match`（订单簿） |
-| 锁定、解锁是否记余额流水 | 不记（总额不变） |
 
 ---
 

@@ -298,29 +298,25 @@ static int get_dec(const json_val *params, size_t i, int prec, dec_t *out)
  * The checks of each request, into a task.
  */
 
-static int check_funds(const json_val *params, me_task *t, bool update)
+static int check_asset_update(const json_val *params, me_task *t)
 {
-    /* user_id, asset, business, business_id, change or amount[, detail] */
+    /* user_id, asset_id, business, business_id, change[, detail] */
     uint64_t business_id;
     if (get_uint32(params, 0, &t->user_id) < 0 || (t->asset = get_asset(params, 1)) == NULL ||
             get_name(params, 2, t->funds.business, sizeof(t->funds.business)) < 0 ||
             json_arr_get_uint(params, 3, &business_id) < 0 ||
-            get_dec(params, 4, t->asset->prec, &t->funds.amount) < 0)
+            get_dec(params, 4, t->asset->prec, &t->funds.amount) < 0 || dec_is_zero(t->funds.amount))
         return ERR_INVALID_ARGUMENT;
     t->funds.business_id = business_id;
-    if (update ? dec_is_zero(t->funds.amount) : dec_sign(t->funds.amount) <= 0)
-        return ERR_INVALID_ARGUMENT;
-    if (update) {
-        const json_val *detail = json_arr_get(params, 5);
-        if (detail && !json_is_null(detail)) {
-            json_writer w;
-            json_writer_init_buf(&w, t->tail, ME_TASK_TAIL_MAX, 0);
-            json_put_val(&w, detail);
-            size_t len;
-            if (json_writer_data(&w, &len) == NULL)
-                return ERR_INVALID_ARGUMENT;
-            t->tail_len = (uint32_t)len;
-        }
+    const json_val *detail = json_arr_get(params, 5);
+    if (detail && !json_is_null(detail)) {
+        json_writer w;
+        json_writer_init_buf(&w, t->tail, ME_TASK_TAIL_MAX, 0);
+        json_put_val(&w, detail);
+        size_t len;
+        if (json_writer_data(&w, &len) == NULL)
+            return ERR_INVALID_ARGUMENT;
+        t->tail_len = (uint32_t)len;
     }
     return 0;
 }
@@ -498,12 +494,7 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
         ret = check_asset_query(params, t);
         break;
     case CMD_ASSET_UPDATE:
-        ret = check_funds(params, t, true);
-        write = true;
-        break;
-    case CMD_ASSET_LOCK:
-    case CMD_ASSET_UNLOCK:
-        ret = check_funds(params, t, false);
+        ret = check_asset_update(params, t);
         write = true;
         break;
     case CMD_ORDER_PUT_LIMIT:

@@ -17,7 +17,7 @@ struct market_t;
 struct funds_key;
 
 enum {
-    BINLOG_BALANCE   = 1,   /* user, asset, available, frozen, lock */
+    BINLOG_BALANCE   = 1,   /* user, asset, available, frozen */
     BINLOG_ORDER     = 2,   /* an order in the book, all of it: new or changed */
     BINLOG_ORDER_DEL = 3,   /* an order out of the book */
     BINLOG_MARKET    = 4,   /* status and last price of a market */

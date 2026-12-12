@@ -25,26 +25,17 @@ static nw_exe **writers;
  * The requests: a function each, which replies.
  */
 
-static void reply_funds(const me_task *t, int ret)
-{
-    if (ret)
-        reply_error(t, ret);
-    else
-        reply_success(t);
-}
-
 static void do_asset_update(const me_task *t)
 {
     char detail[ME_TASK_TAIL_MAX + 1];
     memcpy(detail, t->tail, t->tail_len);
     detail[t->tail_len] = '\0';
-    reply_funds(t, funds_update(t->user_id, t->asset, t->funds.business, t->funds.business_id, t->funds.amount,
-                t->tail_len ? detail : NULL));
-}
-
-static void do_asset_lock(const me_task *t, uint32_t kind)
-{
-    reply_funds(t, funds_lock(kind, t->user_id, t->asset, t->funds.business, t->funds.business_id, t->funds.amount));
+    int ret = funds_update(t->user_id, t->asset, t->funds.business, t->funds.business_id, t->funds.amount,
+            t->tail_len ? detail : NULL);
+    if (ret)
+        reply_error(t, ret);
+    else
+        reply_success(t);
 }
 
 /* an order request: under the write lock of its market, the reply written
@@ -80,12 +71,6 @@ static void do_request(const me_task *t)
     switch (t->command) {
     case CMD_ASSET_UPDATE:
         do_asset_update(t);
-        break;
-    case CMD_ASSET_LOCK:
-        do_asset_lock(t, FUNDS_LOCK);
-        break;
-    case CMD_ASSET_UNLOCK:
-        do_asset_lock(t, FUNDS_UNLOCK);
         break;
     case CMD_ORDER_PUT_LIMIT:
         do_put_limit(t);

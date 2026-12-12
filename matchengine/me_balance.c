@@ -90,7 +90,11 @@ static void zero(const asset_t *asset, balance_t *b)
 {
     dec_make(&b->available, 0, asset->prec);
     dec_make(&b->frozen, 0, asset->prec);
-    dec_make(&b->lock, 0, asset->prec);
+}
+
+static bool is_empty(const balance_t *b)
+{
+    return dec_is_zero(b->available) && dec_is_zero(b->frozen);
 }
 
 void balance_get(balance_user *u, const asset_t *asset, balance_t *b)
@@ -146,7 +150,7 @@ static void flush_dirty(balance_user *u)
         if (b == NULL)
             continue;
         binlog_balance(u->user_id, asset->id, b);
-        if (dec_is_zero(b->available) && dec_is_zero(b->frozen) && dec_is_zero(b->lock))
+        if (is_empty(b))
             dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
     }
     u->ndirty = 0;
@@ -199,7 +203,7 @@ static int move(balance_user *u, const asset_t *asset, dec_t amount, size_t from
     dec_t s = { 0, 0 }, d = { 0, 0 };
     if (src) {
         if (dec_cmp(*src, a) < 0) {
-            if (dec_is_zero(b->available) && dec_is_zero(b->frozen) && dec_is_zero(b->lock))
+            if (is_empty(b))
                 dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
             return -1;
         }
@@ -223,7 +227,6 @@ overflow:
 # define NONE      ((size_t)-1)
 # define AVAILABLE offsetof(balance_t, available)
 # define FROZEN    offsetof(balance_t, frozen)
-# define LOCK      offsetof(balance_t, lock)
 
 int balance_add(balance_user *u, const asset_t *asset, dec_t amount)
 {
@@ -250,26 +253,15 @@ int balance_sub_frozen(balance_user *u, const asset_t *asset, dec_t amount)
     return move(u, asset, amount, FROZEN, NONE);
 }
 
-int balance_lock(balance_user *u, const asset_t *asset, dec_t amount)
-{
-    return move(u, asset, amount, AVAILABLE, LOCK);
-}
-
-int balance_unlock_asset(balance_user *u, const asset_t *asset, dec_t amount)
-{
-    return move(u, asset, amount, LOCK, AVAILABLE);
-}
-
 int balance_set(balance_user *u, const asset_t *asset, const balance_t *src)
 {
     balance_t *b = touch(u, asset);
     if (b == NULL)
         return -1;
     if (dec_rescale(&b->available, src->available, asset->prec, DEC_ROUND_DOWN) < 0 ||
-            dec_rescale(&b->frozen, src->frozen, asset->prec, DEC_ROUND_DOWN) < 0 ||
-            dec_rescale(&b->lock, src->lock, asset->prec, DEC_ROUND_DOWN) < 0)
+            dec_rescale(&b->frozen, src->frozen, asset->prec, DEC_ROUND_DOWN) < 0)
         return -1;
-    if (dec_is_zero(b->available) && dec_is_zero(b->frozen) && dec_is_zero(b->lock))
+    if (is_empty(b))
         dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
     return 0;
 }
@@ -278,7 +270,6 @@ dec_t balance_total(const balance_t *b)
 {
     dec_t t = b->available;
     dec_add(&t, t, b->frozen);
-    dec_add(&t, t, b->lock);
     return t;
 }
 

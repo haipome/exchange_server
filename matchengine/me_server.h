@@ -27,11 +27,11 @@ enum {
  * of me_task.
  */
 
-/* asset.update, asset.lock, asset.unlock */
+/* asset.update */
 typedef struct task_funds {
     char     business[BUSINESS_NAME_MAX_LEN + 1];
     uint64_t business_id;
-    dec_t    amount;            /* update: the change, signed; lock, unlock: > 0 */
+    dec_t    amount;            /* the change, signed */
 } task_funds;
 
 /* order.put_limit */

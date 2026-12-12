@@ -16,8 +16,7 @@
 
 typedef struct balance_t {
     dec_t available;
-    dec_t frozen;
-    dec_t lock;
+    dec_t frozen;           /* held by orders */
 } balance_t;
 
 /*
@@ -62,7 +61,7 @@ void balance_foreach(balance_user *u, void (*fn)(const asset_t *asset, const bal
 /*
  * Changes, with the write lock. amount > 0, with no more decimals than the
  * asset has. Each returns 0, or:
- *   -1  not enough (available, frozen or locked): nothing changed
+ *   -1  not enough (available or frozen): nothing changed
  *   -2  bad amount, or a result too big for an int64: a bug, logged
  * The balances changed go to the binlog when the lock is let go, under it:
  * one record for each, however many changes it had.
@@ -72,14 +71,12 @@ int balance_sub(balance_user *u, const asset_t *asset, dec_t amount);           
 int balance_freeze(balance_user *u, const asset_t *asset, dec_t amount);        /* available -> frozen */
 int balance_unfreeze(balance_user *u, const asset_t *asset, dec_t amount);      /* frozen -> available */
 int balance_sub_frozen(balance_user *u, const asset_t *asset, dec_t amount);    /* frozen -= : paying from it */
-int balance_lock(balance_user *u, const asset_t *asset, dec_t amount);          /* available -> lock */
-int balance_unlock_asset(balance_user *u, const asset_t *asset, dec_t amount);  /* lock -> available */
 
 /* set the whole balance of an asset, without binlog: for loading a
  * snapshot and replaying the binlog */
 int balance_set(balance_user *u, const asset_t *asset, const balance_t *b);
 
-/* the total of a balance: available + frozen + lock */
+/* the total of a balance: available + frozen */
 dec_t balance_total(const balance_t *b);
 
 /* walk every user, for the snapshot: on a process where nothing else runs */

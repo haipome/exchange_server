@@ -13,8 +13,6 @@
 # define CMD_ASSET_LIST             101
 # define CMD_ASSET_QUERY            103
 # define CMD_ASSET_UPDATE           104
-# define CMD_ASSET_LOCK             106
-# define CMD_ASSET_UNLOCK           107
 
 # define CMD_ORDER_PUT_LIMIT        201
 # define CMD_ORDER_CANCEL           203

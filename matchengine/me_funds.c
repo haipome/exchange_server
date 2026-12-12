@@ -1,5 +1,5 @@
 /*
- * Operations on funds from outside the market, see me_funds.h.
+ * Changes of funds from outside the market, see me_funds.h.
  */
 
 # include <stdlib.h>
@@ -41,13 +41,12 @@ static void *time_dup(const void *val)
     return t;
 }
 
-void funds_key_make(funds_key *key, uint32_t user_id, uint32_t asset_id, uint32_t type,
-        const char *business, uint64_t business_id)
+void funds_key_make(funds_key *key, uint32_t user_id, uint32_t asset_id, const char *business,
+        uint64_t business_id)
 {
     memset(key, 0, sizeof(*key));
     key->user_id = user_id;
     key->asset_id = asset_id;
-    key->type = type;
     sstrncpy(key->business, business, sizeof(key->business));
     key->business_id = business_id;
 }
@@ -79,7 +78,7 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
         dec_t change, const char *detail)
 {
     funds_key key;
-    funds_key_make(&key, user_id, asset->id, FUNDS_UPDATE, business, business_id);
+    funds_key_make(&key, user_id, asset->id, business, business_id);
     double now = current_timestamp();
     bool exist = false;
     dict_mt_entry *e = take_key(&key, now, &exist);
@@ -111,47 +110,6 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
     }
     dict_mt_restore(dict_funds, e);
     message_balance(now, user_id, asset, business, change, after.available, detail);
-    return 0;
-}
-
-int funds_lock(uint32_t type, uint32_t user_id, const asset_t *asset, const char *business,
-        uint64_t business_id, dec_t amount)
-{
-    funds_key key;
-    funds_key_make(&key, user_id, asset->id, type, business, business_id);
-    double now = current_timestamp();
-    bool exist = false;
-    dict_mt_entry *e = take_key(&key, now, &exist);
-    if (e == NULL)
-        return exist ? ERR_REPEAT_UPDATE : ERR_INTERNAL;
-
-    balance_user u;
-    if (balance_lock_write(&u, user_id) < 0) {
-        dict_mt_delete_locked(dict_funds, e);
-        return ERR_INTERNAL;
-    }
-    int ret;
-    switch (type) {
-    case FUNDS_LOCK:
-        ret = balance_lock(&u, asset, amount);
-        break;
-    case FUNDS_UNLOCK:
-        ret = balance_unlock_asset(&u, asset, amount);
-        break;
-    default:
-        ret = -2;   /* not a type: an internal error */
-        break;
-    }
-    if (ret == 0)
-        binlog_funds(&key, now);
-    balance_unlock(&u);
-
-    if (ret < 0) {
-        dict_mt_delete_locked(dict_funds, e);
-        return ret == -1 ? ERR_BALANCE_NOT_ENOUGH : ERR_INTERNAL;
-    }
-    /* no history: the total does not change */
-    dict_mt_restore(dict_funds, e);
     return 0;
 }
 

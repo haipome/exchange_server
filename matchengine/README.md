@@ -1,6 +1,6 @@
 # matchengine
 
-现货撮合引擎 demo：限价单、用户资产（可用、冻结、锁定）、按用户的费率，状态变化 binlog 加本地快照持久化。设计见 [`doc/matchengine_design.md`](../doc/matchengine_design.md)。
+现货撮合引擎 demo：限价单、用户资产（可用、冻结）、按用户的费率，状态变化 binlog 加本地快照持久化。设计见 [`doc/matchengine_design.md`](../doc/matchengine_design.md)。
 
 ## 编译
 
@@ -40,7 +40,6 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `asset.list` | 101 | — |
 | `asset.query` | 103 | `user_id[, asset_id ...]` |
 | `asset.update` | 104 | `user_id, asset_id, business, business_id, change, detail` |
-| `asset.lock` / `asset.unlock` | 106 / 107 | `user_id, asset_id, business, business_id, amount` |
 | `order.put_limit` | 201 | `user_id, market_id, side (1 卖 2 买), amount, price[, source[, option]]` |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
 | `order.depth` | 205 | `market_id, limit` |

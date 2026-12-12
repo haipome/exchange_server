@@ -115,7 +115,6 @@ void binlog_pack_balance(void **p, size_t *left, uint32_t user_id, uint32_t asse
     pack_uint32_le(p, left, asset_id);
     pack_dec(p, left, b->available);
     pack_dec(p, left, b->frozen);
-    pack_dec(p, left, b->lock);
 }
 
 void binlog_balance(uint32_t user_id, uint32_t asset_id, const balance_t *b)
@@ -221,7 +220,6 @@ void binlog_pack_funds(void **p, size_t *left, const funds_key *key, double time
 {
     pack_uint32_le(p, left, key->user_id);
     pack_uint32_le(p, left, key->asset_id);
-    pack_uint32_le(p, left, key->type);
     pack_varstr(p, left, key->business, strlen(key->business));
     pack_uint64_le(p, left, key->business_id);
     pack_double_le(p, left, time);
@@ -282,8 +280,7 @@ int binlog_apply(uint8_t type, void *p, size_t left)
         uint32_t user_id, asset_id;
         balance_t b;
         if (unpack_uint32_le(&p, &left, &user_id) < 0 || unpack_uint32_le(&p, &left, &asset_id) < 0 ||
-                unpack_dec(&p, &left, &b.available) < 0 || unpack_dec(&p, &left, &b.frozen) < 0 ||
-                unpack_dec(&p, &left, &b.lock) < 0)
+                unpack_dec(&p, &left, &b.available) < 0 || unpack_dec(&p, &left, &b.frozen) < 0)
             return -1;
         const asset_t *asset = asset_get_id(asset_id);
         if (asset == NULL) {
@@ -322,16 +319,16 @@ int binlog_apply(uint8_t type, void *p, size_t left)
         return market_restore(market_id, status, last);
     }
     case BINLOG_FUNDS: {
-        uint32_t user_id, asset_id, ftype;
+        uint32_t user_id, asset_id;
         const char *business;
         uint64_t business_id;
         double time;
         if (unpack_uint32_le(&p, &left, &user_id) < 0 || unpack_uint32_le(&p, &left, &asset_id) < 0 ||
-                unpack_uint32_le(&p, &left, &ftype) < 0 || unpack_varstr(&p, &left, &business, NULL) < 0 ||
+                unpack_varstr(&p, &left, &business, NULL) < 0 ||
                 unpack_uint64_le(&p, &left, &business_id) < 0 || unpack_double_le(&p, &left, &time) < 0)
             return -1;
         funds_key key;
-        funds_key_make(&key, user_id, asset_id, ftype, business, business_id);
+        funds_key_make(&key, user_id, asset_id, business, business_id);
         return funds_restore(&key, time);
     }
     case BINLOG_GLOBAL: {

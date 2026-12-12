@@ -90,7 +90,6 @@ static void do_asset_query(const me_task *t)
         json_add_uint(w, "id", a->id);
         json_add_str(w, "available", asset_str(a, list.items[i].b.available));
         json_add_str(w, "frozen", asset_str(a, list.items[i].b.frozen));
-        json_add_str(w, "lock", asset_str(a, list.items[i].b.lock));
         json_end_obj(w);
     }
     json_end_obj(w);
