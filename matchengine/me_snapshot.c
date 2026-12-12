@@ -185,7 +185,12 @@ static int write_snapshot(uint64_t index)
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return -1;
-    if (write_all(fd, b.data, b.size) < 0 || fsync(fd) < 0) {
+    if (write_all(fd, b.data, b.size) < 0) {
+        close(fd);
+        unlink(tmp);
+        return -1;
+    }
+    if (fsync(fd) < 0) {
         close(fd);
         unlink(tmp);
         return -1;
@@ -433,7 +438,9 @@ int restore_state(void)
 int init_snapshot(void)
 {
     unsigned n = (unsigned)(settings.writer_num + settings.reader_num + 1);
-    if (pthread_barrier_init(&arrived, NULL, n) != 0 || pthread_barrier_init(&released, NULL, n) != 0)
+    if (pthread_barrier_init(&arrived, NULL, n) != 0)
+        return -1;
+    if (pthread_barrier_init(&released, NULL, n) != 0)
         return -1;
     nw_timer_set(&timer, settings.snapshot_interval, true, on_timer, NULL);
     nw_timer_start(&timer);

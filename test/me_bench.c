@@ -1065,7 +1065,9 @@ static int make_markets(void)
 
 int main(int argc, char *argv[])
 {
-    if (parse_options(argc, argv) < 0 || make_markets() < 0)
+    if (parse_options(argc, argv) < 0)
+        return 1;
+    if (make_markets() < 0)
         return 1;
     rpc_set_checksum(opts.checksum);
 
@@ -1075,8 +1077,12 @@ int main(int argc, char *argv[])
     type.on_connect = on_control_connect;
     type.on_error_msg = on_error_msg;
     ctl.clt = make_client("control", &type, NULL);
+    if (ctl.clt == NULL) {
+        fprintf(stderr, "me_bench: can't make a client\n");
+        return 1;
+    }
     ctl.business = (uint64_t)time(NULL) * 1000000;
-    if (ctl.clt == NULL || run_phase(PHASE_IDS) < 0 || ctl.errors) {
+    if (run_phase(PHASE_IDS) < 0 || ctl.errors) {
         fprintf(stderr, "me_bench: the ids of the assets and markets are not known\n");
         return 1;
     }
@@ -1088,7 +1094,9 @@ int main(int argc, char *argv[])
 
     worker *workers = calloc((size_t)opts.threads, sizeof(worker));
     conn *conns = calloc((size_t)opts.connections, sizeof(conn));
-    if (workers == NULL || conns == NULL || run_test(workers, conns) < 0)
+    if (workers == NULL || conns == NULL)
+        return 1;
+    if (run_test(workers, conns) < 0)
         return 1;
     report(workers);
 

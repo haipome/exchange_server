@@ -60,8 +60,13 @@ static int check_rate(dec_t rate)
 static fee_table *table_load(const char *path, char *err, size_t err_size)
 {
     fee_table *t = calloc(1, sizeof(fee_table));
+    if (t == NULL) {
+        snprintf(err, err_size, "out of memory");
+        return NULL;
+    }
     dict_types type = { id_hash, id_compare, NULL, NULL, NULL, NULL };
-    if (t == NULL || (t->dict = dict_create(&type, 64)) == NULL) {
+    t->dict = dict_create(&type, 64);
+    if (t->dict == NULL) {
         snprintf(err, err_size, "out of memory");
         table_free(t);
         return NULL;

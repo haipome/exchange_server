@@ -75,8 +75,12 @@ static int init_log(void)
     char *copy = strdup(settings.log.path);
     int ret = create_dir(dirname(copy));
     free(copy);
-    if (ret < 0 || init_log_cfg(&settings.log) < 0) {
-        fprintf(stderr, "log: %s\n", ret < 0 ? "can't create its directory" : cfg_error());
+    if (ret < 0) {
+        fprintf(stderr, "log: can't create its directory\n");
+        return -1;
+    }
+    if (init_log_cfg(&settings.log) < 0) {
+        fprintf(stderr, "log: %s\n", cfg_error());
         return -1;
     }
     return 0;

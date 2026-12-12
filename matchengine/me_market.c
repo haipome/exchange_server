@@ -99,9 +99,16 @@ static int load_one(const json_val *node, market_t *m, size_t i)
     m->book_version = (uint64_t)(current_timestamp() * 1e6);
     m->status = MARKET_STATUS_NORMAL;
     dec_make(&m->last, 0, m->price_prec);
-    if (match_init_market(m) < 0 || dict_add(by_name, m->name, m) == NULL ||
-            dict_add(by_id, (void *)(uintptr_t)m->id, m) == NULL) {
-        fprintf(stderr, "markets: out of memory\n");
+    if (match_init_market(m) < 0) {
+        fprintf(stderr, "markets: %s: out of memory for its book\n", m->name);
+        goto out;
+    }
+    if (dict_add(by_name, m->name, m) == NULL) {
+        fprintf(stderr, "markets: %s: out of memory\n", m->name);
+        goto out;
+    }
+    if (dict_add(by_id, (void *)(uintptr_t)m->id, m) == NULL) {
+        fprintf(stderr, "markets: %s: out of memory\n", m->name);
         goto out;
     }
     ret = 0;

@@ -89,14 +89,21 @@ static int book_insert(market_t *m, order_t *o)
     if (e == NULL) {
         skiplist_type type = { NULL, NULL, user_compare };
         skiplist_t *list = skiplist_create(&type);
-        if (list == NULL || (e = dict_add(m->user_orders, uid, list)) == NULL) {
+        if (list == NULL)
+            return -1;
+        e = dict_add(m->user_orders, uid, list);
+        if (e == NULL) {
             skiplist_release(list);
             return -1;
         }
     }
     if (skiplist_insert(side, o) == NULL)
         return -1;
-    if (dict_add(m->orders, (void *)(uintptr_t)o->id, o) == NULL || skiplist_insert(e->val, o) == NULL) {
+    if (dict_add(m->orders, (void *)(uintptr_t)o->id, o) == NULL) {
+        skiplist_remove(side, o);
+        return -1;
+    }
+    if (skiplist_insert(e->val, o) == NULL) {
         skiplist_remove(side, o);
         dict_delete(m->orders, (void *)(uintptr_t)o->id);
         return -1;

@@ -254,8 +254,13 @@ void binlog_global(void)
 int binlog_thread_init(int index)
 {
     tl_buf = calloc(1, sizeof(binlog_buf));
-    if (tl_buf == NULL || buf_reserve(tl_buf, BUF_INIT) < 0)
+    if (tl_buf == NULL)
         return -1;
+    if (buf_reserve(tl_buf, BUF_INIT) < 0) {
+        free(tl_buf);
+        tl_buf = NULL;
+        return -1;
+    }
     tl_writer = index;
     return 0;
 }
@@ -764,7 +769,11 @@ void binlog_flush_thread(uint64_t round, bool final)
     task.buf = tl_buf;
 
     binlog_buf *fresh = calloc(1, sizeof(binlog_buf));
-    if (fresh == NULL || buf_reserve(fresh, BUF_INIT) < 0) {
+    if (fresh == NULL) {
+        log_fatal("out of memory: the binlog of this round waits for the next");
+        return;
+    }
+    if (buf_reserve(fresh, BUF_INIT) < 0) {
         free(fresh);
         log_fatal("out of memory: the binlog of this round waits for the next");
         return;
