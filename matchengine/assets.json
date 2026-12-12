@@ -1,6 +1,8 @@
 [
-    { "id": 1, "name": "BTC",  "prec": 8 },
-    { "id": 2, "name": "ETH",  "prec": 8 },
-    { "id": 3, "name": "USDT", "prec": 8 },
-    { "id": 4, "name": "SHIB", "prec": 2 }
+    {"id": 1, "name": "BTC", "prec": 8},
+    {"id": 2, "name": "ETH", "prec": 8},
+    {"id": 3, "name": "USDT", "prec": 8},
+    {"id": 4, "name": "SHIB", "prec": 2},
+    {"id": 5, "name": "BCH", "prec": 8},
+    {"id": 6, "name": "LTC", "prec": 8}
 ]

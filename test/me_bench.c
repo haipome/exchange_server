@@ -2,7 +2,10 @@
  * Load test of matchengine: limit orders of many users on one market, from
  * several connections, each with a window of requests in flight.
  *
- *     me_bench <host> <port> <connections> <seconds> [window] [users] [cross%]
+ *     me_bench <host> <port> <connections> <seconds> [window] [users] [cross%] [markets]
+ *
+ * markets: how many of BTCUSDT, ETHUSDT, BCHUSDT, LTCUSDT the orders go to,
+ * one of them at random for each order (1 by default: BTCUSDT).
  *
  * Without cross%, prices are drawn around 50000, so that about half of the
  * orders deal. With it, an order crosses the book (a bid at 50100, an ask
@@ -37,6 +40,21 @@ typedef struct head {
 static const char *host;
 static int port, conns, seconds, window = 100, users = 10000;
 static int cross = -1;      /* percent of orders that cross, -1: prices around the middle */
+static int nmarkets = 1;
+
+/* the markets: middle price in cents, amount decimals, amount range in
+ * units of those decimals */
+static const struct bench_market {
+    const char *name;
+    unsigned    mid;
+    int         prec;
+    unsigned    amin, amax;
+} markets[] = {
+    { "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
+    { "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
+    { "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
+    { "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
+};
 static volatile int stop;
 
 typedef struct stats {
@@ -132,20 +150,25 @@ static uint32_t rnd(uint64_t *s)
 
 static void order_body(char *body, size_t size, uint64_t *seed)
 {
+    const struct bench_market *m = &markets[rnd(seed) % (uint32_t)nmarkets];
     uint32_t user = 1 + rnd(seed) % (uint32_t)users;
     int side = 1 + (int)(rnd(seed) & 1);
-    unsigned amount = 1000 + rnd(seed) % 9000;                  /* 0.001000 .. 0.009999 */
+    unsigned amount = m->amin + rnd(seed) % (m->amax - m->amin + 1);
+    unsigned band = m->mid / 1000;                              /* 0.1% of the price */
     unsigned price;                                             /* in cents */
     if (cross < 0) {
-        price = 4995000 + rnd(seed) % 10001;                    /* 49950.00 .. 50050.00 */
+        price = m->mid - band + rnd(seed) % (2 * band + 1);     /* around the middle */
     } else if (rnd(seed) % 10000 < (unsigned)cross * 100) {
-        price = side == 1 ? 4990000 : 5010000;                  /* takes the best of the other side */
+        price = side == 1 ? m->mid - 2 * band : m->mid + 2 * band;  /* takes the best of the other side */
     } else {
-        unsigned off = 1 + rnd(seed) % 5000;                    /* 0.01 .. 50.00 away from 50000 */
-        price = side == 1 ? 5000000 + off : 5000000 - off;
+        unsigned off = 1 + rnd(seed) % band;                    /* away from the middle */
+        price = side == 1 ? m->mid + off : m->mid - off;
     }
-    snprintf(body, size, "[%u,\"BTCUSDT\",%d,\"0.%06u\",\"%u.%02u\",\"bench\"]",
-            user, side, amount, price / 100, price % 100);
+    unsigned scale = 1;
+    for (int i = 0; i < m->prec; i++)
+        scale *= 10;
+    snprintf(body, size, "[%u,\"%s\",%d,\"%u.%0*u\",\"%u.%02u\",\"bench\"]",
+            user, m->name, side, amount / scale, m->prec, amount % scale, price / 100, price % 100);
 }
 
 /* one connection: keep `window` orders in flight */
@@ -208,7 +231,7 @@ static int dcmp(const void *a, const void *b)
 int main(int argc, char *argv[])
 {
     if (argc < 5) {
-        fprintf(stderr, "usage: %s <host> <port> <connections> <seconds> [window] [users] [cross%%]\n", argv[0]);
+        fprintf(stderr, "usage: %s <host> <port> <connections> <seconds> [window] [users] [cross%%] [markets]\n", argv[0]);
         return 1;
     }
     host = argv[1];
@@ -221,6 +244,10 @@ int main(int argc, char *argv[])
         users = atoi(argv[6]);
     if (argc > 7)
         cross = atoi(argv[7]);
+    if (argc > 8)
+        nmarkets = atoi(argv[8]);
+    if (nmarkets < 1 || nmarkets > 4)
+        nmarkets = 1;
 
     /* money for every user, in flight too */
     int fd = connect_to();
@@ -229,10 +256,15 @@ int main(int argc, char *argv[])
     uint32_t seq = 0, done = 0;
     uint64_t business = (uint64_t)time(NULL) * 1000000;
     for (int u = 1; u <= users; u++) {
-        snprintf(body, sizeof(body), "[%d,\"USDT\",\"deposit\",%llu,\"100000000\",null]", u, (unsigned long long)business + u * 2);
+        snprintf(body, sizeof(body), "[%d,\"USDT\",\"deposit\",%llu,\"100000000\",null]", u, (unsigned long long)business + u * 8);
         send_pkg(fd, 104, ++seq, body);
-        snprintf(body, sizeof(body), "[%d,\"BTC\",\"deposit\",%llu,\"10000\",null]", u, (unsigned long long)business + u * 2 + 1);
-        send_pkg(fd, 104, ++seq, body);
+        static const char *coins[] = { "BTC", "ETH", "BCH", "LTC" };
+        static const char *amounts[] = { "10000", "100000", "1000000", "1000000" };
+        for (int k = 0; k < 4; k++) {
+            snprintf(body, sizeof(body), "[%d,\"%s\",\"deposit\",%llu,\"%s\",null]", u, coins[k],
+                    (unsigned long long)business + u * 8 + 1 + k, amounts[k]);
+            send_pkg(fd, 104, ++seq, body);
+        }
         while (seq - done > 1000) {
             uint32_t s, c;
             int e;
