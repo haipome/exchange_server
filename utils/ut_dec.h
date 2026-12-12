@@ -11,8 +11,8 @@
  *
  * Requires GCC or Clang (__int128, __builtin_*_overflow).
  */
-#ifndef DEC_H
-#define DEC_H
+#ifndef _UT_DEC_H_
+#define _UT_DEC_H_
 
 #include <stddef.h>
 #include <stdint.h>
