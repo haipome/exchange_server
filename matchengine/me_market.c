@@ -38,7 +38,7 @@ static int id_compare(const void *a, const void *b)
     return (uint32_t)(uintptr_t)a == (uint32_t)(uintptr_t)b ? 0 : 1;
 }
 
-/* the fields of a market; -1 with cfg_error at the first that is wrong */
+/* the fields of a market; -1 at the first that is wrong, said on stderr */
 static int read_market(const json_val *node, market_t *m, char **name, char **stock, char **money)
 {
     if (read_cfg_uint32(node, "id", &m->id, true, 0) < 0)
@@ -67,7 +67,7 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         return -1;
     }
     if (read_market(node, m, &name, &stock, &money) < 0) {
-        fprintf(stderr, "markets: item %zu: %s\n", i, cfg_error());
+        fprintf(stderr, "markets: item %zu is wrong\n", i);
         goto out;
     }
     size_t len = strlen(name);
@@ -137,10 +137,8 @@ out:
 int init_market(const char *path)
 {
     json_val *root = cfg_load_file(path);
-    if (root == NULL) {
-        fprintf(stderr, "markets: %s\n", cfg_error());
-        return -1;
-    }
+    if (root == NULL)
+        return -1;      /* said on stderr */
     int ret = -1;
     if (!json_is_arr(root) || json_arr_size(root) == 0) {
         fprintf(stderr, "markets: %s: an array of markets is expected\n", path);

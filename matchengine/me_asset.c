@@ -35,7 +35,7 @@ static int id_compare(const void *a, const void *b)
     return a != b;
 }
 
-/* the fields of an asset; -1 with cfg_error at the first that is wrong */
+/* the fields of an asset; -1 at the first that is wrong, said on stderr */
 static int read_asset(const json_val *node, asset_t *a, char **name)
 {
     if (read_cfg_uint32(node, "id", &a->id, true, 0) < 0)
@@ -50,10 +50,8 @@ static int read_asset(const json_val *node, asset_t *a, char **name)
 int init_asset(const char *path)
 {
     json_val *root = cfg_load_file(path);
-    if (root == NULL) {
-        fprintf(stderr, "assets: %s\n", cfg_error());
-        return -1;
-    }
+    if (root == NULL)
+        return -1;      /* said on stderr */
     int ret = -1;
     if (!json_is_arr(root) || json_arr_size(root) == 0) {
         fprintf(stderr, "assets: %s: an array of assets is expected\n", path);
@@ -80,7 +78,7 @@ int init_asset(const char *path)
             goto out;
         }
         if (read_asset(node, a, &name) < 0) {
-            fprintf(stderr, "assets: item %zu: %s\n", i, cfg_error());
+            fprintf(stderr, "assets: item %zu is wrong\n", i);
             free(name);
             goto out;
         }

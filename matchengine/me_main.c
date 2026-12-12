@@ -79,10 +79,8 @@ static int init_log(void)
         fprintf(stderr, "log: can't create its directory\n");
         return -1;
     }
-    if (init_log_cfg(&settings.log) < 0) {
-        fprintf(stderr, "log: %s\n", cfg_error());
-        return -1;
-    }
+    if (init_log_cfg(&settings.log) < 0)
+        return -1;      /* said on stderr */
     return 0;
 }
 

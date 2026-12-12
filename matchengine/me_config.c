@@ -35,8 +35,8 @@ static int check_fee(const char *key, dec_t fee)
     return 0;
 }
 
-/* every setting of the file, and the names of the other files; -1 with
- * cfg_error at the first that is wrong */
+/* every setting of the file, and the names of the other files; -1 at the
+ * first that is wrong, said on stderr */
 static int read_settings(const json_val *root, char **assets, char **markets, char **fee, char **data_dir,
         char **message_dir)
 {
@@ -96,10 +96,8 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
 int init_config(const char *path)
 {
     json_val *root = cfg_load_file(path);
-    if (root == NULL) {
-        fprintf(stderr, "config: %s\n", cfg_error());
-        return -1;
-    }
+    if (root == NULL)
+        return -1;      /* said on stderr */
 
     char *copy = strdup(path);
     char dir[PATH_MAX];
@@ -108,10 +106,8 @@ int init_config(const char *path)
 
     char *assets = NULL, *markets = NULL, *fee = NULL, *data_dir = NULL, *message_dir = NULL;
     int ret = -1;
-    if (read_settings(root, &assets, &markets, &fee, &data_dir, &message_dir) < 0) {
-        fprintf(stderr, "config: %s\n", cfg_error());
+    if (read_settings(root, &assets, &markets, &fee, &data_dir, &message_dir) < 0)
         goto out;
-    }
 
     if (settings.writer_num < 1 || settings.writer_num > 256 || settings.reader_num < 1 || settings.reader_num > 256) {
         fprintf(stderr, "config: writer_num and reader_num are 1 to 256\n");

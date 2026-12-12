@@ -13,32 +13,30 @@
 
 # include "ut_config.h"
 
-static __thread char cfg_err[512];
+/* the section being read, "svr" say, for the messages: set by the
+ * load_cfg_* functions while they read one */
+static __thread const char *in_section;
 
-const char *cfg_error(void)
-{
-    return cfg_err;
-}
-
-__attribute__((format(printf, 1, 2)))
+/* why a key is wrong, on stderr: "config: svr.max_pkg_size: required" */
 static int fail(const char *fmt, ...)
 {
+    char msg[512];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(cfg_err, sizeof(cfg_err), fmt, ap);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
     va_end(ap);
+    if (in_section)
+        fprintf(stderr, "config: %s.%s\n", in_section, msg);
+    else
+        fprintf(stderr, "config: %s\n", msg);
     return -1;
 }
 
-/* "key: why" becomes "section.key: why" */
-static int fail_in(const char *section)
+/* the end of the reading of a section, with its result */
+static int leave(int ret)
 {
-    char tmp[sizeof(cfg_err)];
-    memcpy(tmp, cfg_err, sizeof(tmp));
-    /* a message too long is cut: the return value says by how much */
-    if (snprintf(cfg_err, sizeof(cfg_err), "%s.%s", section, tmp) >= (int)sizeof(cfg_err))
-        cfg_err[sizeof(cfg_err) - 1] = '\0';
-    return -1;
+    in_section = NULL;
+    return ret;
 }
 
 json_val *cfg_load_file(const char *path)
@@ -233,6 +231,7 @@ int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
     const json_val *node = json_obj_get(root, key);
     if (!json_is_obj(node))
         return fail("%s: required, an object", key);
+    in_section = key;
 
     char *flag = NULL, *shift = NULL;
     if (read_cfg_str(node, "path", &cfg->path, true, NULL) < 0)
@@ -262,15 +261,15 @@ int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
     else {
         fail("shift: \"%s\" is none of size, min, hour, day", shift);
         free(shift);
-        return fail_in(key);
+        return leave(-1);
     }
     free(shift);
-    return 0;
+    return leave(0);
 
 bad:
     free(flag);
     free(shift);
-    return fail_in(key);
+    return leave(-1);
 }
 
 int init_log_cfg(const log_cfg *cfg)
@@ -381,23 +380,24 @@ int load_cfg_svr(const json_val *root, const char *key, nw_svr_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
+    in_section = key;
     if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_real(node, "idle_timeout", &cfg->idle_timeout, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0)
-        return fail_in(key);
-    return 0;
+        return leave(-1);
+    return leave(0);
 }
 
 int load_cfg_clt(const json_val *root, const char *key, nw_clt_cfg *cfg)
@@ -405,19 +405,20 @@ int load_cfg_clt(const json_val *root, const char *key, nw_clt_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
+    in_section = key;
     if (read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0)
-        return fail_in(key);
-    return 0;
+        return leave(-1);
+    return leave(0);
 }
 
 int load_cfg_rpc_svr(const json_val *root, const char *key, rpc_svr_cfg *cfg)
@@ -425,29 +426,30 @@ int load_cfg_rpc_svr(const json_val *root, const char *key, rpc_svr_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
+    in_section = key;
     uint64_t queue_limit = 0;
     if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "thread_count", &cfg->thread_count, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint64(node, "queue_limit", &queue_limit, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     cfg->queue_limit = (size_t)queue_limit;
-    return 0;
+    return leave(0);
 }
 
 int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg)
@@ -455,23 +457,24 @@ int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
+    in_section = key;
     if (read_cfg_str(node, "name", &cfg->name, false, key) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_real(node, "reconnect_timeout", &cfg->reconnect_timeout, false, 0) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_real(node, "heartbeat_timeout", &cfg->heartbeat_timeout, false, 0) < 0)
-        return fail_in(key);
-    return 0;
+        return leave(-1);
+    return leave(0);
 }
 
 int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg)
@@ -479,9 +482,10 @@ int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg)
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
+    in_section = key;
     if (read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds) < 0)
-        return fail_in(key);
+        return leave(-1);
     if (read_cfg_uint32(node, "max_line_size", &cfg->max_line_size, false, 0) < 0)
-        return fail_in(key);
-    return 0;
+        return leave(-1);
+    return leave(0);
 }

@@ -56,7 +56,7 @@ static int check_rate(dec_t rate)
     return dec_sign(rate) >= 0 && dec_cmp(rate, one) < 0 ? 0 : -1;
 }
 
-/* the fields of a special rate; -1 with cfg_error at the first that is wrong */
+/* the fields of a special rate; -1 at the first that is wrong, said on stderr */
 static int read_rate(const json_val *node, uint32_t *user_id, fee_rate *r)
 {
     if (read_cfg_uint32(node, "user_id", user_id, true, 0) < 0)
@@ -88,7 +88,7 @@ static fee_table *table_load(const char *path, char *err, size_t err_size)
 
     json_val *root = cfg_load_file(path);
     if (root == NULL) {
-        snprintf(err, err_size, "%s", cfg_error());
+        snprintf(err, err_size, "%s can't be read: see stderr", path);
         table_free(t);
         return NULL;
     }
@@ -111,7 +111,7 @@ static fee_table *table_load(const char *path, char *err, size_t err_size)
             goto fail;
         }
         if (read_rate(node, &user_id, r) < 0) {
-            snprintf(err, err_size, "item %zu: %s", i, cfg_error());
+            snprintf(err, err_size, "item %zu is wrong: see stderr", i);
             goto fail;
         }
         if (check_rate(r->taker) < 0) {

@@ -2,12 +2,39 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include "ut_config.h"
 #include "ut_misc.h"
 static int fails;
-#define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
-static const char *dir = "/tmp/claude-0/s/742967948780/scratchpad";
+static FILE *out;       /* the stderr of the test: the one of the process takes what ut_config says */
+#define CHECK(c) do { if (!(c)) { fprintf(out, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+static char dir[64];
+static int err_fd;
+static off_t err_seen;
+
+/* the last line ut_config said on stderr, without "config: " */
+static const char *last_error(void)
+{
+    static char last[1024];
+    char buf[8192];
+    off_t end = lseek(err_fd, 0, SEEK_END);
+    if (end > err_seen) {
+        size_t n = (size_t)(end - err_seen) < sizeof(buf) - 1 ? (size_t)(end - err_seen) : sizeof(buf) - 1;
+        ssize_t got = pread(err_fd, buf, n, err_seen);
+        err_seen = end;
+        buf[got > 0 ? got : 0] = '\0';
+        char *nl = strrchr(buf, '\n');
+        if (nl && nl[1] == '\0')
+            *nl = '\0';
+        char *line = strrchr(buf, '\n');
+        line = line ? line + 1 : buf;
+        if (strncmp(line, "config: ", 8) == 0)
+            line += 8;
+        snprintf(last, sizeof(last), "%.*s", (int)sizeof(last) - 1, line);
+    }
+    return last;
+}
 static json_val *parse(const char *text)
 {
     char path[256];
@@ -17,6 +44,15 @@ static json_val *parse(const char *text)
 }
 int main(void)
 {
+    snprintf(dir, sizeof dir, "/tmp/test_config_XXXXXX");
+    if (mkdtemp(dir) == NULL)
+        return 1;
+    out = fdopen(dup(STDERR_FILENO), "w");
+    setvbuf(out, NULL, _IONBF, 0);
+    char errpath[128];
+    snprintf(errpath, sizeof errpath, "%s/stderr", dir);
+    err_fd = open(errpath, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    dup2(err_fd, STDERR_FILENO);
     char logpath[256];
     snprintf(logpath, sizeof logpath, "%s/cfglog_%d/me", dir, getpid());
     char text[2048];
@@ -63,16 +99,16 @@ int main(void)
     dec_t fee; int count; uint64_t big; int64_t neg; double ratio; bool on; uint32_t u32; char *s;
     CHECK(read_cfg_dec(root, "fee", &fee, true, NULL) == 0 && fee.coef == 1 && fee.scale == 3);
     CHECK(read_cfg_dec(root, "missing", &fee, false, "0.25") == 0 && fee.coef == 25 && fee.scale == 2);
-    CHECK(read_cfg_dec(root, "ratio", &fee, true, NULL) < 0 && strstr(cfg_error(), "string") != NULL);
+    CHECK(read_cfg_dec(root, "ratio", &fee, true, NULL) < 0 && strstr(last_error(), "string") != NULL);
     CHECK(read_cfg_int(root, "count", &count, true, 0) == 0 && count == 5);
     CHECK(read_cfg_uint64(root, "big", &big, true, 0) == 0 && big == UINT64_MAX);
     CHECK(read_cfg_int64(root, "neg", &neg, true, 0) == 0 && neg == -1);
-    CHECK(read_cfg_uint32(root, "neg", &u32, true, 0) < 0 && strstr(cfg_error(), "out of range") != NULL);
+    CHECK(read_cfg_uint32(root, "neg", &u32, true, 0) < 0 && strstr(last_error(), "out of range") != NULL);
     CHECK(read_cfg_int(root, "big", &count, true, 0) < 0);
     CHECK(read_cfg_real(root, "count", &ratio, true, 0) == 0 && ratio == 5);
     CHECK(read_cfg_bool(root, "on", &on, true, false) == 0 && on);
     CHECK(read_cfg_bool(root, "count", &on, true, false) < 0);
-    CHECK(read_cfg_str(root, "nope", &s, true, NULL) < 0 && strcmp(cfg_error(), "nope: required") == 0);
+    CHECK(read_cfg_str(root, "nope", &s, true, NULL) < 0 && strcmp(last_error(), "nope: required") == 0);
     CHECK(read_cfg_str(root, "nope", &s, false, "x") == 0 && strcmp(s, "x") == 0); free(s);
 
     /* errors name the key */
@@ -81,20 +117,20 @@ int main(void)
                           "  \"s2\": { \"bind\": \"tcp@1.2.3.4:5\" }, \"log\": { \"path\": \"x\", \"shift\": \"week\" } }");
     CHECK(bad != NULL);
     rpc_svr_cfg b1; memset(&b1, 0, sizeof b1);
-    CHECK(load_cfg_rpc_svr(bad, "svr", &b1) < 0); printf("  %s\n", cfg_error());
-    CHECK(strncmp(cfg_error(), "svr.bind: \"tcp@1.2.3.4\"", 23) == 0);
+    CHECK(load_cfg_rpc_svr(bad, "svr", &b1) < 0); printf("  %s\n", last_error());
+    CHECK(strncmp(last_error(), "svr.bind: \"tcp@1.2.3.4\"", 23) == 0);
     nw_clt_cfg b2; memset(&b2, 0, sizeof b2);
-    CHECK(load_cfg_clt(bad, "c", &b2) < 0 && strstr(cfg_error(), "type") != NULL); printf("  %s\n", cfg_error());
+    CHECK(load_cfg_clt(bad, "c", &b2) < 0 && strstr(last_error(), "type") != NULL); printf("  %s\n", last_error());
     nw_svr_cfg b3; memset(&b3, 0, sizeof b3);
-    CHECK(load_cfg_svr(bad, "s2", &b3) < 0 && strcmp(cfg_error(), "s2.max_pkg_size: required") == 0); printf("  %s\n", cfg_error());
+    CHECK(load_cfg_svr(bad, "s2", &b3) < 0 && strcmp(last_error(), "s2.max_pkg_size: required") == 0); printf("  %s\n", last_error());
     free(b3.binds);         /* read before the failure */
     b3.binds = NULL;
     log_cfg b4; memset(&b4, 0, sizeof b4);
-    CHECK(load_cfg_log(bad, "log", &b4) < 0 && strstr(cfg_error(), "log.shift") == cfg_error()); printf("  %s\n", cfg_error());
+    CHECK(load_cfg_log(bad, "log", &b4) < 0 && strstr(last_error(), "log.shift") == last_error()); printf("  %s\n", last_error());
     free(b4.path);
-    CHECK(load_cfg_svr(bad, "absent", &b3) < 0); printf("  %s\n", cfg_error());
-    CHECK(parse("{ \"a\": 1,, }") == NULL); printf("  %s\n", cfg_error());
-    CHECK(cfg_load_file("/nonexistent/x.json") == NULL); printf("  %s\n", cfg_error());
+    CHECK(load_cfg_svr(bad, "absent", &b3) < 0); printf("  %s\n", last_error());
+    CHECK(parse("{ \"a\": 1,, }") == NULL); printf("  %s\n", last_error());
+    CHECK(cfg_load_file("/nonexistent/x.json") == NULL); printf("  %s\n", last_error());
 
     /* the log opens */
     char logdir[256]; snprintf(logdir, sizeof logdir, "%s/cfglog_%d", dir, getpid());
@@ -106,6 +142,12 @@ int main(void)
 
     json_free(bad);
     json_free(root);
+    if (fails == 0) {
+        char cmd[128];
+        snprintf(cmd, sizeof cmd, "rm -rf %s", dir);
+        if (system(cmd) != 0)
+            fprintf(out, "%s is left\n", dir);
+    }
     printf(fails ? "%d failures\n" : "config tests ok\n", fails);
     return fails != 0;
 }

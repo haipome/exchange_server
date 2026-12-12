@@ -20,26 +20,23 @@
 # include "ut_log.h"
 
 /*
- * Every function returns 0, or -1 and leaves a message that says which key
- * and why in cfg_error(), for the one who starts the server:
+ * Every function returns 0, or -1 once it has said on stderr which key is
+ * wrong and why, for the one who starts the server, with the section it is
+ * in: "config: svr.max_pkg_size: required". The caller only stops:
  *
  *     json_val *root = cfg_load_file("config.json");
- *     if (root == NULL || load_cfg_log(root, "log", &settings.log) < 0 ||
- *             load_cfg_rpc_svr(root, "svr", &settings.svr) < 0) {
- *         fprintf(stderr, "config: %s\n", cfg_error());
+ *     if (root == NULL)
  *         exit(EXIT_FAILURE);
- *     }
+ *     if (load_cfg_log(root, "log", &settings.log) < 0)
+ *         exit(EXIT_FAILURE);
  *
  * Strings, arrays of binds and addresses that the cfg structs point to are
  * allocated, and live as long as the process: a configuration is read once,
  * at the start.
  */
 
-/* the message of the last failure of the calling thread */
-const char *cfg_error(void);
-
 /* parse a configuration file: an object, or an array (of assets, say).
- * NULL on failure (cfg_error says where). Free it with json_free() when
+ * NULL on failure (said on stderr, with where). Free it with json_free() when
  * everything has been read from it */
 json_val *cfg_load_file(const char *path);
 
