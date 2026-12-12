@@ -18,6 +18,7 @@
 # include "me_message.h"
 # include "me_snapshot.h"
 # include "me_writer.h"
+# include "me_reader.h"
 # include "nw_cli.h"
 # include "ut_log.h"
 

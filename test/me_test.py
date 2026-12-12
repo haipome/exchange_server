@@ -92,8 +92,8 @@ def state(c, users, assets, markets):
 
 def test_basic(c, eng):
     r = c.call(CMD_ASSET_LIST)
-    check([a["name"] for a in r] == ["BTC", "ETH", "USDT", "SHIB"], "asset.list")
-    check(len(c.call(CMD_MARKET_LIST)) == 4, "market.list")
+    check([a["name"] for a in r] == ["BTC", "ETH", "USDT", "SHIB", "BCH", "LTC"], "asset.list")
+    check(len(c.call(CMD_MARKET_LIST)) == 6, "market.list")
 
     # deposits, and the same business id twice
     check(c.call(CMD_ASSET_UPDATE, 1, "USDT", "deposit", 1, "100000", {"tx": "a"}) == "success", "deposit")

@@ -11,6 +11,7 @@
 # include "me_server.h"
 # include "me_config.h"
 # include "me_writer.h"
+# include "me_reader.h"
 # include "me_asset.h"
 # include "ut_define.h"
 # include "ut_log.h"

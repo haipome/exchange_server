@@ -28,6 +28,7 @@
 # include "me_server.h"
 # include "me_snapshot.h"
 # include "me_writer.h"
+# include "me_reader.h"
 # include "nw_loop.h"
 # include "nw_timer.h"
 # include "ut_log.h"

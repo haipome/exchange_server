@@ -30,6 +30,7 @@
 # include "me_market.h"
 # include "me_funds.h"
 # include "me_writer.h"
+# include "me_reader.h"
 # include "nw_timer.h"
 # include "ut_pack.h"
 # include "ut_crc32.h"
@@ -214,7 +215,8 @@ int snapshot_start(void)
     me_task t;
     memset(&t, 0, sizeof(t));
     t.type = TASK_SNAPSHOT;
-    worker_post_all(&t);
+    writer_post_all(&t);
+    reader_post_all(&t);
     pthread_barrier_wait(&arrived);
 
     /* every writer and reader waits: the state is that of index */
