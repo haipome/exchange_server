@@ -29,7 +29,8 @@
 
 typedef struct market_t {
     /* configuration */
-    char            name[MARKET_NAME_MAX_LEN + 1];
+    uint32_t        id;             /* what requests, the binlog and the snapshot name it by */
+    char            name[MARKET_NAME_MAX_LEN + 1];  /* for people: logs, output, the cli */
     const asset_t  *stock;
     const asset_t  *money;
     int             price_prec;
@@ -55,6 +56,7 @@ typedef struct market_t {
 int init_market(const char *path);
 
 market_t *market_get(const char *name);
+market_t *market_get_id(uint32_t id);
 size_t market_count(void);
 market_t *market_at(size_t index);
 
@@ -66,6 +68,6 @@ static inline void market_unlock(market_t *m)     { rwlock_unlock(&m->lock); }
 void market_set_status(market_t *m, uint32_t status);
 
 /* the status and last price of a market, while the state is restored */
-int market_restore(const char *name, uint32_t status, dec_t last);
+int market_restore(uint32_t id, uint32_t status, dec_t last);
 
 # endif

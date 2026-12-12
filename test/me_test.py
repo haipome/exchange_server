@@ -69,9 +69,21 @@ class Engine:
         return out
 
 
+# names to ids, from asset.list and market.list: requests name assets and
+# markets by id, replies give both
+A = {}
+M = {}
+
+
+def load_ids(c):
+    A.update({a["name"]: a["id"] for a in c.call(CMD_ASSET_LIST)})
+    M.update({m["name"]: m["id"] for m in c.call(CMD_MARKET_LIST)})
+
+
 def balances(c, user, *assets):
-    r = c.call(CMD_ASSET_QUERY, user, *assets)
-    return {a: {k: D(v) for k, v in b.items()} for a, b in r.items()}
+    """balances by asset name, of the assets named"""
+    r = c.call(CMD_ASSET_QUERY, user, *[A[a] for a in assets])
+    return {a: {k: D(v) for k, v in b.items() if k != "id"} for a, b in r.items()}
 
 
 def avail(c, user, asset):
@@ -82,31 +94,35 @@ def state(c, users, assets, markets):
     """everything the tests can see: balances and pending orders"""
     s = {}
     for u in users:
-        s[("b", u)] = c.call(CMD_ASSET_QUERY, u, *assets)
+        s[("b", u)] = c.call(CMD_ASSET_QUERY, u, *[A[a] for a in assets])
         for m in markets:
-            s[("o", u, m)] = c.call(CMD_ORDER_PENDING, u, m, 0, 100)["records"]
+            s[("o", u, m)] = c.call(CMD_ORDER_PENDING, u, M[m], 0, 100)["records"]
     for m in markets:
-        s[("d", m)] = c.call(CMD_ORDER_DEPTH, m, 50)
+        s[("d", m)] = c.call(CMD_ORDER_DEPTH, M[m], 50)
     return s
 
 
 def test_basic(c, eng):
     r = c.call(CMD_ASSET_LIST)
-    check([a["name"] for a in r] == ["BTC", "ETH", "USDT", "SHIB", "BCH", "LTC"], "asset.list")
-    check(len(c.call(CMD_MARKET_LIST)) == 6, "market.list")
+    check([(a["id"], a["name"]) for a in r] == [(1, "BTC"), (2, "ETH"), (3, "USDT"), (4, "SHIB"), (5, "BCH"), (6, "LTC")],
+          "asset.list")
+    r = c.call(CMD_MARKET_LIST)
+    check(len(r) == 6 and (r[0]["id"], r[0]["name"], r[0]["stock_id"], r[0]["money_id"]) == (1, "BTCUSDT", 1, 3),
+          f"market.list {r[0]}")
+    load_ids(c)
 
     # deposits, and the same business id twice
-    check(c.call(CMD_ASSET_UPDATE, 1, "USDT", "deposit", 1, "100000", {"tx": "a"}) == "success", "deposit")
-    c.call(CMD_ASSET_UPDATE, 2, "BTC", "deposit", 2, "10", None)
+    check(c.call(CMD_ASSET_UPDATE, 1, A["USDT"], "deposit", 1, "100000", {"tx": "a"}) == "success", "deposit")
+    c.call(CMD_ASSET_UPDATE, 2, A["BTC"], "deposit", 2, "10", None)
     try:
-        c.call(CMD_ASSET_UPDATE, 1, "USDT", "deposit", 1, "100000", None)
+        c.call(CMD_ASSET_UPDATE, 1, A["USDT"], "deposit", 1, "100000", None)
         check(False, "a repeated business id must be refused")
     except RpcError as e:
         check(e.code == 14, "repeat update code")
     # too many decimals, an unknown asset, a withdrawal of more than there is
-    for params, code in (((1, "USDT", "deposit", 9, "1.000000001", None), 1),
-                         ((1, "XYZ", "deposit", 9, "1", None), 1),
-                         ((1, "USDT", "withdraw", 9, "-100001", None), 10)):
+    for params, code in (((1, A["USDT"], "deposit", 9, "1.000000001", None), 1),
+                         ((1, 999, "deposit", 9, "1", None), 1),
+                         ((1, A["USDT"], "withdraw", 9, "-100001", None), 10)):
         try:
             c.call(CMD_ASSET_UPDATE, *params)
             check(False, f"must be refused: {params}")
@@ -115,13 +131,13 @@ def test_basic(c, eng):
     check(avail(c, 1, "USDT") == D("100000"), "balance after deposit")
 
     # a bid of user 1: 1 BTC at 50000, frozen 50000 USDT
-    o1 = c.call(CMD_ORDER_PUT_LIMIT, 1, "BTCUSDT", BID, "1", "50000", "test")
+    o1 = c.call(CMD_ORDER_PUT_LIMIT, 1, M["BTCUSDT"], BID, "1", "50000", "test")
     b = balances(c, 1, "USDT")["USDT"]
     check(b["available"] == D("50000") and b["frozen"] == D("50000"), f"frozen of the bid {b}")
     check(D(o1["left"]) == 1, "left of a new order")
 
     # an ask of user 2: 0.4 BTC at 49000 takes it at 50000 (the maker's price)
-    o2 = c.call(CMD_ORDER_PUT_LIMIT, 2, "BTCUSDT", ASK, "0.4", "49000", "test")
+    o2 = c.call(CMD_ORDER_PUT_LIMIT, 2, M["BTCUSDT"], ASK, "0.4", "49000", "test")
     check(D(o2["left"]) == 0 and D(o2["deal_money"]) == D("20000"), f"taker filled {o2}")
     # taker user 2 pays 0.2% of 20000 in USDT; maker user 1 pays 0.1% in USDT
     check(D(o2["money_fee"]) == D("40"), f"taker fee {o2['money_fee']}")
@@ -132,36 +148,36 @@ def test_basic(c, eng):
     check(avail(c, 0, "USDT") == D("60"), "fees of the system user")
 
     # the book, a pending order, its detail, the market
-    d = c.call(CMD_ORDER_DEPTH, "BTCUSDT", 10)
+    d = c.call(CMD_ORDER_DEPTH, M["BTCUSDT"], 10)
     check(d["bids"] == [["50000.00", "0.600000"]] and d["asks"] == [], f"depth {d}")
-    p = c.call(CMD_ORDER_PENDING, 1, "BTCUSDT", 0, 10)
+    p = c.call(CMD_ORDER_PENDING, 1, M["BTCUSDT"], 0, 10)
     check(p["total"] == 1 and p["records"][0]["id"] == o1["id"], "pending")
-    check(c.call(CMD_ORDER_PENDING_DETAIL, "BTCUSDT", o1["id"])["left"] == "0.600000", "detail")
-    s = c.call(CMD_MARKET_STATUS, "BTCUSDT")
+    check(c.call(CMD_ORDER_PENDING_DETAIL, M["BTCUSDT"], o1["id"])["left"] == "0.600000", "detail")
+    s = c.call(CMD_MARKET_STATUS, M["BTCUSDT"])
     check(s["last"] == "50000.00" and s["bid"] == "50000.00" and s["ask"] is None, f"status {s}")
 
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
-        c.call(CMD_ORDER_CANCEL, 2, "BTCUSDT", o1["id"])
+        c.call(CMD_ORDER_CANCEL, 2, M["BTCUSDT"], o1["id"])
         check(False, "cancel by another user")
     except RpcError as e:
         check(e.code == 13, "user not match")
-    c.call(CMD_ORDER_CANCEL, 1, "BTCUSDT", o1["id"])
+    c.call(CMD_ORDER_CANCEL, 1, M["BTCUSDT"], o1["id"])
     b = balances(c, 1, "USDT")["USDT"]
     check(b["available"] == D("79980") and b["frozen"] == 0, f"after cancel {b}")
 
     # lock and unlock
-    c.call(CMD_ASSET_LOCK, 2, "BTC", "stake", 1, "1")
+    c.call(CMD_ASSET_LOCK, 2, A["BTC"], "stake", 1, "1")
     b = balances(c, 2, "BTC")["BTC"]
     check(b["available"] == D("8.6") and b["lock"] == 1, f"lock {b}")
-    c.call(CMD_ASSET_UNLOCK, 2, "BTC", "stake", 1, "1")
+    c.call(CMD_ASSET_UNLOCK, 2, A["BTC"], "stake", 1, "1")
     check(avail(c, 2, "BTC") == D("9.6"), "unlock")
 
     # the bid fee from the stock when the money is not enough: user 3 has
     # just the 0.1 * 50000 it freezes
-    c.call(CMD_ASSET_UPDATE, 3, "USDT", "deposit", 3, "5000", None)
-    c.call(CMD_ORDER_PUT_LIMIT, 2, "BTCUSDT", ASK, "0.1", "50000", "test")
-    o3 = c.call(CMD_ORDER_PUT_LIMIT, 3, "BTCUSDT", BID, "0.1", "50000", "test")
+    c.call(CMD_ASSET_UPDATE, 3, A["USDT"], "deposit", 3, "5000", None)
+    c.call(CMD_ORDER_PUT_LIMIT, 2, M["BTCUSDT"], ASK, "0.1", "50000", "test")
+    o3 = c.call(CMD_ORDER_PUT_LIMIT, 3, M["BTCUSDT"], BID, "0.1", "50000", "test")
     check(D(o3["stock_fee"]) == D("0.0002") and D(o3["money_fee"]) == 0, f"fee in stock {o3}")
     b = balances(c, 3, "BTC", "USDT")
     check(b["BTC"]["available"] == D("0.0998") and b["USDT"]["available"] == 0, f"user 3 {b}")
@@ -170,11 +186,14 @@ def test_basic(c, eng):
     eng.cli("market suspend ETHUSDT")
     time.sleep(0.1)
     try:
-        c.call(CMD_ORDER_PUT_LIMIT, 2, "ETHUSDT", ASK, "1", "3000", "test")
+        c.call(CMD_ORDER_PUT_LIMIT, 2, M["ETHUSDT"], ASK, "1", "3000", "test")
         check(False, "a suspended market takes an order")
     except RpcError as e:
         check(e.code == 15, "market suspended")
-    eng.cli("market resume ETHUSDT")
+    eng.cli(f"market resume {M['ETHUSDT']}")      # the cli takes a name or an id
+    o = c.call(CMD_ORDER_PUT_LIMIT, 2, M["ETHUSDT"], BID, "0.001", "1000", "test")
+    check(o["market_id"] == M["ETHUSDT"] and o["market"] == "ETHUSDT", f"market of an order {o}")
+    c.call(CMD_ORDER_CANCEL, 2, M["ETHUSDT"], o["id"])
 
 
 def test_random(c, users, rounds):
@@ -182,16 +201,16 @@ def test_random(c, users, rounds):
     import random
     rnd = random.Random(7)
     for u in users:
-        c.call(CMD_ASSET_UPDATE, u, "USDT", "deposit", 1000 + u, "1000000", None)
-        c.call(CMD_ASSET_UPDATE, u, "BTC", "deposit", 2000 + u, "100", None)
-        c.call(CMD_ASSET_UPDATE, u, "SHIB", "deposit", 3000 + u, "100000000000", None)
+        c.call(CMD_ASSET_UPDATE, u, A["USDT"], "deposit", 1000 + u, "1000000", None)
+        c.call(CMD_ASSET_UPDATE, u, A["BTC"], "deposit", 2000 + u, "100", None)
+        c.call(CMD_ASSET_UPDATE, u, A["SHIB"], "deposit", 3000 + u, "100000000000", None)
     ids = []
     for i in range(rounds):
         u = rnd.choice(users)
         if rnd.random() < 0.15 and ids:
             m, oid, owner = ids.pop(rnd.randrange(len(ids)))
             try:
-                c.call(CMD_ORDER_CANCEL, owner, m, oid)
+                c.call(CMD_ORDER_CANCEL, owner, M[m], oid)
             except RpcError as e:
                 check(e.code == 12, "cancel of a gone order")
             continue
@@ -202,7 +221,7 @@ def test_random(c, users, rounds):
             m, price = "SHIBUSDT", str(D(rnd.randint(1000, 1100)) / 100000000)
             amount = str(rnd.randint(10000, 5000000))
         try:
-            o = c.call(CMD_ORDER_PUT_LIMIT, u, m, rnd.choice((ASK, BID)), amount, price, "rnd")
+            o = c.call(CMD_ORDER_PUT_LIMIT, u, M[m], rnd.choice((ASK, BID)), amount, price, "rnd")
             if D(o["left"]) > 0:
                 ids.append((m, o["id"], u))
         except RpcError as e:

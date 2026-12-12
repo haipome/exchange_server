@@ -87,6 +87,7 @@ static void do_asset_query(const me_task *t)
     for (size_t i = 0; i < list.count; i++) {
         const asset_t *a = list.items[i].asset;
         json_add_obj(w, a->name);
+        json_add_uint(w, "id", a->id);
         json_add_str(w, "available", asset_str(a, list.items[i].b.available));
         json_add_str(w, "frozen", asset_str(a, list.items[i].b.frozen));
         json_add_str(w, "lock", asset_str(a, list.items[i].b.lock));
@@ -186,6 +187,7 @@ static void do_market_status(const me_task *t)
 
     json_writer *w = reply_begin();
     json_begin_obj(w);
+    json_add_uint(w, "id", m->id);
     json_add_str(w, "name", m->name);
     json_add_str(w, "status", status == MARKET_STATUS_NORMAL ? "normal" : "suspended");
     json_add_str(w, "last", dec_str(last));

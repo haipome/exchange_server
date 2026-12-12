@@ -29,7 +29,9 @@
  *
  * The first four markets are BTCUSDT, ETHUSDT, BCHUSDT, LTCUSDT; past them,
  * copies of these four named BTCUSDT4, ETHUSDT5 ..., which the server must
- * have configured with the parameters of the one they copy.
+ * have configured with the parameters of the one they copy. Requests name
+ * markets and assets by id: the ids of these names are asked for first,
+ * with market.list and asset.list.
  *
  * With --depth, each connection keeps its share of the resting orders of a
  * side: once it has more, it cancels one of its own, picked at random, in
@@ -57,11 +59,14 @@
 # include "nw_timer.h"
 # include "nw_sock.h"
 # include "ut_rpc_clt.h"
+# include "ut_json.h"
 
 /* command numbers and error codes, see utils/ut_define.h */
+# define CMD_ASSET_LIST         101
 # define CMD_ASSET_UPDATE       104
 # define CMD_ORDER_PUT_LIMIT    201
 # define CMD_ORDER_CANCEL       203
+# define CMD_MARKET_LIST        301
 # define CMD_MARKET_STATUS      303
 # define ERR_BALANCE_NOT_ENOUGH 10
 # define ERR_ORDER_NOT_FOUND    12
@@ -100,6 +105,7 @@ static bench_opts opts = {
  */
 
 typedef struct bench_market {
+    uint32_t id;            /* from market.list */
     char     name[32];
     unsigned mid;
     int      prec;
@@ -108,10 +114,10 @@ typedef struct bench_market {
 } bench_market;
 
 static const bench_market templates[] = {
-    { "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
-    { "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
-    { "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
-    { "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
+    { 0, "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
+    { 0, "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
+    { 0, "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
+    { 0, "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
 };
 
 static bench_market *markets;
@@ -357,7 +363,7 @@ static char *put_fixed(char *p, uint64_t v, int prec)
     return p + prec;
 }
 
-/* [user, "market", side, "amount", "price", "bench"] */
+/* [user, market id, side, "amount", "price", "bench"] */
 static void body_put(char *body, const inflight *f, uint64_t *seed)
 {
     const bench_market *m = &markets[f->market];
@@ -369,9 +375,9 @@ static void body_put(char *body, const inflight *f, uint64_t *seed)
     char *p = body;
     *p++ = '[';
     p = put_uint(p, f->user);
-    p = put_str(p, ",\"");
-    p = put_str(p, m->name);
-    p = put_str(p, "\",");
+    *p++ = ',';
+    p = put_uint(p, m->id);
+    *p++ = ',';
     p = put_uint(p, f->side);
     p = put_str(p, ",\"");
     p = put_fixed(p, amount, m->prec);
@@ -381,7 +387,7 @@ static void body_put(char *body, const inflight *f, uint64_t *seed)
     *p = '\0';
 }
 
-/* [user, "market", order_id], with one of the resting orders of the
+/* [user, market id, order_id], with one of the resting orders of the
  * connection, which is taken off its list */
 static void body_cancel(char *body, inflight *f, resting_list *book, uint64_t *seed)
 {
@@ -392,9 +398,9 @@ static void body_cancel(char *body, inflight *f, resting_list *book, uint64_t *s
     char *p = body;
     *p++ = '[';
     p = put_uint(p, o.user);
-    p = put_str(p, ",\"");
-    p = put_str(p, markets[f->market].name);
-    p = put_str(p, "\",");
+    *p++ = ',';
+    p = put_uint(p, markets[f->market].id);
+    *p++ = ',';
     p = put_uint(p, o.id);
     *p++ = ']';
     *p = '\0';
@@ -682,7 +688,7 @@ static void *worker_main(void *arg)
  * books, with a client of its own.
  */
 
-enum { PHASE_FUND = 1, PHASE_STATUS };
+enum { PHASE_IDS = 1, PHASE_FUND, PHASE_STATUS };
 
 typedef struct control {
     rpc_clt *clt;
@@ -701,6 +707,7 @@ static control ctl;
 # define FUND_WINDOW    1000
 
 static const char *coins[COINS] = { "USDT", "BTC", "ETH", "BCH", "LTC" };
+static uint32_t coin_ids[COINS];        /* from asset.list */
 static const char *coin_amounts[COINS] = { "100000000", "10000", "100000", "1000000", "1000000" };
 
 static void send_control(uint32_t command, const char *body)
@@ -723,7 +730,7 @@ static void send_deposit(uint32_t n)
 {
     char body[256];
     uint32_t user = n / COINS + 1, k = n % COINS;
-    snprintf(body, sizeof(body), "[%u,\"%s\",\"deposit\",%llu,\"%s\",null]", user, coins[k],
+    snprintf(body, sizeof(body), "[%u,%u,\"deposit\",%llu,\"%s\",null]", user, coin_ids[k],
             (unsigned long long)(ctl.business + n), coin_amounts[k]);
     send_control(CMD_ASSET_UPDATE, body);
 }
@@ -731,7 +738,7 @@ static void send_deposit(uint32_t n)
 static void send_status(uint32_t market)
 {
     char body[64];
-    snprintf(body, sizeof(body), "[\"%s\"]", markets[market].name);
+    snprintf(body, sizeof(body), "[%u]", markets[market].id);
     send_control(CMD_MARKET_STATUS, body);
 }
 
@@ -741,6 +748,11 @@ static void start_phase(void)
     ctl.done = 0;
     ctl.errors = 0;
     switch (ctl.phase) {
+    case PHASE_IDS:
+        ctl.total = 2;
+        send_control(CMD_ASSET_LIST, "[]");
+        send_control(CMD_MARKET_LIST, "[]");
+        break;
     case PHASE_FUND:
         ctl.total = (uint32_t)opts.users * COINS;
         while (ctl.sent < ctl.total && ctl.sent < FUND_WINDOW)
@@ -754,6 +766,41 @@ static void start_phase(void)
         break;
     default:
         break;
+    }
+}
+
+/* the ids of the names: [{"id": 1, "name": "BTC", ...}, ...] */
+static int id_of(const json_val *list, const char *name, uint32_t *id)
+{
+    for (size_t i = 0; i < json_arr_size(list); i++) {
+        const json_val *item = json_arr_get(list, i);
+        const char *n = json_get_str(json_obj_get(item, "name"));
+        if (n && strcmp(n, name) == 0) {
+            *id = (uint32_t)json_get_uint(json_obj_get(item, "id"));
+            return 0;
+        }
+    }
+    fprintf(stderr, "me_bench: %s is not on the server\n", name);
+    return -1;
+}
+
+static void on_ids_reply(const rpc_pkg *pkg)
+{
+    json_err err;
+    json_val *root = json_parse(pkg->body, pkg->body_size, 0, &err);
+    const json_val *list = json_obj_get(root, "result");
+    int ret = 0;
+    if (pkg->sequence == 1) {
+        for (int k = 0; k < COINS && ret == 0; k++)
+            ret = id_of(list, coins[k], &coin_ids[k]);
+    } else {
+        for (int k = 0; k < opts.markets && ret == 0; k++)
+            ret = id_of(list, markets[k].name, &markets[k].id);
+    }
+    json_free(root);
+    if (ret < 0) {
+        fail("names missing on the server");
+        nw_loop_break();
     }
 }
 
@@ -773,6 +820,10 @@ static void on_control_reply(nw_ses *ses, rpc_pkg *pkg)
         ctl.errors++;
     ctl.done++;
     switch (ctl.phase) {
+    case PHASE_IDS:
+        if (pkg->result == 0)
+            on_ids_reply(pkg);
+        break;
     case PHASE_FUND:
         if (ctl.sent < ctl.total)
             send_deposit(ctl.sent);
@@ -1025,7 +1076,11 @@ int main(int argc, char *argv[])
     type.on_error_msg = on_error_msg;
     ctl.clt = make_client("control", &type, NULL);
     ctl.business = (uint64_t)time(NULL) * 1000000;
-    if (ctl.clt == NULL || run_phase(PHASE_FUND) < 0) {
+    if (ctl.clt == NULL || run_phase(PHASE_IDS) < 0 || ctl.errors) {
+        fprintf(stderr, "me_bench: the ids of the assets and markets are not known\n");
+        return 1;
+    }
+    if (run_phase(PHASE_FUND) < 0) {
         fprintf(stderr, "me_bench: funding the users failed\n");
         return 1;
     }

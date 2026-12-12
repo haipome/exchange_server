@@ -38,18 +38,20 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | 命令 | 号 | 参数 |
 |------|----|------|
 | `asset.list` | 101 | — |
-| `asset.query` | 103 | `user_id[, asset ...]` |
-| `asset.update` | 104 | `user_id, asset, business, business_id, change, detail` |
-| `asset.lock` / `asset.unlock` | 106 / 107 | `user_id, asset, business, business_id, amount` |
-| `order.put_limit` | 201 | `user_id, market, side (1 卖 2 买), amount, price[, source[, option]]` |
-| `order.cancel` | 203 | `user_id, market, order_id` |
-| `order.depth` | 205 | `market, limit` |
-| `order.pending` | 206 | `user_id, market, offset, limit` |
-| `order.pending_detail` | 207 | `market, order_id` |
+| `asset.query` | 103 | `user_id[, asset_id ...]` |
+| `asset.update` | 104 | `user_id, asset_id, business, business_id, change, detail` |
+| `asset.lock` / `asset.unlock` | 106 / 107 | `user_id, asset_id, business, business_id, amount` |
+| `order.put_limit` | 201 | `user_id, market_id, side (1 卖 2 买), amount, price[, source[, option]]` |
+| `order.cancel` | 203 | `user_id, market_id, order_id` |
+| `order.depth` | 205 | `market_id, limit` |
+| `order.pending` | 206 | `user_id, market_id, offset, limit` |
+| `order.pending_detail` | 207 | `market_id, order_id` |
 | `market.list` | 301 | — |
-| `market.status` | 303 | `market` |
+| `market.status` | 303 | `market_id` |
 
-数量、价格、金额一律写成字符串（`"0.001"`），小数位数超过精度的请求会被拒绝，不做截断。
+- 请求里资产和市场一律用 id（整数），id 在 `assets.json`、`markets.json` 里配置，`asset.list`、`market.list` 可以查到。
+- 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。
+- 数量、价格、金额一律写成字符串（`"0.001"`），小数位数超过精度的请求会被拒绝，不做截断。
 
 ## cli
 
@@ -58,7 +60,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | 命令 | 作用 |
 |------|------|
 | `status` | 用户数、挂单数、binlog 序号、队列长度、丢弃的输出事件 |
-| `market` / `market suspend <name>` / `market resume <name>` | 查看、暂停、恢复市场 |
+| `market` / `market suspend <id 或名字>` / `market resume <id 或名字>` | 查看、暂停、恢复市场 |
 | `fee reload` / `fee show <user_id>` | 重新加载 fee.json、查看用户的费率 |
 | `snapshot` | 立即做一次快照 |
 | `log <levels>` | 调整日志级别 |

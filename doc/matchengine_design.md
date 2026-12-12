@@ -50,7 +50,7 @@ exchange_server/
 │   ├── me_fee.c/.h         费率：默认费率、特殊费率表、重新加载
 │   ├── me_balance.c/.h     用户资产：按用户加锁、三个字段
 │   ├── me_funds.c/.h       资金操作：充值、提现、锁定、解锁、业务 id 去重
-│   ├── me_market.c/.h      市场表：加载、按名字查找、市场锁、暂停与恢复
+│   ├── me_market.c/.h      市场表：加载、按 id 和名字查找、市场锁、暂停与恢复
 │   ├── me_match.c/.h       订单簿：下单、撤单、撮合、结算、查询
 │   ├── me_server.c/.h      rpc 服务：收包、分发、回包编码
 │   ├── me_writer.c/.h      写线程（nw_exe）和写命令
@@ -127,8 +127,8 @@ exchange_server/
 
 ```json
 [
-    { "name": "BTCUSDT",  "stock": "BTC",  "money": "USDT", "price_prec": 2, "amount_prec": 6, "min_amount": "0.0001" },
-    { "name": "SHIBUSDT", "stock": "SHIB", "money": "USDT", "price_prec": 8, "amount_prec": 0, "min_amount": "10000" }
+    { "id": 1, "name": "BTCUSDT",  "stock": "BTC",  "money": "USDT", "price_prec": 2, "amount_prec": 6, "min_amount": "0.0001" },
+    { "id": 2, "name": "SHIBUSDT", "stock": "SHIB", "money": "USDT", "price_prec": 8, "amount_prec": 0, "min_amount": "10000" }
 ]
 ```
 
@@ -339,18 +339,20 @@ typedef struct order_t {
 
 | 命令 | 号 | 读/写 | 参数 | 结果 |
 |------|----|------|------|------|
-| `asset.list` | 101 | 读 | — | 资产列表 `[{name, prec}]` |
-| `asset.query` | 103 | 读 | `user_id, [asset ...]` | `{asset: {available, frozen, lock}}`，不传资产时返回全部 |
-| `asset.update` | 104 | 写 | `user_id, asset, business, business_id, change, detail` | `"success"`；重复的业务 id 返回错误码；`change` 为负（提现）而可用余额不足时直接拒绝（同 coinex） |
-| `asset.lock` | 106 | 写 | `user_id, asset, business, business_id, amount` | 同上 |
-| `asset.unlock` | 107 | 写 | `user_id, asset, business, business_id, amount` | 同上 |
-| `order.put_limit` | 201 | 写 | `user_id, market, side, amount, price, source, option` | 订单详情 |
-| `order.cancel` | 203 | 写 | `user_id, market, order_id` | 订单详情 |
-| `order.depth` | 205 | 读 | `market, limit` | `{asks: [[price, amount] ...], bids: [...]}` |
-| `order.pending` | 206 | 读 | `user_id, market, offset, limit` | 用户挂单列表 |
-| `order.pending_detail` | 207 | 读 | `market, order_id` | 订单详情 |
-| `market.list` | 301 | 读 | — | 市场列表和配置 |
-| `market.status` | 303 | 读 | `market` | 状态、最新价、买一卖一 |
+| `asset.list` | 101 | 读 | — | 资产列表 `[{id, name, prec}]` |
+| `asset.query` | 103 | 读 | `user_id, [asset_id ...]` | `{名字: {id, available, frozen, lock}}`，不传资产时返回全部 |
+| `asset.update` | 104 | 写 | `user_id, asset_id, business, business_id, change, detail` | `"success"`；重复的业务 id 返回错误码；`change` 为负（提现）而可用余额不足时直接拒绝（同 coinex） |
+| `asset.lock` | 106 | 写 | `user_id, asset_id, business, business_id, amount` | 同上 |
+| `asset.unlock` | 107 | 写 | `user_id, asset_id, business, business_id, amount` | 同上 |
+| `order.put_limit` | 201 | 写 | `user_id, market_id, side, amount, price, source, option` | 订单详情（含 `market_id` 和 `market`） |
+| `order.cancel` | 203 | 写 | `user_id, market_id, order_id` | 订单详情 |
+| `order.depth` | 205 | 读 | `market_id, limit` | `{asks: [[price, amount] ...], bids: [...]}` |
+| `order.pending` | 206 | 读 | `user_id, market_id, offset, limit` | 用户挂单列表 |
+| `order.pending_detail` | 207 | 读 | `market_id, order_id` | 订单详情 |
+| `market.list` | 301 | 读 | — | 市场列表和配置，含市场和两个资产的 id 与名字 |
+| `market.status` | 303 | 读 | `market_id` | id、名字、状态、最新价、买一卖一 |
+
+资产和市场在请求里一律用 id（配置文件指定，大于 0，不重复）；名字保留在配置、回包、输出流水和日志里，供人看和数据库查询。binlog 和快照里引用市场也用 id：改市场名字不影响重启恢复。
 
 错误码沿用 coinex：1 参数错误、2 内部错误、3 服务不可用（含队列满）、10 余额不足、11 数量太小、市场暂停等。命令号和错误码定义在 `utils/ut_define.h`。
 
@@ -422,7 +424,7 @@ typedef struct order_t {
 | 命令 | 作用 |
 |------|------|
 | `status` | 各线程队列长度、市场数、挂单数、用户数、市场锁的等待和睡眠次数 |
-| `market pause <name>` / `market resume <name>` | 暂停、恢复交易（写 binlog） |
+| `market suspend <id 或名字>` / `market resume <id 或名字>` | 暂停、恢复交易（写 binlog） |
 | `fee reload` | 重新加载 fee.json |
 | `fee show <user_id>` | 查看用户当前费率 |
 | `snapshot` | 立即做一次快照 |

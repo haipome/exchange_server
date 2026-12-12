@@ -1,8 +1,8 @@
 [
-    {"name": "BTCUSDT", "stock": "BTC", "money": "USDT", "price_prec": 2, "amount_prec": 6, "min_amount": "0.0001"},
-    {"name": "ETHUSDT", "stock": "ETH", "money": "USDT", "price_prec": 2, "amount_prec": 5, "min_amount": "0.001"},
-    {"name": "ETHBTC", "stock": "ETH", "money": "BTC", "price_prec": 6, "amount_prec": 4, "min_amount": "0.001"},
-    {"name": "SHIBUSDT", "stock": "SHIB", "money": "USDT", "price_prec": 8, "amount_prec": 0, "min_amount": "10000"},
-    {"name": "BCHUSDT", "stock": "BCH", "money": "USDT", "price_prec": 2, "amount_prec": 4, "min_amount": "0.01"},
-    {"name": "LTCUSDT", "stock": "LTC", "money": "USDT", "price_prec": 2, "amount_prec": 3, "min_amount": "0.1"}
+    {"id": 1, "name": "BTCUSDT", "stock": "BTC", "money": "USDT", "price_prec": 2, "amount_prec": 6, "min_amount": "0.0001"},
+    {"id": 2, "name": "ETHUSDT", "stock": "ETH", "money": "USDT", "price_prec": 2, "amount_prec": 5, "min_amount": "0.001"},
+    {"id": 3, "name": "ETHBTC", "stock": "ETH", "money": "BTC", "price_prec": 6, "amount_prec": 4, "min_amount": "0.001"},
+    {"id": 4, "name": "SHIBUSDT", "stock": "SHIB", "money": "USDT", "price_prec": 8, "amount_prec": 0, "min_amount": "10000"},
+    {"id": 5, "name": "BCHUSDT", "stock": "BCH", "money": "USDT", "price_prec": 2, "amount_prec": 4, "min_amount": "0.01"},
+    {"id": 6, "name": "LTCUSDT", "stock": "LTC", "money": "USDT", "price_prec": 2, "amount_prec": 3, "min_amount": "0.1"}
 ]

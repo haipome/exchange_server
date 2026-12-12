@@ -15,6 +15,7 @@
 static market_t *markets;
 static size_t    count;
 static dict_t   *by_name;
+static dict_t   *by_id;
 
 static uint32_t str_hash(const void *key)
 {
@@ -26,6 +27,16 @@ static int str_compare(const void *a, const void *b)
     return strcmp(a, b);
 }
 
+static uint32_t id_hash(const void *key)
+{
+    return dict_hash_u32((uint32_t)(uintptr_t)key);
+}
+
+static int id_compare(const void *a, const void *b)
+{
+    return (uint32_t)(uintptr_t)a == (uint32_t)(uintptr_t)b ? 0 : 1;
+}
+
 static int load_one(const json_val *node, market_t *m, size_t i)
 {
     char *name = NULL, *stock = NULL, *money = NULL;
@@ -34,7 +45,8 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: item %zu: not an object\n", i);
         return -1;
     }
-    if (read_cfg_str(node, "name", &name, true, NULL) < 0 ||
+    if (read_cfg_uint32(node, "id", &m->id, true, 0) < 0 ||
+            read_cfg_str(node, "name", &name, true, NULL) < 0 ||
             read_cfg_str(node, "stock", &stock, true, NULL) < 0 ||
             read_cfg_str(node, "money", &money, true, NULL) < 0 ||
             read_cfg_int(node, "price_prec", &m->price_prec, true, 0) < 0 ||
@@ -49,6 +61,10 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         goto out;
     }
     memcpy(m->name, name, len + 1);
+    if (m->id == 0) {
+        fprintf(stderr, "markets: %s: id must be > 0\n", m->name);
+        goto out;
+    }
     m->stock = asset_get(stock);
     m->money = asset_get(money);
     if (m->stock == NULL || m->money == NULL || m->stock == m->money) {
@@ -69,15 +85,16 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: %s: min_amount must be > 0, with at most %d decimals\n", m->name, m->amount_prec);
         goto out;
     }
-    if (dict_find(by_name, m->name)) {
-        fprintf(stderr, "markets: %s is there twice\n", m->name);
+    if (dict_find(by_name, m->name) || dict_find(by_id, (void *)(uintptr_t)m->id)) {
+        fprintf(stderr, "markets: %s: the name or the id %u is there twice\n", m->name, m->id);
         goto out;
     }
 
     rwlock_init(&m->lock);
     m->status = MARKET_STATUS_NORMAL;
     dec_make(&m->last, 0, m->price_prec);
-    if (match_init_market(m) < 0 || dict_add(by_name, m->name, m) == NULL) {
+    if (match_init_market(m) < 0 || dict_add(by_name, m->name, m) == NULL ||
+            dict_add(by_id, (void *)(uintptr_t)m->id, m) == NULL) {
         fprintf(stderr, "markets: out of memory\n");
         goto out;
     }
@@ -106,7 +123,9 @@ int init_market(const char *path)
     markets = calloc(count, sizeof(market_t));
     dict_types type = { str_hash, str_compare, NULL, NULL, NULL, NULL };
     by_name = dict_create(&type, (uint32_t)count);
-    if (markets == NULL || by_name == NULL) {
+    dict_types type_id = { id_hash, id_compare, NULL, NULL, NULL, NULL };
+    by_id = dict_create(&type_id, (uint32_t)count);
+    if (markets == NULL || by_name == NULL || by_id == NULL) {
         fprintf(stderr, "markets: out of memory\n");
         goto out;
     }
@@ -124,6 +143,12 @@ out:
 market_t *market_get(const char *name)
 {
     dict_entry *e = dict_find(by_name, name);
+    return e ? e->val : NULL;
+}
+
+market_t *market_get_id(uint32_t id)
+{
+    dict_entry *e = dict_find(by_id, (void *)(uintptr_t)id);
     return e ? e->val : NULL;
 }
 
@@ -146,11 +171,11 @@ void market_set_status(market_t *m, uint32_t status)
     log_info("market %s %s", m->name, status == MARKET_STATUS_NORMAL ? "resumed" : "suspended");
 }
 
-int market_restore(const char *name, uint32_t status, dec_t last)
+int market_restore(uint32_t id, uint32_t status, dec_t last)
 {
-    market_t *m = market_get(name);
+    market_t *m = market_get_id(id);
     if (m == NULL) {
-        log_error("restore: market %s is not in markets.json, its state is dropped", name);
+        log_error("restore: market id %u is not in markets.json, its state is dropped", id);
         return 0;
     }
     m->status = status;

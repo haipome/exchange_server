@@ -217,6 +217,7 @@ void write_order(json_writer *w, const order_t *o)
 {
     json_begin_obj(w);
     json_add_uint(w, "id", o->id);
+    json_add_uint(w, "market_id", o->market->id);
     json_add_str(w, "market", o->market->name);
     json_add_uint(w, "user", o->user_id);
     json_add_int(w, "side", o->side);
@@ -259,20 +260,21 @@ static int get_name(const json_val *params, size_t i, char *out, size_t size)
     return 0;
 }
 
+/* a market or an asset, by its id */
 static market_t *get_market(const json_val *params, size_t i)
 {
-    char name[MARKET_NAME_MAX_LEN + 1];
-    if (get_name(params, i, name, sizeof(name)) < 0)
+    uint32_t id;
+    if (get_uint32(params, i, &id) < 0)
         return NULL;
-    return market_get(name);
+    return market_get_id(id);
 }
 
 static const asset_t *get_asset(const json_val *params, size_t i)
 {
-    char name[ASSET_NAME_MAX_LEN + 1];
-    if (get_name(params, i, name, sizeof(name)) < 0)
+    uint32_t id;
+    if (get_uint32(params, i, &id) < 0)
         return NULL;
-    return asset_get(name);
+    return asset_get_id(id);
 }
 
 /* a decimal string with at most prec decimals, as a dec_t of scale prec;
@@ -439,8 +441,11 @@ static void reply_market_list(const me_task *t)
     for (size_t i = 0; i < market_count(); i++) {
         const market_t *m = market_at(i);
         json_begin_obj(w);
+        json_add_uint(w, "id", m->id);
         json_add_str(w, "name", m->name);
+        json_add_uint(w, "stock_id", m->stock->id);
         json_add_str(w, "stock", m->stock->name);
+        json_add_uint(w, "money_id", m->money->id);
         json_add_str(w, "money", m->money->name);
         json_add_int(w, "stock_prec", m->stock->prec);
         json_add_int(w, "money_prec", m->money->prec);

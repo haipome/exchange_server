@@ -49,17 +49,20 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
         for (size_t i = 0; i < market_count(); i++) {
             market_t *m = market_at(i);
             market_lock_read(m);
-            nw_cli_printf(ses, "%-16s %-9s last %-20s orders %u\n", m->name,
+            nw_cli_printf(ses, "%-6u %-16s %-9s last %-20s orders %u\n", m->id, m->name,
                     m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended", dec_str(m->last), dict_size(m->orders));
             market_unlock(m);
         }
         return;
     }
     if (argc != 3 || (strcmp(argv[1], "suspend") != 0 && strcmp(argv[1], "resume") != 0)) {
-        nw_cli_printf(ses, "usage: market [suspend|resume <name>]\n");
+        nw_cli_printf(ses, "usage: market [suspend|resume <id or name>]\n");
         return;
     }
-    market_t *m = market_get(argv[2]);
+    /* people type names more readily than ids: either will do */
+    char *end;
+    unsigned long id = strtoul(argv[2], &end, 10);
+    market_t *m = *end == '\0' && end != argv[2] ? market_get_id((uint32_t)id) : market_get(argv[2]);
     if (m == NULL) {
         nw_cli_printf(ses, "no market %s\n", argv[2]);
         return;
@@ -74,7 +77,7 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
         nw_cli_printf(ses, "the writer is busy, try again\n");
         return;
     }
-    log_info("cli: market %s %s", argv[1], m->name);
+    log_info("cli: market %s %u %s", argv[1], m->id, m->name);
     nw_cli_printf(ses, "ok\n");
 }
 

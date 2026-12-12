@@ -33,8 +33,7 @@ enum {
 
 typedef struct order_event {
     uint32_t type;                              /* EVENT_ORDER */
-    char     market[MARKET_NAME_MAX_LEN + 1];
-    order_t  order;
+    order_t  order;                             /* its market is read for its id and name */
 } order_event;
 
 typedef struct deal_event {
@@ -42,24 +41,24 @@ typedef struct deal_event {
     uint32_t taker_side;
     double   time;
     uint64_t id;
-    char     market[MARKET_NAME_MAX_LEN + 1];
+    const market_t *market;                     /* markets and assets live as long as the process */
     uint64_t ask_id, bid_id;
     uint32_t ask_user, bid_user;
     dec_t    price, amount, deal;
     dec_t    ask_fee, bid_fee;
-    char     ask_fee_asset[ASSET_NAME_MAX_LEN + 1];
-    char     bid_fee_asset[ASSET_NAME_MAX_LEN + 1];
+    const asset_t *ask_fee_asset;
+    const asset_t *bid_fee_asset;
 } deal_event;
 
 typedef struct balance_event {
     uint32_t type;                              /* EVENT_BALANCE */
     uint32_t user_id;
     double   time;
-    char     asset[ASSET_NAME_MAX_LEN + 1];
+    const asset_t  *asset;                      /* markets and assets live as long as the process */
     char     business[BUSINESS_NAME_MAX_LEN + 1];
     dec_t    change;
     dec_t    balance;
-    char     market[MARKET_NAME_MAX_LEN + 1];   /* of a deal, "" if not */
+    const market_t *market;                     /* of a deal, NULL if not */
     uint64_t order_id;
     uint64_t deal_id;
     uint32_t detail_len;                        /* bytes of detail, of a change from outside */
@@ -95,7 +94,6 @@ void message_order(const order_t *order)
         return;
     order_event ev;
     ev.type = EVENT_ORDER;
-    sstrncpy(ev.market, order->market->name, sizeof(ev.market));
     ev.order = *order;
     put(&ev, sizeof(ev));
 }
@@ -111,7 +109,7 @@ void message_deal(double time, uint64_t deal_id, const market_t *m, uint32_t tak
     ev.taker_side = taker_side;
     ev.time = time;
     ev.id = deal_id;
-    sstrncpy(ev.market, m->name, sizeof(ev.market));
+    ev.market = m;
     ev.ask_id = ask->id;
     ev.bid_id = bid->id;
     ev.ask_user = ask->user_id;
@@ -121,8 +119,8 @@ void message_deal(double time, uint64_t deal_id, const market_t *m, uint32_t tak
     ev.deal = deal;
     ev.ask_fee = ask_fee;
     ev.bid_fee = bid_fee;
-    sstrncpy(ev.ask_fee_asset, ask_fee_asset->name, sizeof(ev.ask_fee_asset));
-    sstrncpy(ev.bid_fee_asset, bid_fee_asset->name, sizeof(ev.bid_fee_asset));
+    ev.ask_fee_asset = ask_fee_asset;
+    ev.bid_fee_asset = bid_fee_asset;
     put(&ev, sizeof(ev));
 }
 
@@ -134,11 +132,11 @@ static void balance_fill(balance_event *ev, double time, uint32_t user_id, const
     ev->type = EVENT_BALANCE;
     ev->user_id = user_id;
     ev->time = time;
-    sstrncpy(ev->asset, asset->name, sizeof(ev->asset));
+    ev->asset = asset;
     sstrncpy(ev->business, business, sizeof(ev->business));
     ev->change = change;
     ev->balance = balance;
-    ev->market[0] = '\0';
+    ev->market = NULL;
     ev->order_id = 0;
     ev->deal_id = 0;
     ev->detail_len = 0;
@@ -168,7 +166,7 @@ void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, 
         return;
     balance_event ev;
     balance_fill(&ev, time, user_id, asset, business, change, balance);
-    sstrncpy(ev.market, m->name, sizeof(ev.market));
+    ev.market = m;
     ev.order_id = order_id;
     ev.deal_id = deal_id;
     put(&ev, sizeof(ev));
@@ -183,11 +181,12 @@ uint64_t message_dropped(void)
  * The thread of the output.
  */
 
-static void text_order(json_writer *w, const order_t *o, const char *market)
+static void text_order(json_writer *w, const order_t *o)
 {
     json_begin_obj(w);
     json_add_uint(w, "id", o->id);
-    json_add_str(w, "market", market);
+    json_add_uint(w, "market_id", o->market->id);
+    json_add_str(w, "market", o->market->name);
     json_add_uint(w, "user", o->user_id);
     json_add_int(w, "side", o->side);
     json_add_real(w, "ctime", o->create_time);
@@ -214,7 +213,8 @@ static void text_deal(json_writer *w, const deal_event *ev)
     json_begin_obj(w);
     json_add_uint(w, "id", ev->id);
     json_add_real(w, "time", ev->time);
-    json_add_str(w, "market", ev->market);
+    json_add_uint(w, "market_id", ev->market->id);
+    json_add_str(w, "market", ev->market->name);
     json_add_int(w, "taker_side", ev->taker_side);
     json_add_str(w, "price", dec_str(ev->price));
     json_add_str(w, "amount", dec_str(ev->amount));
@@ -222,11 +222,13 @@ static void text_deal(json_writer *w, const deal_event *ev)
     json_add_uint(w, "ask_id", ev->ask_id);
     json_add_uint(w, "ask_user", ev->ask_user);
     json_add_str(w, "ask_fee", dec_str(ev->ask_fee));
-    json_add_str(w, "ask_fee_asset", ev->ask_fee_asset);
+    json_add_uint(w, "ask_fee_asset_id", ev->ask_fee_asset->id);
+    json_add_str(w, "ask_fee_asset", ev->ask_fee_asset->name);
     json_add_uint(w, "bid_id", ev->bid_id);
     json_add_uint(w, "bid_user", ev->bid_user);
     json_add_str(w, "bid_fee", dec_str(ev->bid_fee));
-    json_add_str(w, "bid_fee_asset", ev->bid_fee_asset);
+    json_add_uint(w, "bid_fee_asset_id", ev->bid_fee_asset->id);
+    json_add_str(w, "bid_fee_asset", ev->bid_fee_asset->name);
     json_end_obj(w);
 }
 
@@ -235,15 +237,17 @@ static void text_balance(json_writer *w, const balance_event *ev)
     json_begin_obj(w);
     json_add_real(w, "time", ev->time);
     json_add_uint(w, "user", ev->user_id);
-    json_add_str(w, "asset", ev->asset);
+    json_add_uint(w, "asset_id", ev->asset->id);
+    json_add_str(w, "asset", ev->asset->name);
     json_add_str(w, "business", ev->business);
     json_add_str(w, "change", dec_str(ev->change));
     json_add_str(w, "balance", dec_str(ev->balance));
     if (ev->detail_len) {
         json_add_raw(w, "detail", ev->detail, ev->detail_len);
-    } else if (ev->market[0]) {
+    } else if (ev->market) {
         json_add_obj(w, "detail");
-        json_add_str(w, "m", ev->market);
+        json_add_uint(w, "mi", ev->market->id);
+        json_add_str(w, "m", ev->market->name);
         json_add_uint(w, "i", ev->order_id);
         json_add_uint(w, "d", ev->deal_id);
         json_end_obj(w);
@@ -268,7 +272,7 @@ static void on_task(nw_exe *e, void *data, size_t size)
     case EVENT_ORDER: {
         const order_event *ev = data;
         log = log_orders;
-        text_order(&w, &ev->order, ev->market);
+        text_order(&w, &ev->order);
         break;
     }
     case EVENT_DEAL:

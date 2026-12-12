@@ -131,7 +131,7 @@ void binlog_balance(uint32_t user_id, uint32_t asset_id, const balance_t *b)
 void binlog_pack_order(void **p, size_t *left, const order_t *o)
 {
     pack_uint64_le(p, left, o->id);
-    pack_varstr(p, left, o->market->name, strlen(o->market->name));
+    pack_uint32_le(p, left, o->market->id);
     pack_uint32_le(p, left, o->user_id);
     pack_uint32_le(p, left, o->side);
     pack_uint32_le(p, left, o->option);
@@ -151,11 +151,12 @@ void binlog_pack_order(void **p, size_t *left, const order_t *o)
 /* an order as pack_order wrote it; market NULL if it is not configured */
 static int unpack_order(void **p, size_t *left, order_t *o)
 {
-    const char *market, *source;
-    size_t market_len, source_len;
+    const char *source;
+    size_t source_len;
+    uint32_t market_id;
     memset(o, 0, sizeof(*o));
     if (unpack_uint64_le(p, left, &o->id) < 0 ||
-            unpack_varstr(p, left, &market, &market_len) < 0 ||
+            unpack_uint32_le(p, left, &market_id) < 0 ||
             unpack_uint32_le(p, left, &o->user_id) < 0 ||
             unpack_uint32_le(p, left, &o->side) < 0 ||
             unpack_uint32_le(p, left, &o->option) < 0 ||
@@ -171,7 +172,9 @@ static int unpack_order(void **p, size_t *left, order_t *o)
             unpack_dec(p, left, &o->stock_fee) < 0 ||
             unpack_varstr(p, left, &source, &source_len) < 0)
         return -1;
-    o->market = market_get(market);
+    o->market = market_get_id(market_id);
+    if (o->market == NULL)
+        log_error("restore: market id %u is not in markets.json, order %"PRIu64" is dropped", market_id, o->id);
     sstrncpy(o->source, source, sizeof(o->source));
     return 0;
 }
@@ -192,14 +195,14 @@ void binlog_order_del(const market_t *m, uint64_t order_id)
     void *p = record_begin(&left);
     if (p == NULL)
         return;
-    pack_varstr(&p, &left, m->name, strlen(m->name));
+    pack_uint32_le(&p, &left, m->id);
     pack_uint64_le(&p, &left, order_id);
     record_end(BINLOG_ORDER_DEL, p);
 }
 
 void binlog_pack_market(void **p, size_t *left, const market_t *m)
 {
-    pack_varstr(p, left, m->name, strlen(m->name));
+    pack_uint32_le(p, left, m->id);
     pack_uint32_le(p, left, m->status);
     pack_dec(p, left, m->last);
 }
@@ -303,21 +306,20 @@ int binlog_apply(uint8_t type, void *p, size_t left)
         return match_restore_order(&o);
     }
     case BINLOG_ORDER_DEL: {
-        const char *name;
+        uint32_t market_id;
         uint64_t id;
-        if (unpack_varstr(&p, &left, &name, NULL) < 0 || unpack_uint64_le(&p, &left, &id) < 0)
+        if (unpack_uint32_le(&p, &left, &market_id) < 0 || unpack_uint64_le(&p, &left, &id) < 0)
             return -1;
-        market_t *m = market_get(name);
+        market_t *m = market_get_id(market_id);
         return m ? match_restore_delete(m, id) : 0;
     }
     case BINLOG_MARKET: {
-        const char *name;
-        uint32_t status;
+        uint32_t market_id, status;
         dec_t last;
-        if (unpack_varstr(&p, &left, &name, NULL) < 0 || unpack_uint32_le(&p, &left, &status) < 0 ||
+        if (unpack_uint32_le(&p, &left, &market_id) < 0 || unpack_uint32_le(&p, &left, &status) < 0 ||
                 unpack_dec(&p, &left, &last) < 0)
             return -1;
-        return market_restore(name, status, last);
+        return market_restore(market_id, status, last);
     }
     case BINLOG_FUNDS: {
         uint32_t user_id, asset_id, ftype;

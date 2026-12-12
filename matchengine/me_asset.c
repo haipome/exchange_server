@@ -79,6 +79,10 @@ int init_asset(const char *path)
         }
         memcpy(a->name, name, len + 1);
         free(name);
+        if (a->id == 0) {
+            fprintf(stderr, "assets: %s: id must be > 0\n", a->name);
+            goto out;
+        }
         if (a->prec < 0 || a->prec > DEC_MAX_SCALE) {
             fprintf(stderr, "assets: %s: prec %d is not in [0, %d]\n", a->name, a->prec, DEC_MAX_SCALE);
             goto out;
