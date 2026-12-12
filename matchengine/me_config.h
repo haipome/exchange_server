@@ -20,6 +20,7 @@ typedef struct me_settings {
     int             reader_num;
     uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
     int             lock_spin_us;       /* a thread spins this long on a taken market lock, then sleeps */
+    int             worker_spin_us;     /* a writer or reader looks at its empty queue this long, then sleeps */
 
     /* the other files, relative to the directory of the main one */
     char           *assets_path;

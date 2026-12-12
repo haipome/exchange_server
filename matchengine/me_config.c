@@ -57,6 +57,7 @@ int init_config(const char *path)
             read_cfg_int(root, "reader_num", &settings.reader_num, false, 2) < 0 ||
             read_cfg_uint32(root, "writer_queue", &settings.writer_queue, false, 4 << 20) < 0 ||
             read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20) < 0 ||
+            read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0) < 0 ||
             read_cfg_str(root, "assets", &assets, false, "assets.json") < 0 ||
             read_cfg_str(root, "markets", &markets, false, "markets.json") < 0 ||
             read_cfg_str(root, "fee", &fee, false, "fee.json") < 0 ||
@@ -79,8 +80,9 @@ int init_config(const char *path)
         fprintf(stderr, "config: writer_num and reader_num are 1 to 256\n");
         goto out;
     }
-    if (settings.lock_spin_us < 0 || settings.lock_spin_us > 10000) {
-        fprintf(stderr, "config: lock_spin_us is 0 to 10000\n");
+    if (settings.lock_spin_us < 0 || settings.lock_spin_us > 10000 ||
+            settings.worker_spin_us < 0 || settings.worker_spin_us > 1000000) {
+        fprintf(stderr, "config: lock_spin_us is 0 to 10000, worker_spin_us 0 to 1000000\n");
         goto out;
     }
     if (settings.svr.thread_count == 0) {

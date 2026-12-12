@@ -6,6 +6,7 @@
     "reader_num": 2,
     "writer_queue": 4194304,
     "lock_spin_us": 20,
+    "worker_spin_us": 0,
     "assets": "assets.json",
     "markets": "markets.json",
     "fee": "fee.json",
