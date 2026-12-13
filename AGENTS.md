@@ -121,3 +121,4 @@ cd utils/test && make test             # utils 的测试，约 6 分钟
   ```
 - 改了并发、锁、线程交接，要在普通、ASan、TSan 三种构建下都跑功能测试；必要时跑压测加并发查询，在 TSan 下确认 0 警告。
 - 改 asnw 或 utils 时，它们也是独立的上游仓库，要说明改了什么，方便同步过去。
+- `utils/ut_dec.c`、`ut_dec.h` 和 `utils/test` 里的 dec 测试是 [sdec](https://github.com/haipome/sdec) 的副本，只改了文件名和 include。要改先改 sdec，再复制过来。

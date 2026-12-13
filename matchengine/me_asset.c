@@ -138,6 +138,6 @@ const char *asset_str(const asset_t *asset, dec_t val)
 {
     dec_t r;
     if (dec_rescale(&r, val, asset->prec, DEC_ROUND_DOWN) < 0)
-        return dec_str(val);
-    return dec_str(r);
+        return dec_str(val, false);
+    return dec_str(r, false);
 }

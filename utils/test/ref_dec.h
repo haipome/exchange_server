@@ -36,7 +36,7 @@ enum {
     REF_DEC_EOVERFLOW   = -1,       /* result does not fit in int64 */
     REF_DEC_EDIVZERO    = -2,
     REF_DEC_EINVAL      = -3,       /* bad argument or bad string */
-    REF_DEC_EPRECISION  = -4,       /* string has more than 18 significant decimals */
+    REF_DEC_EPRECISION  = -4,       /* string has more than 18 decimals (not counting trailing zeros) */
     REF_DEC_ESIZE       = -5,       /* buffer too small */
 };
 

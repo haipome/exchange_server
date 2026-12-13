@@ -30,7 +30,7 @@ static int check_fee(const char *key, dec_t fee)
 {
     dec_t one = DEC_INIT(1, 0);
     if (dec_sign(fee) < 0 || dec_cmp(fee, one) >= 0) {
-        fprintf(stderr, "config: %s: %s is not in [0, 1)\n", key, dec_str(fee));
+        fprintf(stderr, "config: %s: %s is not in [0, 1)\n", key, dec_str(fee, true));
         return -1;
     }
     return 0;
@@ -55,8 +55,8 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_str(root, "assets", assets, false, "assets.json"));
     ERR_RET_LN(read_cfg_str(root, "markets", markets, false, "markets.json"));
     ERR_RET_LN(read_cfg_str(root, "fee", fee, false, "fee.json"));
-    ERR_RET_LN(read_cfg_dec(root, "default_taker_fee", &settings.default_taker_fee, true, NULL));
-    ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, true, NULL));
+    ERR_RET_LN(read_cfg_dec(root, "default_taker_fee", &settings.default_taker_fee, FEE_PREC, true, NULL));
+    ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, FEE_PREC, true, NULL));
     ERR_RET_LN(read_cfg_str(root, "data_dir", data_dir, true, NULL));
     ERR_RET_LN(read_cfg_real(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 0.05));
     ERR_RET_LN(read_cfg_bool(root, "binlog_fsync", &settings.binlog_fsync, false, false));

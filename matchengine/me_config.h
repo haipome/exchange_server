@@ -11,6 +11,9 @@
 # include "ut_config.h"
 # include "ut_dec.h"
 
+/* the decimals of a fee rate: config.json and fee.json give at most so many */
+# define FEE_PREC   8
+
 typedef struct me_settings {
     log_cfg         log;
     rpc_svr_cfg     svr;

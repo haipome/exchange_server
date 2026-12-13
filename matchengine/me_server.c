@@ -244,14 +244,14 @@ void write_order(json_writer *w, const order_t *o)
     json_add_int(w, "side", o->side);
     json_add_real(w, "ctime", o->create_time);
     json_add_real(w, "mtime", o->update_time);
-    json_add_str(w, "price", dec_str(o->price));
-    json_add_str(w, "amount", dec_str(o->amount));
-    json_add_str(w, "left", dec_str(o->left));
-    json_add_str(w, "frozen", dec_str(o->frozen));
-    json_add_str(w, "deal_stock", dec_str(o->deal_stock));
-    json_add_str(w, "deal_money", dec_str(o->deal_money));
-    json_add_str(w, "money_fee", dec_str(o->money_fee));
-    json_add_str(w, "stock_fee", dec_str(o->stock_fee));
+    json_add_str(w, "price", dec_str(o->price, false));
+    json_add_str(w, "amount", dec_str(o->amount, false));
+    json_add_str(w, "left", dec_str(o->left, false));
+    json_add_str(w, "frozen", dec_str(o->frozen, false));
+    json_add_str(w, "deal_stock", dec_str(o->deal_stock, false));
+    json_add_str(w, "deal_money", dec_str(o->deal_money, false));
+    json_add_str(w, "money_fee", dec_str(o->money_fee, false));
+    json_add_str(w, "stock_fee", dec_str(o->stock_fee, false));
     json_add_str(w, "source", o->source);
     json_end_obj(w);
 }
@@ -298,17 +298,21 @@ static const asset_t *get_asset(const json_val *params, size_t i)
     return asset_get_id(id);
 }
 
-/* a decimal string with at most prec decimals, as a dec_t of scale prec;
+/* a decimal string, as a dec_t of scale prec: a nonzero decimal past prec
+ * is an error, zeros past it are not ("1.2300" at prec 2);
  * |coef| <= ME_MAX_COEF */
 static int get_dec(const json_val *params, size_t i, int prec, dec_t *out)
 {
     const char *s;
     if (json_arr_get_str(params, i, &s) < 0)
         return -1;
+    size_t len = json_get_len(json_arr_get(params, i));
     dec_t d;
-    if (dec_from_strn(&d, s, json_get_len(json_arr_get(params, i))) < 0 || d.scale > prec ||
-            dec_rescale(&d, d, prec, DEC_ROUND_DOWN) < 0)
-        return -1;
+    int rc = dec_from_strn(&d, s, len, prec, DEC_ROUND_DOWN);
+    if (rc < 0)
+        return -1;      /* not a number, or too large */
+    if (rc == 1)
+        return -1;      /* more decimals than prec */
     if (d.coef > ME_MAX_COEF || d.coef < -ME_MAX_COEF)
         return -1;
     *out = d;
@@ -584,7 +588,7 @@ static void reply_market_list(const me_task *t)
         json_add_int(w, "money_prec", m->money->prec);
         json_add_int(w, "price_prec", m->price_prec);
         json_add_int(w, "amount_prec", m->amount_prec);
-        json_add_str(w, "min_amount", dec_str(m->min_amount));
+        json_add_str(w, "min_amount", dec_str(m->min_amount, false));
         json_end_obj(w);
     }
     json_end_arr(w);

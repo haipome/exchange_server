@@ -97,9 +97,14 @@ int main(void)
     free(cc.binds);
 
     dec_t fee; int count; uint64_t big; int64_t neg; double ratio; bool on; uint32_t u32; char *s;
-    CHECK(read_cfg_dec(root, "fee", &fee, true, NULL) == 0 && fee.coef == 1 && fee.scale == 3);
-    CHECK(read_cfg_dec(root, "missing", &fee, false, "0.25") == 0 && fee.coef == 25 && fee.scale == 2);
-    CHECK(read_cfg_dec(root, "ratio", &fee, true, NULL) < 0 && strstr(last_error(), "string") != NULL);
+    CHECK(read_cfg_dec(root, "fee", &fee, 3, true, NULL) == 0 && fee.coef == 1 && fee.scale == 3);
+    CHECK(read_cfg_dec(root, "fee", &fee, 6, true, NULL) == 0 && fee.coef == 1000 && fee.scale == 6);
+    CHECK(read_cfg_dec(root, "fee", &fee, 2, true, NULL) < 0 && strstr(last_error(), "more than 2 decimals") != NULL);
+    CHECK(read_cfg_dec(root, "fee", &fee, 19, true, NULL) < 0 && strstr(last_error(), "decimals is not in") != NULL);
+    CHECK(read_cfg_dec(root, "count", &fee, 2, true, NULL) == 0 && fee.coef == 500 && fee.scale == 2);
+    CHECK(read_cfg_dec(root, "missing", &fee, 2, false, "0.25") == 0 && fee.coef == 25 && fee.scale == 2);
+    CHECK(read_cfg_dec(root, "missing", &fee, 1, false, "0.25") < 0 && strstr(last_error(), "default") != NULL);
+    CHECK(read_cfg_dec(root, "ratio", &fee, 3, true, NULL) < 0 && strstr(last_error(), "string") != NULL);
     CHECK(read_cfg_int(root, "count", &count, true, 0) == 0 && count == 5);
     CHECK(read_cfg_uint64(root, "big", &big, true, 0) == 0 && big == UINT64_MAX);
     CHECK(read_cfg_int64(root, "neg", &neg, true, 0) == 0 && neg == -1);
@@ -136,7 +141,7 @@ int main(void)
     char logdir[256]; snprintf(logdir, sizeof logdir, "%s/cfglog_%d", dir, getpid());
     CHECK(create_dir(logdir) == 0 || 1);
     CHECK(init_log_cfg(&log) == 0);
-    log_info("config read: fee %s", dec_str(fee));
+    log_info("config read: fee %s", dec_str(fee, false));
     dlog_flush_all();
     free(log.path);         /* dlog_init keeps a copy */
 

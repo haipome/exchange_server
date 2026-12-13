@@ -182,12 +182,12 @@ static void unfreeze_left(order_t *o)
     balance_user u;
     if (balance_lock_write(&u, o->user_id) < 0) {
         log_fatal("out of memory: frozen %s %s of order %"PRIu64" not given back",
-                dec_str(o->frozen), asset->name, o->id);
+                dec_str(o->frozen, false), asset->name, o->id);
         return;
     }
     int ret = balance_unfreeze(&u, asset, o->frozen);
     if (ret != 0)
-        log_fatal("bug: unfreeze of user %u, %s %s failed: %d", o->user_id, asset->name, dec_str(o->frozen), ret);
+        log_fatal("bug: unfreeze of user %u, %s %s failed: %d", o->user_id, asset->name, dec_str(o->frozen, false), ret);
     balance_unlock(&u);
     dec_make(&o->frozen, 0, asset->prec);
 }
@@ -242,11 +242,11 @@ static int deal_init(deal_info *d, market_t *m, order_t *taker, order_t *maker, 
 
     /* the deal, truncated to the money: the same for both sides */
     if (dec_mul(&d->money, d->price, d->amount, m->money->prec, DEC_ROUND_DOWN) < 0) {
-        log_fatal("bug: overflow in a deal of %s: %s x %s", m->name, dec_str(d->price), dec_str(d->amount));
+        log_fatal("bug: overflow in a deal of %s: %s x %s", m->name, dec_str(d->price, false), dec_str(d->amount, false));
         return -1;
     }
     if (dec_rescale(&d->stock, d->amount, m->stock->prec, DEC_ROUND_DOWN) < 0) {
-        log_fatal("bug: overflow in a deal of %s: amount %s", m->name, dec_str(d->amount));
+        log_fatal("bug: overflow in a deal of %s: amount %s", m->name, dec_str(d->amount, false));
         return -1;
     }
     d->id = __atomic_add_fetch(&deal_id_last, 1, __ATOMIC_RELAXED);
@@ -279,7 +279,7 @@ static void settle(balance_user *u, const deal_info *d, const order_t *o, settle
         break;
     }
     if (ret != 0) {
-        log_fatal("bug: %s of user %u, %s %s failed: %d", business, o->user_id, asset->name, dec_str(amount), ret);
+        log_fatal("bug: %s of user %u, %s %s failed: %d", business, o->user_id, asset->name, dec_str(amount, false), ret);
         return;
     }
     balance_t after;
@@ -342,7 +342,7 @@ static void add_fee_income(balance_user *u, const asset_t *asset, dec_t fee)
         return;
     int ret = balance_add(u, asset, fee);
     if (ret != 0)
-        log_fatal("bug: fee income of the system user, %s %s failed: %d", asset->name, dec_str(fee), ret);
+        log_fatal("bug: fee income of the system user, %s %s failed: %d", asset->name, dec_str(fee, false), ret);
 }
 
 /* the fees of both sides to the system user */

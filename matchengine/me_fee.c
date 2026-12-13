@@ -61,8 +61,8 @@ static int check_rate(dec_t rate)
 static int read_rate(const json_val *node, uint32_t *user_id, fee_rate *r)
 {
     ERR_RET_LN(read_cfg_uint32(node, "user_id", user_id, true, 0));
-    ERR_RET_LN(read_cfg_dec(node, "taker", &r->taker, true, NULL));
-    ERR_RET_LN(read_cfg_dec(node, "maker", &r->maker, true, NULL));
+    ERR_RET_LN(read_cfg_dec(node, "taker", &r->taker, FEE_PREC, true, NULL));
+    ERR_RET_LN(read_cfg_dec(node, "maker", &r->maker, FEE_PREC, true, NULL));
     return 0;
 }
 

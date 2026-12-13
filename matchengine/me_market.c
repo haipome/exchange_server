@@ -47,7 +47,7 @@ static int read_market(const json_val *node, market_t *m, char **name, char **st
     ERR_RET_LN(read_cfg_str(node, "money", money, true, NULL));
     ERR_RET_LN(read_cfg_int(node, "price_prec", &m->price_prec, true, 0));
     ERR_RET_LN(read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0));
-    ERR_RET_LN(read_cfg_dec(node, "min_amount", &m->min_amount, true, NULL));
+    ERR_RET_LN(read_cfg_dec(node, "min_amount", &m->min_amount, m->amount_prec, true, NULL));
     return 0;
 }
 
@@ -89,9 +89,8 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: %s: price_prec %d is not in [0, %d]\n", m->name, m->price_prec, DEC_MAX_SCALE);
         goto out;
     }
-    if (dec_sign(m->min_amount) <= 0 || m->min_amount.scale > m->amount_prec ||
-            dec_rescale(&m->min_amount, m->min_amount, m->amount_prec, DEC_ROUND_DOWN) < 0) {
-        fprintf(stderr, "markets: %s: min_amount must be > 0, with at most %d decimals\n", m->name, m->amount_prec);
+    if (dec_sign(m->min_amount) <= 0) {
+        fprintf(stderr, "markets: %s: min_amount must be > 0\n", m->name);
         goto out;
     }
     if (dict_find(by_name, m->name) || dict_find(by_id, (void *)(uintptr_t)m->id)) {

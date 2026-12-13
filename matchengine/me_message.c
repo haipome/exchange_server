@@ -191,13 +191,13 @@ static void text_order(json_writer *w, const order_t *o)
     json_add_int(w, "side", o->side);
     json_add_real(w, "ctime", o->create_time);
     json_add_real(w, "mtime", o->update_time);
-    json_add_str(w, "price", dec_str(o->price));
-    json_add_str(w, "amount", dec_str(o->amount));
-    json_add_str(w, "left", dec_str(o->left));
-    json_add_str(w, "deal_stock", dec_str(o->deal_stock));
-    json_add_str(w, "deal_money", dec_str(o->deal_money));
-    json_add_str(w, "money_fee", dec_str(o->money_fee));
-    json_add_str(w, "stock_fee", dec_str(o->stock_fee));
+    json_add_str(w, "price", dec_str(o->price, false));
+    json_add_str(w, "amount", dec_str(o->amount, false));
+    json_add_str(w, "left", dec_str(o->left, false));
+    json_add_str(w, "deal_stock", dec_str(o->deal_stock, false));
+    json_add_str(w, "deal_money", dec_str(o->deal_money, false));
+    json_add_str(w, "money_fee", dec_str(o->money_fee, false));
+    json_add_str(w, "stock_fee", dec_str(o->stock_fee, false));
     json_add_str(w, "source", o->source);
     json_end_obj(w);
 }
@@ -216,17 +216,17 @@ static void text_deal(json_writer *w, const deal_event *ev)
     json_add_uint(w, "market_id", ev->market->id);
     json_add_str(w, "market", ev->market->name);
     json_add_int(w, "taker_side", ev->taker_side);
-    json_add_str(w, "price", dec_str(ev->price));
-    json_add_str(w, "amount", dec_str(ev->amount));
-    json_add_str(w, "deal", dec_str(ev->deal));
+    json_add_str(w, "price", dec_str(ev->price, false));
+    json_add_str(w, "amount", dec_str(ev->amount, false));
+    json_add_str(w, "deal", dec_str(ev->deal, false));
     json_add_uint(w, "ask_id", ev->ask_id);
     json_add_uint(w, "ask_user", ev->ask_user);
-    json_add_str(w, "ask_fee", dec_str(ev->ask_fee));
+    json_add_str(w, "ask_fee", dec_str(ev->ask_fee, false));
     json_add_uint(w, "ask_fee_asset_id", ev->ask_fee_asset->id);
     json_add_str(w, "ask_fee_asset", ev->ask_fee_asset->name);
     json_add_uint(w, "bid_id", ev->bid_id);
     json_add_uint(w, "bid_user", ev->bid_user);
-    json_add_str(w, "bid_fee", dec_str(ev->bid_fee));
+    json_add_str(w, "bid_fee", dec_str(ev->bid_fee, false));
     json_add_uint(w, "bid_fee_asset_id", ev->bid_fee_asset->id);
     json_add_str(w, "bid_fee_asset", ev->bid_fee_asset->name);
     json_end_obj(w);
@@ -240,8 +240,8 @@ static void text_balance(json_writer *w, const balance_event *ev)
     json_add_uint(w, "asset_id", ev->asset->id);
     json_add_str(w, "asset", ev->asset->name);
     json_add_str(w, "business", ev->business);
-    json_add_str(w, "change", dec_str(ev->change));
-    json_add_str(w, "balance", dec_str(ev->balance));
+    json_add_str(w, "change", dec_str(ev->change, false));
+    json_add_str(w, "balance", dec_str(ev->balance, false));
     if (ev->detail_len) {
         json_add_raw(w, "detail", ev->detail, ev->detail_len);
     } else if (ev->market) {

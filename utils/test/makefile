@@ -10,12 +10,13 @@ SAN    := -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
 INCS   := -I.. -I. -I../../asnw
 LIBS   := ../libutils.a ../../asnw/libasnw.a -lev -lpthread -lz -lm
 
-TESTS  := test_dec test_dec_plain test_dec_str test_config test_dict test_list \
+TESTS  := test_dec_unit test_dec test_dec_plain test_dec_str test_config test_dict test_list \
           test_misc test_pack test_rwlock test_rwlock_tsan test_signal
 
 .PHONY: test bench clean
 
 test: $(TESTS)
+	./test_dec_unit
 	./test_dec
 	./test_dec_plain 1000000
 	python3 -I gen_pow10.py > /dev/null
@@ -28,6 +29,9 @@ test: $(TESTS)
 	./test_rwlock 2
 	./test_rwlock_tsan 1
 	./test_signal 2> /dev/null
+
+test_dec_unit: ../ut_dec.c ../ut_dec.h test_dec_unit.c
+	$(CC) $(CFLAGS) $(SAN) -I.. ../ut_dec.c test_dec_unit.c -o $@
 
 test_dec: ../ut_dec.c ../ut_dec.h ref_dec.c ref_dec.h test_dec.c
 	$(CC) $(CFLAGS) $(SAN) -I.. -I. ../ut_dec.c ref_dec.c test_dec.c -o $@

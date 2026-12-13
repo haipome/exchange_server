@@ -53,7 +53,7 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
             market_t *m = market_at(i);
             market_lock_read(m);
             nw_cli_printf(ses, "%-6u %-16s %-9s last %-20s orders %u\n", m->id, m->name,
-                    m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended", dec_str(m->last), dict_size(m->orders));
+                    m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended", dec_str(m->last, false), dict_size(m->orders));
             market_unlock(m);
         }
         return;
@@ -105,7 +105,7 @@ static void on_fee(nw_ses *ses, int argc, char *argv[])
     if (argc == 3 && strcmp(argv[1], "show") == 0) {
         fee_rate rate;
         fee_get((uint32_t)strtoul(argv[2], NULL, 10), &rate);
-        nw_cli_printf(ses, "taker %s, maker %s\n", dec_str(rate.taker), dec_str(rate.maker));
+        nw_cli_printf(ses, "taker %s, maker %s\n", dec_str(rate.taker, true), dec_str(rate.maker, true));
         return;
     }
     nw_cli_printf(ses, "usage: fee reload | fee show <user_id>\n");

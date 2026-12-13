@@ -196,8 +196,10 @@ int read_cfg_real(const json_val *node, const char *key, double *val, bool requi
     return 0;
 }
 
-int read_cfg_dec(const json_val *node, const char *key, dec_t *val, bool required, const char *def)
+int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, bool required, const char *def)
 {
+    if (scale < 0 || scale > DEC_MAX_SCALE)
+        return fail("%s: %d decimals is not in [0, %d]", key, scale, DEC_MAX_SCALE);
     bool missing;
     int rc;
     const json_val *v = get(node, key, required, &missing, &rc);
@@ -207,15 +209,24 @@ int read_cfg_dec(const json_val *node, const char *key, dec_t *val, bool require
     if (missing) {
         if (def == NULL)
             return fail("%s: required", key);
-        rc = dec_from_str(&d, def);
+        rc = dec_from_str(&d, def, scale, DEC_ROUND_DOWN);
         if (rc < 0)
             return fail("%s: default \"%s\": %s", key, def, dec_strerror(rc));
+        if (rc == 1)
+            return fail("%s: default \"%s\": more than %d decimals", key, def, scale);
     } else if (json_is_str(v)) {
-        rc = dec_from_strn(&d, json_get_str(v), json_get_len(v));
+        const char *s = json_get_str(v);
+        rc = dec_from_strn(&d, s, json_get_len(v), scale, DEC_ROUND_DOWN);
         if (rc < 0)
-            return fail("%s: \"%s\": %s", key, json_get_str(v), dec_strerror(rc));
+            return fail("%s: \"%s\": %s", key, s, dec_strerror(rc));
+        if (rc == 1)
+            return fail("%s: \"%s\": more than %d decimals", key, s, scale);
     } else if (json_is_int(v)) {
-        dec_make(&d, json_get_int(v), 0);
+        dec_t whole;
+        dec_make(&whole, json_get_int(v), 0);
+        rc = dec_rescale(&d, whole, scale, DEC_ROUND_DOWN);
+        if (rc < 0)
+            return fail("%s: %s with %d decimals: %s", key, dec_str(whole, false), scale, dec_strerror(rc));
     } else {
         return fail("%s: not a decimal: write it as a string, as \"0.001\"", key);
     }

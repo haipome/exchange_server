@@ -108,8 +108,8 @@ static void write_levels(json_writer *w, const char *key, const depth_level *lev
     json_add_arr(w, key);
     for (size_t i = 0; i < n; i++) {
         json_begin_arr(w);
-        json_put_str(w, dec_str(levels[i].price));
-        json_put_str(w, dec_str(levels[i].amount));
+        json_put_str(w, dec_str(levels[i].price, false));
+        json_put_str(w, dec_str(levels[i].amount, false));
         json_end_arr(w);
     }
     json_end_arr(w);
@@ -202,13 +202,13 @@ static void do_market_status(const me_task *t)
     json_add_uint(w, "id", m->id);
     json_add_str(w, "name", m->name);
     json_add_str(w, "status", status == MARKET_STATUS_NORMAL ? "normal" : "suspended");
-    json_add_str(w, "last", dec_str(last));
+    json_add_str(w, "last", dec_str(last, false));
     if (ask)
-        json_add_str(w, "ask", dec_str(ask_price));
+        json_add_str(w, "ask", dec_str(ask_price, false));
     else
         json_add_null(w, "ask");
     if (bid)
-        json_add_str(w, "bid", dec_str(bid_price));
+        json_add_str(w, "bid", dec_str(bid_price, false));
     else
         json_add_null(w, "bid");
     json_add_uint(w, "orders", orders);

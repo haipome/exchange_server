@@ -24,18 +24,22 @@ OBJS    := $(SOURCE:.c=.o)
 LIBS    := ../utils/libutils.a ../asnw/libasnw.a
 TARGET  := matchengine
 
-.PHONY: all clean deps
+.PHONY: all clean deps FORCE
 
 all: $(TARGET)
 
 $(TARGET): $(OBJS) $(LIBS)
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS) $(LDLIBS)
 
-../asnw/libasnw.a:
+# the libraries are made by their own makefiles, every time: they know
+# when a source of theirs changed, this one does not
+../asnw/libasnw.a: FORCE
 	$(MAKE) -C ../asnw $(DEPS_FLAGS)
 
-../utils/libutils.a: ../asnw/libasnw.a
+../utils/libutils.a: ../asnw/libasnw.a FORCE
 	$(MAKE) -C ../utils $(DEPS_FLAGS)
+
+FORCE:
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<

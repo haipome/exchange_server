@@ -186,7 +186,7 @@ static int to_prec(const asset_t *asset, dec_t amount, dec_t *out)
     if (fits && dec_rescale(out, amount, asset->prec, DEC_ROUND_DOWN) < 0)
         fits = false;
     if (!fits) {
-        log_fatal("bug: amount %s of %s (prec %d)", dec_str(amount), asset->name, asset->prec);
+        log_fatal("bug: amount %s of %s (prec %d)", dec_str(amount, false), asset->name, asset->prec);
         return -2;
     }
     return 0;
@@ -254,7 +254,7 @@ static int move(balance_user *u, const asset_t *asset, dec_t amount, balance_fie
     return 0;
 
 overflow:
-    log_fatal("bug: overflow, user %u, %s %s", u->user_id, asset->name, dec_str(a));
+    log_fatal("bug: overflow, user %u, %s %s", u->user_id, asset->name, dec_str(a, false));
     return -2;
 }
 

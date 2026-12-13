@@ -53,8 +53,9 @@ int read_cfg_uint32(const json_val *node, const char *key, uint32_t *val, bool r
 int read_cfg_uint64(const json_val *node, const char *key, uint64_t *val, bool required, uint64_t def);
 int read_cfg_real(const json_val *node, const char *key, double *val, bool required, double def);
 /* a decimal, written as a string ("0.001") so that it is never a double on
- * the way, or as an integer. def is a string as well, NULL for none */
-int read_cfg_dec(const json_val *node, const char *key, dec_t *val, bool required, const char *def);
+ * the way, or as an integer; *val has `scale` decimals, and a value with
+ * more is an error. def is a string as well, NULL for none */
+int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, bool required, const char *def);
 
 /*
  * The log.
