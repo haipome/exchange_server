@@ -10,7 +10,11 @@
  *                              many as connections, at most 4)
  *     -s, --seconds S          seconds counted (10)
  *     -W, --warmup S           seconds before counting (2 with --depth, else 0)
- *     -w, --window N           requests in flight on a connection (100)
+ *     -w, --window N           requests in flight on a connection (100); with
+ *                              --rate, the most a connection has in flight
+ *     -r, --rate N             requests a second in all, at a fixed rate (0:
+ *                              no rate, every connection keeps --window
+ *                              requests in flight)
  *     -u, --users N            users, funded first (10000)
  *     -x, --cross PCT          percent of the orders that cross the book; -1
  *                              (default): prices around the middle, about
@@ -37,10 +41,22 @@
  * side: once it has more, it cancels one of its own, picked at random, in
  * place of its next order.
  *
- * Every connection keeps --window requests in flight. Each thread runs an
- * asnw loop with its connections: a reply makes the next request, and what
- * the replies of one turn of the loop make is sent at the end of the turn,
- * in one write a connection.
+ * Each thread runs an asnw loop with its connections; what a turn of the
+ * loop makes is sent at the end of the turn, in one write a connection.
+ * The requests go out in one of two ways:
+ *
+ * - Closed loop (the default): every connection keeps --window requests in
+ *   flight, a reply makes the next request. It finds the most the server
+ *   does, but the latency is then the time in the queue: the requests in
+ *   flight over the rate.
+ * - Fixed rate (--rate): the requests are due one after the other, at the
+ *   rate, each thread its share; one that is due goes out on a connection
+ *   of the thread with less than --window in flight. Its latency counts
+ *   from when it was due, so that a wait in the client counts too (when
+ *   every connection is full, or the thread is late): the latency of the
+ *   server at a load, not of the queue the client makes. A timerfd wakes
+ *   the loop when the next request is due: a sleep of epoll alone can be
+ *   late by 1 ms, and spinning takes the cores of the server.
  */
 
 # define _GNU_SOURCE
@@ -54,6 +70,9 @@
 # include <time.h>
 # include <getopt.h>
 # include <pthread.h>
+# include <unistd.h>
+# include <errno.h>
+# include <sys/timerfd.h>
 
 # include "nw_loop.h"
 # include "nw_timer.h"
@@ -86,6 +105,7 @@ typedef struct bench_opts {
     double      seconds;
     double      warmup;
     int         window;
+    double      rate;
     int         users;
     int         cross;
     int         markets;
@@ -171,6 +191,8 @@ typedef struct conn {
     inflight     *ring;         /* the requests in flight, by sequence */
     size_t        ring_size;
     resting_list *books;        /* markets * 2, by market then side */
+    bool          connected;
+    int           in_flight;
     char         *out;          /* requests made in this turn of the loop */
     size_t        out_len;
     size_t        out_cap;
@@ -184,9 +206,19 @@ struct worker {
     conn       *conns;
     int         nconns;
     conn       *dirty;          /* the connections with something to send */
-    ev_prepare  flush;
+    ev_prepare  prepare;
     nw_timer    tick;
     stats       st;
+
+    /* with --rate */
+    int         connected;      /* connections that are up: the requests are due once all are */
+    bool        scheduled;
+    double      next_due;       /* when the next request is due */
+    double      interval;       /* between two requests of this thread */
+    int         next_conn;      /* where the search for a connection with room starts */
+    int         due_fd;         /* a timerfd that wakes the loop when the next request is due */
+    ev_io       due_io;
+    double      armed_at;       /* when due_fd fires, 0 if it does not */
 };
 
 /* the client of the main thread: the phase it is in, and its requests */
@@ -478,7 +510,9 @@ static void queue_pkg(conn *c, uint32_t command, uint32_t seq, const char *body)
 
 static void next_request(conn *c, double t)
 {
-    inflight *f = &c->ring[++c->seq % c->ring_size];
+    c->seq++;
+    c->in_flight++;
+    inflight *f = &c->ring[c->seq % c->ring_size];
     f->sent = t;
     f->seq = c->seq;
     f->market = pick_market(&c->seed);
@@ -586,7 +620,9 @@ static void on_test_reply(nw_ses *ses, rpc_pkg *pkg)
         }
         count_reply(&c->w->st, f, (int)pkg->result, t);
     }
-    next_request(c, t);
+    c->in_flight--;
+    if (opts.rate == 0)
+        next_request(c, t);     /* closed loop; with --rate, on_prepare sends what is due */
 }
 
 static void on_test_connect(nw_ses *ses, bool result)
@@ -594,6 +630,17 @@ static void on_test_connect(nw_ses *ses, bool result)
     conn *c = rpc_clt_of(ses)->privdata;
     if (!result) {
         fail("can't connect");
+        return;
+    }
+    c->connected = true;
+    worker *w = c->w;
+    w->connected++;
+    if (opts.rate > 0) {
+        /* the requests are due from when the last connection is up */
+        if (w->connected == w->nconns) {
+            w->next_due = now();
+            w->scheduled = true;
+        }
         return;
     }
     double t = now();
@@ -616,10 +663,87 @@ static void on_error_msg(nw_ses *ses, const char *msg)
  * The threads of the test.
  */
 
-/* the loop is about to wait: what the replies of this turn made goes out */
-static void on_flush(struct ev_loop *loop, ev_prepare *watcher, int events)
+/*
+ * With --rate.
+ */
+
+/* a connection of the thread with room for one more request, from
+ * next_conn on, so that they take turns; NULL if all are full */
+static conn *conn_with_room(worker *w)
+{
+    for (int k = 0; k < w->nconns; k++) {
+        int i = (w->next_conn + k) % w->nconns;
+        conn *c = &w->conns[i];
+        if (!c->connected)
+            continue;
+        if (c->in_flight >= opts.window)
+            continue;
+        w->next_conn = (i + 1) % w->nconns;
+        return c;
+    }
+    return NULL;
+}
+
+/* every request that is due goes out, timed from when it was due; if all
+ * connections are full, the rest waits for replies, and the wait counts */
+static void send_due(worker *w, double t)
+{
+    while (w->next_due <= t) {
+        conn *c = conn_with_room(w);
+        if (c == NULL)
+            return;
+        next_request(c, w->next_due);
+        w->next_due += w->interval;
+    }
+}
+
+/* due_fd fired: on_prepare sends what is due */
+static void on_due(struct ev_loop *loop, ev_io *watcher, int events)
 {
     worker *w = watcher->data;
+    uint64_t expirations;
+    ssize_t n = read(w->due_fd, &expirations, sizeof(expirations));
+    if (n < 0 && errno != EAGAIN)
+        fail("read of the timerfd failed");
+    w->armed_at = 0;
+}
+
+/* due_fd fires at time t (of now(), CLOCK_MONOTONIC), or never if t is 0 */
+static void arm_due(worker *w, double t)
+{
+    if (w->armed_at == t)
+        return;
+    struct itimerspec spec;
+    memset(&spec, 0, sizeof(spec));
+    if (t > 0) {
+        spec.it_value.tv_sec = (time_t)t;
+        spec.it_value.tv_nsec = (long)((t - (double)spec.it_value.tv_sec) * 1e9);
+    }
+    if (timerfd_settime(w->due_fd, TFD_TIMER_ABSTIME, &spec, NULL) < 0) {
+        fail("timerfd_settime failed");
+        return;
+    }
+    w->armed_at = t;
+}
+
+/* how the loop waits for the next request: if it is due already, all
+ * connections are full, and replies wake the loop; else due_fd does */
+static void wait_for_due(worker *w, double t)
+{
+    if (w->next_due <= t) {
+        arm_due(w, 0);
+        return;
+    }
+    arm_due(w, w->next_due);
+}
+
+/*
+ * The loop of a thread.
+ */
+
+/* what the replies of this turn made goes out */
+static void flush_out(worker *w)
+{
     while (w->dirty) {
         conn *c = w->dirty;
         w->dirty = c->next_dirty;
@@ -629,6 +753,18 @@ static void on_flush(struct ev_loop *loop, ev_prepare *watcher, int events)
             fail("can't send");
         c->out_len = 0;
     }
+}
+
+/* the loop is about to wait: with --rate, the requests that are due are
+ * made; then what this turn made goes out */
+static void on_prepare(struct ev_loop *loop, ev_prepare *watcher, int events)
+{
+    worker *w = watcher->data;
+    if (w->scheduled && !stopping()) {
+        send_due(w, now());
+        wait_for_due(w, now());
+    }
+    flush_out(w);
 }
 
 static void on_tick(nw_timer *timer, void *privdata)
@@ -695,16 +831,32 @@ static void *worker_main(void *arg)
             fail("can't make a connection");
             break;
         }
-    ev_prepare_init(&w->flush, on_flush);
-    w->flush.data = w;
-    ev_prepare_start(nw_default_loop, &w->flush);
+    w->due_fd = -1;
+    if (opts.rate > 0) {
+        w->interval = (double)opts.connections / (opts.rate * (double)w->nconns);
+        w->due_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+        if (w->due_fd < 0) {
+            fail("timerfd_create failed");
+        } else {
+            ev_io_init(&w->due_io, on_due, w->due_fd, EV_READ);
+            w->due_io.data = w;
+            ev_io_start(nw_default_loop, &w->due_io);
+        }
+    }
+    ev_prepare_init(&w->prepare, on_prepare);
+    w->prepare.data = w;
+    ev_prepare_start(nw_default_loop, &w->prepare);
     nw_timer_set(&w->tick, 0.01, true, on_tick, w);
     nw_timer_start(&w->tick);
 
     nw_loop_run();
 
     nw_timer_stop(&w->tick);
-    ev_prepare_stop(nw_default_loop, &w->flush);
+    if (w->due_fd >= 0) {
+        ev_io_stop(nw_default_loop, &w->due_io);
+        close(w->due_fd);
+    }
+    ev_prepare_stop(nw_default_loop, &w->prepare);
     for (int i = 0; i < w->nconns; i++)
         conn_release(&w->conns[i]);
     nw_loop_release();
@@ -943,6 +1095,8 @@ static void report(const worker *workers)
             errors += all.codes[k][e];
     errors -= refused;
 
+    if (opts.rate > 0)
+        printf("fixed rate %.0f/s; the latency counts from when a request was due\n", opts.rate);
     printf("%d connections x window %d on %d threads, %.1f s: %llu requests done (%.0f/s), "
             "%llu refused for balance, %llu other errors\n", opts.connections, opts.window, opts.threads,
             elapsed, (unsigned long long)total, (double)total / elapsed, (unsigned long long)refused,
@@ -959,11 +1113,14 @@ static void report(const worker *workers)
                         (unsigned long long)all.codes[k][e]);
     if (all.lost)
         printf("replies to requests no longer tracked: %llu\n", (unsigned long long)all.lost);
+    if (opts.rate > 0 && (double)total / elapsed < opts.rate * 0.95)
+        printf("the rate was not kept: the server, or --connections x --window in flight, "
+                "is too slow for it; the latency is then of the queue\n");
     const histogram *h = &all.latency;
     if (h->total)
-        printf("latency: avg %.3f ms, p50 %.3f ms, p99 %.3f ms, p999 %.3f ms, max %.3f ms\n",
-                h->sum / (double)h->total * 1e3, hist_percentile(h, 0.50) * 1e3, hist_percentile(h, 0.99) * 1e3,
-                hist_percentile(h, 0.999) * 1e3, h->max * 1e3);
+        printf("latency: avg %.3f ms, p50 %.3f ms, p90 %.3f ms, p99 %.3f ms, p999 %.3f ms, max %.3f ms\n",
+                h->sum / (double)h->total * 1e3, hist_percentile(h, 0.50) * 1e3, hist_percentile(h, 0.90) * 1e3,
+                hist_percentile(h, 0.99) * 1e3, hist_percentile(h, 0.999) * 1e3, h->max * 1e3);
 }
 
 /*
@@ -980,7 +1137,8 @@ static void usage(void)
         "  -t, --threads N          threads of the connections (as many as connections, at most 4)\n"
         "  -s, --seconds S          seconds counted (10)\n"
         "  -W, --warmup S           seconds before counting (2 with --depth, else 0)\n"
-        "  -w, --window N           requests in flight on a connection (100)\n"
+        "  -w, --window N           requests in flight on a connection; with --rate, at most (100)\n"
+        "  -r, --rate N             requests a second in all, at a fixed rate (0: closed loop)\n"
         "  -u, --users N            users (10000)\n"
         "  -x, --cross PCT          percent of orders that cross; -1: around the middle (-1)\n"
         "  -m, --markets N          markets (1)\n"
@@ -1001,6 +1159,7 @@ static int parse_options(int argc, char *argv[])
         { "seconds",     required_argument, NULL, 's' },
         { "warmup",      required_argument, NULL, 'W' },
         { "window",      required_argument, NULL, 'w' },
+        { "rate",        required_argument, NULL, 'r' },
         { "users",       required_argument, NULL, 'u' },
         { "cross",       required_argument, NULL, 'x' },
         { "markets",     required_argument, NULL, 'm' },
@@ -1013,7 +1172,7 @@ static int parse_options(int argc, char *argv[])
         { NULL, 0, NULL, 0 },
     };
     int ch;
-    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:u:x:m:d:D:H:S:C", longs, NULL)) != -1) {
+    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:x:m:d:D:H:S:C", longs, NULL)) != -1) {
         switch (ch) {
         case 'h': opts.host = optarg; break;
         case 'p': opts.port = atoi(optarg); break;
@@ -1022,6 +1181,7 @@ static int parse_options(int argc, char *argv[])
         case 's': opts.seconds = atof(optarg); break;
         case 'W': opts.warmup = atof(optarg); break;
         case 'w': opts.window = atoi(optarg); break;
+        case 'r': opts.rate = atof(optarg); break;
         case 'u': opts.users = atoi(optarg); break;
         case 'x': opts.cross = atoi(optarg); break;
         case 'm': opts.markets = atoi(optarg); break;
@@ -1049,7 +1209,7 @@ static int parse_options(int argc, char *argv[])
         opts.warmup = opts.depth ? 2 : 0;
     if (opts.port <= 0 || opts.connections < 1 || opts.seconds <= 0 || opts.window < 1 || opts.users < 1 ||
             opts.cross > 100 || opts.markets < 1 || opts.markets > 4096 || opts.depth < 0 || opts.hot > 100 ||
-            opts.sweep < 1) {
+            opts.sweep < 1 || opts.rate < 0) {
         fprintf(stderr, "me_bench: an option is out of range\n");
         return -1;
     }
