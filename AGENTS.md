@@ -111,6 +111,7 @@ if (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID
 cd matchengine && make                 # 同时编译 asnw 和 utils
 cd test && make                        # 压测程序 me_bench
 python3 test/me_test.py matchengine/matchengine    # 功能测试，含重启恢复
+cd test && python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # 崩溃测试：压测中 kill -9、截断 binlog
 cd utils/test && make test             # utils 的测试，约 6 分钟
 ```
 
@@ -120,6 +121,7 @@ cd utils/test && make test             # utils 的测试，约 6 分钟
   make -C asnw clean; make -C utils clean; make -C matchengine clean
   ```
 - 改了并发、锁、线程交接，要在普通、ASan、TSan 三种构建下都跑功能测试；必要时跑压测加并发查询，在 TSan 下确认 0 警告。
+- 改了 binlog、快照或恢复，要跑崩溃测试。
 - 改 asnw 或 utils 时，它们也是独立的上游仓库，要说明改了什么，方便同步过去。
 - `utils/ut_dec.c`、`ut_dec.h` 和 `utils/test` 里的 dec 测试是 [sdec](https://github.com/haipome/sdec) 的副本，只改了文件名和 include。要改先改 sdec，再复制过来。
 - `asnw/` 是 [asnw](https://github.com/haipome/asnw) 仓库 `asnw/` 目录的副本；`utils/ut_rpc*`、`ut_crc32*` 是同一个仓库 `rpc/` 目录的副本。要改先改上游，再复制过来。

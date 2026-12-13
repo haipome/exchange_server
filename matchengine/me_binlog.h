@@ -60,10 +60,17 @@ int binlog_thread_init(int index);
 void binlog_thread_fini(void);
 
 /*
+ * In a writer thread, after each task: the records it made since the last
+ * call are one request, which the files get whole or not at all.
+ */
+void binlog_request_end(void);
+
+/*
  * Restore: apply every record with a sequence number above `from` (the one
- * of the snapshot), in order, and set binlog_index to the last one. A
- * record cut short at the end of the last file is cut off the file.
- * Returns the number of records applied, -1 if the files are damaged.
+ * of the snapshot), in order, a segment at a time, and set binlog_index
+ * to the last one. A segment cut short or damaged at the end of the last
+ * file is cut off the file. Returns the number of records applied, -1 if
+ * the files are damaged.
  */
 int64_t binlog_replay(uint64_t from);
 

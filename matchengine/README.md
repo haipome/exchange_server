@@ -137,6 +137,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 cd ../test
 python3 me_test.py ../matchengine/matchengine         # 功能测试：结算、手续费、重启恢复、kill -9 恢复
 make                                                  # 编译压测程序 me_bench（基于 asnw）
+python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # 崩溃测试：压测中 kill -9、截断 binlog，检查守恒和冻结
 ./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000   # 压测：闭环，测吞吐上限
 ./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 10 -d 5000   # 压测：固定速率，测这个负载下的延迟
 ./me_bench --help                                     # 全部参数

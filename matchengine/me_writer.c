@@ -115,6 +115,8 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
     default:
         break;
     }
+    /* what the task wrote to the binlog is one request: whole or nothing */
+    binlog_request_end();
 }
 
 static int on_writer_start(nw_exe *exe)
