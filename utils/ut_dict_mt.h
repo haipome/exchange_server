@@ -82,7 +82,8 @@ size_t dict_mt_size(dict_mt_t *dt);
 bool dict_mt_exist(dict_mt_t *dt, const void *key);
 
 /* insert a key that is not there. returns 0, 1 if it is there already
- * (nothing changed), -1 if memory ran out */
+ * (nothing changed), -1 if memory ran out. Who owns key and val: as in
+ * ut_dict.h; with 1 or -1 they are still the caller's */
 int dict_mt_add(dict_mt_t *dt, void *key, void *val);
 
 /* the entry of a key, read locked or write locked, and pinned; NULL if
@@ -91,7 +92,9 @@ dict_mt_entry *dict_mt_get_rlock(dict_mt_t *dt, const void *key);
 dict_mt_entry *dict_mt_get_wlock(dict_mt_t *dt, const void *key);
 
 /* the entry of a key, write locked; inserted with `val` if the key is not
- * there (then *exist is false). NULL only if memory ran out */
+ * there (then *exist is false). NULL only if memory ran out. Who owns key
+ * and val: as in ut_dict.h; with *exist true, or NULL, they are still the
+ * caller's (without val_dup, free val then) */
 dict_mt_entry *dict_mt_add_wlock(dict_mt_t *dt, void *key, void *val, bool *exist);
 
 /* unlock and unpin an entry from any of the functions above */

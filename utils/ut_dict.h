@@ -23,12 +23,21 @@
  * someone who knows the hash can choose keys that all fall in one bucket.
  */
 
+/*
+ * Who owns a key and a value given to an insert:
+ * - with key_dup / val_dup, the table keeps a copy of its own, and the
+ *   caller keeps what it gave, whatever happens;
+ * - without, the table keeps the pointer: once the insert succeeds, it is
+ *   the table's, freed by the destructor (if any) when the entry goes. If
+ *   the insert does not happen (the key is there, memory ran out), it is
+ *   still the caller's.
+ * A dup that returns NULL has run out of memory: the insert fails.
+ */
 typedef struct dict_types {
     /* must: hash of a key, and comparison of two keys, 0 if equal */
     uint32_t (*hash_function)(const void *key);
     int (*key_compare)(const void *key1, const void *key2);
-    /* optional: copy on insert, free on delete. Without them the table
-     * keeps the pointers it is given, and frees nothing */
+    /* optional: copy on insert, free when the entry goes */
     void *(*key_dup)(const void *key);
     void *(*val_dup)(const void *val);
     void (*key_destructor)(void *key);
@@ -82,11 +91,12 @@ void dict_release(dict_t *dt);
 /* the entry of a key, or NULL */
 dict_entry *dict_find(dict_t *dt, const void *key);
 /* insert a key that is not there yet. returns the new entry, or NULL if
- * the key is there already or memory runs out */
+ * the key is there already or memory runs out (key and val are then still
+ * the caller's) */
 dict_entry *dict_add(dict_t *dt, void *key, void *val);
 /* insert, or replace the value of a key that is there (the old value is
  * freed by val_destructor). returns 1 if inserted, 0 if replaced, -1 if
- * memory ran out */
+ * memory ran out (nothing changed; key and val are still the caller's) */
 int dict_replace(dict_t *dt, void *key, void *val);
 /* delete a key. returns 1 if it was there, 0 if not */
 int dict_delete(dict_t *dt, const void *key);

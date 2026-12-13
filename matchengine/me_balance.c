@@ -303,12 +303,12 @@ dec_t balance_total(const balance_t *b)
     return t;
 }
 
-void balance_walk(void (*fn)(uint32_t user_id, const asset_t *asset, const balance_t *b, void *arg), void *arg)
+int balance_walk(void (*fn)(uint32_t user_id, const asset_t *asset, const balance_t *b, void *arg), void *arg)
 {
     dict_mt_iterator iter;
     dict_mt_entry *e;
     if (dict_mt_iter_init(&iter, dict_balance, false) < 0)
-        return;
+        return -1;
     while ((e = dict_mt_iter_next(&iter)) != NULL) {
         uint32_t user_id = (uint32_t)(uintptr_t)e->key;
         dict_iterator it;
@@ -321,6 +321,7 @@ void balance_walk(void (*fn)(uint32_t user_id, const asset_t *asset, const balan
         }
     }
     dict_mt_iter_release(&iter);
+    return 0;
 }
 
 size_t balance_user_count(void)

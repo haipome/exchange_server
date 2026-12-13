@@ -43,7 +43,8 @@ void funds_expire(double before);
 int funds_restore(const funds_key *key, double time);
 
 /* every id remembered, for the snapshot */
-void funds_walk(void (*fn)(const funds_key *key, double time, void *arg), void *arg);
+/* 0, or -1 if the walk could not begin (memory ran out): no business id was given */
+int funds_walk(void (*fn)(const funds_key *key, double time, void *arg), void *arg);
 size_t funds_count(void);
 
 # endif

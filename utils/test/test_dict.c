@@ -5,6 +5,8 @@
  *   keys, checked by sums that every thread keeps (run under ASan and TSan)
  *   threads adding the same new keys at once to a table that keeps the
  *   caller's keys and values: the loser keeps its value, freed once
+ *   a dup that runs out of memory: the insert fails, nothing is kept or
+ *   leaked (ASan), a replaced value stays
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -287,12 +289,81 @@ static void test_dict_mt_race(void)
     printf("dict_mt: %d rounds of %d threads adding the same %d keys\n", RACE_ROUNDS, RACE_THREADS, RACE_KEYS);
 }
 
+/*
+ * A dup that runs out of memory, made to fail on purpose: the insert
+ * fails, the table is as it was, and a copy made before (the key, when the
+ * value fails) is freed, which the leak check of ASan sees.
+ */
+enum { FAIL_NONE, FAIL_KEY, FAIL_VAL };
+static int fail_dup;    /* the next dup of this kind returns NULL */
+
+static void *str_dup_or_fail(const void *k)
+{
+    if (fail_dup == FAIL_KEY) {
+        fail_dup = FAIL_NONE;
+        return NULL;
+    }
+    return strdup(k);
+}
+
+static void *int_dup_or_fail(const void *v)
+{
+    if (fail_dup == FAIL_VAL) {
+        fail_dup = FAIL_NONE;
+        return NULL;
+    }
+    return int_dup_counted(v);
+}
+
+static void test_dup_fail(void)
+{
+    dict_types t = { str_hash, str_cmp, str_dup_or_fail, int_dup_or_fail, free, int_free_counted };
+    long live_before = live_vals;
+    int one = 1;
+    int two = 2;
+
+    dict_t *d = dict_create(&t, 0);
+    fail_dup = FAIL_KEY;
+    CHECK(dict_add(d, "a", &one) == NULL);
+    fail_dup = FAIL_VAL;
+    CHECK(dict_add(d, "a", &one) == NULL);
+    CHECK(dict_size(d) == 0);
+    CHECK(dict_find(d, "a") == NULL);
+    fail_dup = FAIL_VAL;
+    CHECK(dict_replace(d, "a", &one) == -1);
+    CHECK(dict_size(d) == 0);
+    /* a replace that can't copy the new value keeps the old one */
+    CHECK(dict_add(d, "a", &one) != NULL);
+    fail_dup = FAIL_VAL;
+    CHECK(dict_replace(d, "a", &two) == -1);
+    CHECK(*(int *)dict_find(d, "a")->val == 1);
+    dict_release(d);
+
+    dict_mt_t *m = dict_mt_create(&t, 0);
+    bool exist;
+    fail_dup = FAIL_KEY;
+    CHECK(dict_mt_add(m, "a", &one) == -1);
+    fail_dup = FAIL_VAL;
+    CHECK(dict_mt_add(m, "a", &one) == -1);
+    fail_dup = FAIL_KEY;
+    CHECK(dict_mt_add_wlock(m, "a", &one, &exist) == NULL);
+    fail_dup = FAIL_VAL;
+    CHECK(dict_mt_add_wlock(m, "a", &one, &exist) == NULL);
+    CHECK(dict_mt_size(m) == 0);
+    CHECK(dict_mt_exist(m, "a") == false);
+    dict_mt_release(m);
+
+    CHECK(live_vals == live_before);
+    printf("dup failures: inserts fail, nothing kept\n");
+}
+
 int main(void)
 {
     test_siphash();
     test_dict();
     test_dict_mt();
     test_dict_mt_race();
+    test_dup_fail();
     if (failures) {
         printf("%d failures\n", failures);
         return 1;

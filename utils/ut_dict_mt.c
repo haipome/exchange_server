@@ -127,14 +127,31 @@ static void expand_if_needed(dict_mt_t *dt)
 }
 
 /* a new entry, made outside the table lock: key and value are copied
- * here, so that the dup functions do not run under it. pinned once */
+ * here, so that the dup functions do not run under it. pinned once. NULL
+ * if memory ran out (key and val are still the caller's) */
 static dict_mt_entry *new_entry(dict_mt_t *dt, void *key, void *val, uint32_t hash)
 {
     dict_mt_entry *entry = malloc(sizeof(dict_mt_entry));
     if (entry == NULL)
         return NULL;
-    entry->key = dt->type.key_dup ? dt->type.key_dup(key) : key;
-    entry->val = dt->type.val_dup ? dt->type.val_dup(val) : val;
+    entry->key = key;
+    if (dt->type.key_dup) {
+        entry->key = dt->type.key_dup(key);
+        if (entry->key == NULL) {
+            free(entry);
+            return NULL;
+        }
+    }
+    entry->val = val;
+    if (dt->type.val_dup) {
+        entry->val = dt->type.val_dup(val);
+        if (entry->val == NULL) {
+            if (dt->type.key_dup && dt->type.key_destructor)
+                dt->type.key_destructor(entry->key);
+            free(entry);
+            return NULL;
+        }
+    }
     entry->next = NULL;
     entry->hash = hash;
     entry->refs = 1;

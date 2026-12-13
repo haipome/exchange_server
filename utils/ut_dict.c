@@ -7,7 +7,6 @@
 # include <string.h>
 # include <time.h>
 # include <unistd.h>
-# include <fcntl.h>
 # include <pthread.h>
 # include <sys/random.h>
 
@@ -53,8 +52,8 @@ static inline uint64_t load_le64(const uint8_t *p)
     return v;
 }
 
-/* SipHash with c compression and d finalization rounds; exposed to the
- * tests (as 2-4 it is checked against the vectors of the paper) */
+/* SipHash with c compression and d finalization rounds (the tests check
+ * 2-4 against the vectors of the paper) */
 static uint64_t ut_siphash(uint64_t k0, uint64_t k1, const void *data, size_t len, int c, int d)
 {
     const uint8_t *p = data;
@@ -202,7 +201,33 @@ dict_entry *dict_find(dict_t *dt, const void *key)
     return find(dt, key, dt->type.hash_function(key));
 }
 
-/* insert a key known to be absent */
+/* the key of a new entry: the caller's, or a copy; NULL if the copy failed */
+static void *own_key(dict_t *dt, void *key)
+{
+    if (dt->type.key_dup == NULL)
+        return key;
+    return dt->type.key_dup(key);
+}
+
+/* the same for a value */
+static void *own_val(dict_t *dt, void *val)
+{
+    if (dt->type.val_dup == NULL)
+        return val;
+    return dt->type.val_dup(val);
+}
+
+/* a key that own_key gave, for an insert that did not happen */
+static void drop_key(dict_t *dt, void *key)
+{
+    if (dt->type.key_dup == NULL)
+        return;         /* the caller's */
+    if (dt->type.key_destructor)
+        dt->type.key_destructor(key);
+}
+
+/* insert a key known to be absent: the entry, or NULL if memory ran out
+ * (key and val are still the caller's) */
 static dict_entry *insert(dict_t *dt, void *key, void *val, uint32_t hash)
 {
     if (dt->used >= dt->size && dt->size < (1u << 31)) {
@@ -212,8 +237,18 @@ static dict_entry *insert(dict_t *dt, void *key, void *val, uint32_t hash)
     dict_entry *entry = malloc(sizeof(dict_entry));
     if (entry == NULL)
         return NULL;
-    entry->key = dt->type.key_dup ? dt->type.key_dup(key) : key;
-    entry->val = dt->type.val_dup ? dt->type.val_dup(val) : val;
+    entry->key = own_key(dt, key);
+    if (entry->key == NULL && dt->type.key_dup) {
+        /* only a dup says no memory with NULL: without one, a key of 0 is (void *)0 */
+        free(entry);
+        return NULL;
+    }
+    entry->val = own_val(dt, val);
+    if (entry->val == NULL && dt->type.val_dup) {
+        drop_key(dt, entry->key);
+        free(entry);
+        return NULL;
+    }
     entry->hash = hash;
     uint32_t index = hash & dt->mask;
     entry->next = dt->table[index];
@@ -237,8 +272,11 @@ int dict_replace(dict_t *dt, void *key, void *val)
     if (entry == NULL)
         return insert(dt, key, val, hash) ? 1 : -1;
     /* the new value first: val may be the old one, or point into it */
+    void *fresh = own_val(dt, val);
+    if (fresh == NULL && dt->type.val_dup)
+        return -1;      /* the old value stays */
     void *old = entry->val;
-    entry->val = dt->type.val_dup ? dt->type.val_dup(val) : val;
+    entry->val = fresh;
     if (dt->type.val_destructor)
         dt->type.val_destructor(old);
     return 0;

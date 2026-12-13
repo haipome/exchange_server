@@ -153,15 +153,16 @@ int funds_restore(const funds_key *key, double time)
     return 0;
 }
 
-void funds_walk(void (*fn)(const funds_key *key, double time, void *arg), void *arg)
+int funds_walk(void (*fn)(const funds_key *key, double time, void *arg), void *arg)
 {
     dict_mt_iterator iter;
     dict_mt_entry *e;
     if (dict_mt_iter_init(&iter, dict_funds, false) < 0)
-        return;
+        return -1;
     while ((e = dict_mt_iter_next(&iter)) != NULL)
         fn(e->key, *(double *)e->val, arg);
     dict_mt_iter_release(&iter);
+    return 0;
 }
 
 size_t funds_count(void)

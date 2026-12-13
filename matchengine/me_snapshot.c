@@ -165,11 +165,15 @@ static int write_snapshot(uint64_t index)
         binlog_pack_market(&q, &l, market_at(i));
         item_end(&b, BINLOG_MARKET, q);
     }
-    balance_walk(put_balance, &b);
+    /* a snapshot without some of the state would be taken for a whole one:
+     * a walk that could not begin, or an item lost, and there is none */
+    if (balance_walk(put_balance, &b) < 0)
+        return -1;
     order_walk(put_order, &b);
-    funds_walk(put_funds, &b);
+    if (funds_walk(put_funds, &b) < 0)
+        return -1;
     if (b.lost)
-        return -1;      /* a snapshot without some of the state would be taken for a whole one */
+        return -1;
     size_t l;
     void *q = item_begin(&b, &l);
     if (q == NULL)

@@ -80,7 +80,8 @@ int balance_set(balance_user *u, const asset_t *asset, const balance_t *b);
 dec_t balance_total(const balance_t *b);
 
 /* walk every user, for the snapshot: on a process where nothing else runs */
-void balance_walk(void (*fn)(uint32_t user_id, const asset_t *asset, const balance_t *b, void *arg), void *arg);
+/* 0, or -1 if the walk could not begin (memory ran out): no balance was given */
+int balance_walk(void (*fn)(uint32_t user_id, const asset_t *asset, const balance_t *b, void *arg), void *arg);
 size_t balance_user_count(void);
 
 # endif
