@@ -45,7 +45,7 @@ typedef struct market_t {
 
     /* under the lock */
     uint32_t        status;
-    dec_t           last;           /* last price, 0 before the first deal */
+    dec_t           last;           /* last price, 0 before the first trade */
     skiplist_t     *asks;           /* by price up, then by id */
     skiplist_t     *bids;           /* by price down, then by id */
     dict_t         *orders;         /* order id -> order_t */

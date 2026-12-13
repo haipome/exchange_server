@@ -21,7 +21,7 @@ typedef struct balance_t {
 
 /*
  * The balances of a user are behind one lock, taken for a moment: to
- * freeze, to settle one side of a deal, to read. A thread holds the lock of
+ * freeze, to settle one side of a trade, to read. A thread holds the lock of
  * one user at a time (doc/matchengine_design.md, 6), and takes no other
  * lock while it does.
  *

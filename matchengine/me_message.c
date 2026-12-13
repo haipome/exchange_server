@@ -20,7 +20,7 @@
 
 enum {
     EVENT_ORDER = 1,
-    EVENT_DEAL,
+    EVENT_TRADE,
     EVENT_BALANCE,
 };
 
@@ -36,19 +36,19 @@ typedef struct order_event {
     order_t  order;                             /* its market is read for its id and name */
 } order_event;
 
-typedef struct deal_event {
-    uint32_t type;                              /* EVENT_DEAL */
+typedef struct trade_event {
+    uint32_t type;                              /* EVENT_TRADE */
     uint32_t taker_side;
     double   time;
     uint64_t id;
     const market_t *market;                     /* markets and assets live as long as the process */
     uint64_t ask_id, bid_id;
     uint32_t ask_user, bid_user;
-    dec_t    price, amount, deal;
+    dec_t    price, amount, money;
     dec_t    ask_fee, bid_fee;
     const asset_t *ask_fee_asset;
     const asset_t *bid_fee_asset;
-} deal_event;
+} trade_event;
 
 typedef struct balance_event {
     uint32_t type;                              /* EVENT_BALANCE */
@@ -58,9 +58,9 @@ typedef struct balance_event {
     char     business[BUSINESS_NAME_MAX_LEN + 1];
     dec_t    change;
     dec_t    balance;
-    const market_t *market;                     /* of a deal, NULL if not */
+    const market_t *market;                     /* of a trade, NULL if not */
     uint64_t order_id;
-    uint64_t deal_id;
+    uint64_t trade_id;
     uint32_t detail_len;                        /* bytes of detail, of a change from outside */
     char     detail[];
 } balance_event;
@@ -69,7 +69,7 @@ typedef struct balance_event {
 
 static nw_exe  *exe;
 static dlog_t  *log_orders;
-static dlog_t  *log_deals;
+static dlog_t  *log_trades;
 static dlog_t  *log_balances;
 static uint64_t dropped;
 
@@ -98,17 +98,17 @@ void message_order(const order_t *order)
     put(&ev, sizeof(ev));
 }
 
-void message_deal(double time, uint64_t deal_id, const market_t *m, uint32_t taker_side,
-        const order_t *ask, const order_t *bid, dec_t price, dec_t amount, dec_t deal,
+void message_trade(double time, uint64_t trade_id, const market_t *m, uint32_t taker_side,
+        const order_t *ask, const order_t *bid, dec_t price, dec_t amount, dec_t money,
         dec_t ask_fee, const asset_t *ask_fee_asset, dec_t bid_fee, const asset_t *bid_fee_asset)
 {
     if (exe == NULL)
         return;
-    deal_event ev;
-    ev.type = EVENT_DEAL;
+    trade_event ev;
+    ev.type = EVENT_TRADE;
     ev.taker_side = taker_side;
     ev.time = time;
-    ev.id = deal_id;
+    ev.id = trade_id;
     ev.market = m;
     ev.ask_id = ask->id;
     ev.bid_id = bid->id;
@@ -116,7 +116,7 @@ void message_deal(double time, uint64_t deal_id, const market_t *m, uint32_t tak
     ev.bid_user = bid->user_id;
     ev.price = price;
     ev.amount = amount;
-    ev.deal = deal;
+    ev.money = money;
     ev.ask_fee = ask_fee;
     ev.bid_fee = bid_fee;
     ev.ask_fee_asset = ask_fee_asset;
@@ -124,7 +124,7 @@ void message_deal(double time, uint64_t deal_id, const market_t *m, uint32_t tak
     put(&ev, sizeof(ev));
 }
 
-/* the fields of every balance event; the market, order and deal are left
+/* the fields of every balance event; the market, order and trade are left
  * empty, and so is the detail */
 static void balance_fill(balance_event *ev, double time, uint32_t user_id, const asset_t *asset,
         const char *business, dec_t change, dec_t balance)
@@ -138,7 +138,7 @@ static void balance_fill(balance_event *ev, double time, uint32_t user_id, const
     ev->balance = balance;
     ev->market = NULL;
     ev->order_id = 0;
-    ev->deal_id = 0;
+    ev->trade_id = 0;
     ev->detail_len = 0;
 }
 
@@ -160,7 +160,7 @@ void message_balance(double time, uint32_t user_id, const asset_t *asset, const 
 }
 
 void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
-        dec_t change, dec_t balance, const market_t *m, uint64_t order_id, uint64_t deal_id)
+        dec_t change, dec_t balance, const market_t *m, uint64_t order_id, uint64_t trade_id)
 {
     if (exe == NULL)
         return;
@@ -168,7 +168,7 @@ void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, 
     balance_fill(&ev, time, user_id, asset, business, change, balance);
     ev.market = m;
     ev.order_id = order_id;
-    ev.deal_id = deal_id;
+    ev.trade_id = trade_id;
     put(&ev, sizeof(ev));
 }
 
@@ -194,8 +194,8 @@ static void text_order(json_writer *w, const order_t *o)
     json_add_str(w, "price", dec_str(o->price, false));
     json_add_str(w, "amount", dec_str(o->amount, false));
     json_add_str(w, "left", dec_str(o->left, false));
-    json_add_str(w, "deal_stock", dec_str(o->deal_stock, false));
-    json_add_str(w, "deal_money", dec_str(o->deal_money, false));
+    json_add_str(w, "filled_stock", dec_str(o->filled_stock, false));
+    json_add_str(w, "filled_money", dec_str(o->filled_money, false));
     json_add_str(w, "money_fee", dec_str(o->money_fee, false));
     json_add_str(w, "stock_fee", dec_str(o->stock_fee, false));
     json_add_str(w, "source", o->source);
@@ -208,7 +208,7 @@ static int on_thread_start(nw_exe *e)
     return 0;
 }
 
-static void text_deal(json_writer *w, const deal_event *ev)
+static void text_trade(json_writer *w, const trade_event *ev)
 {
     json_begin_obj(w);
     json_add_uint(w, "id", ev->id);
@@ -218,7 +218,7 @@ static void text_deal(json_writer *w, const deal_event *ev)
     json_add_int(w, "taker_side", ev->taker_side);
     json_add_str(w, "price", dec_str(ev->price, false));
     json_add_str(w, "amount", dec_str(ev->amount, false));
-    json_add_str(w, "deal", dec_str(ev->deal, false));
+    json_add_str(w, "money", dec_str(ev->money, false));
     json_add_uint(w, "ask_id", ev->ask_id);
     json_add_uint(w, "ask_user", ev->ask_user);
     json_add_str(w, "ask_fee", dec_str(ev->ask_fee, false));
@@ -249,7 +249,7 @@ static void text_balance(json_writer *w, const balance_event *ev)
         json_add_uint(w, "mi", ev->market->id);
         json_add_str(w, "m", ev->market->name);
         json_add_uint(w, "i", ev->order_id);
-        json_add_uint(w, "d", ev->deal_id);
+        json_add_uint(w, "t", ev->trade_id);
         json_end_obj(w);
     }
     json_end_obj(w);
@@ -275,9 +275,9 @@ static void on_task(nw_exe *e, void *data, size_t size)
         text_order(&w, &ev->order);
         break;
     }
-    case EVENT_DEAL:
-        log = log_deals;
-        text_deal(&w, data);
+    case EVENT_TRADE:
+        log = log_trades;
+        text_trade(&w, data);
         break;
     case EVENT_BALANCE:
         log = log_balances;
@@ -311,9 +311,9 @@ int init_message(void)
         return -1;
     }
     log_orders = open_log("orders");
-    log_deals = open_log("deals");
+    log_trades = open_log("trades");
     log_balances = open_log("balances");
-    if (log_orders == NULL || log_deals == NULL || log_balances == NULL)
+    if (log_orders == NULL || log_trades == NULL || log_balances == NULL)
         return -1;
 
     nw_exe_cfg cfg;
@@ -333,6 +333,6 @@ void fini_message(void)
         return;
     nw_exe_stop(exe);
     dlog_flush(log_orders);
-    dlog_flush(log_deals);
+    dlog_flush(log_trades);
     dlog_flush(log_balances);
 }

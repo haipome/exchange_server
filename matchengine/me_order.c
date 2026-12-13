@@ -15,15 +15,15 @@
 # include "ut_misc.h"
 # include "ut_log.h"
 
-/* how a deal changes a balance, see settle */
+/* how a trade changes a balance, see settle */
 typedef enum settle_op {
     SETTLE_ADD,
     SETTLE_SUB,
     SETTLE_SUB_FROZEN,
 } settle_op;
 
-/* a deal between two orders, and what each side pays */
-typedef struct deal_info {
+/* a trade between two orders, and what each side pays */
+typedef struct trade_info {
     uint64_t       id;
     double         time;
     market_t      *market;
@@ -37,10 +37,10 @@ typedef struct deal_info {
     dec_t          ask_fee;         /* in the money */
     dec_t          bid_fee;         /* in bid_fee_asset */
     const asset_t *bid_fee_asset;
-} deal_info;
+} trade_info;
 
 uint64_t order_id_last;
-uint64_t deal_id_last;
+uint64_t trade_id_last;
 
 /*
  * The book.
@@ -193,7 +193,7 @@ static void unfreeze_left(order_t *o)
 }
 
 /* an order that is done: out of the book (if it is there), frozen back,
- * to the output if it had deals. Freed */
+ * to the output if it was filled at all. Freed */
 static void finish_order(market_t *m, order_t *o, bool in_book)
 {
     if (in_book) {
@@ -201,17 +201,17 @@ static void finish_order(market_t *m, order_t *o, bool in_book)
         binlog_order_del(m, o->id);
     }
     unfreeze_left(o);
-    if (!dec_is_zero(o->deal_stock))
+    if (!dec_is_zero(o->filled_stock))
         message_order(o);
     free(o);
 }
 
 /*
- * A deal.
+ * A trade.
  */
 
-/* the fee rate of the user of an order in a deal: as the taker or the maker */
-static dec_t deal_fee_rate(const order_t *o, const order_t *taker)
+/* the fee rate of the user of an order in a trade: as the taker or the maker */
+static dec_t trade_fee_rate(const order_t *o, const order_t *taker)
 {
     fee_rate rates;
     fee_get(o->user_id, &rates);
@@ -220,9 +220,9 @@ static dec_t deal_fee_rate(const order_t *o, const order_t *taker)
     return rates.maker;
 }
 
-/* the deal between the taker and the maker, at the price of the maker;
+/* the trade between the taker and the maker, at the price of the maker;
  * -1 if its value overflows (a bug, logged) */
-static int deal_init(deal_info *d, market_t *m, order_t *taker, order_t *maker, double now)
+static int trade_init(trade_info *d, market_t *m, order_t *taker, order_t *maker, double now)
 {
     d->market = m;
     d->time = now;
@@ -240,25 +240,25 @@ static int deal_init(deal_info *d, market_t *m, order_t *taker, order_t *maker, 
     else
         d->amount = maker->left;
 
-    /* the deal, truncated to the money: the same for both sides */
+    /* its value, truncated to the money: the same for both sides */
     if (dec_mul(&d->money, d->price, d->amount, m->money->prec, DEC_ROUND_DOWN) < 0) {
-        log_fatal("bug: overflow in a deal of %s: %s x %s", m->name, dec_str(d->price, false), dec_str(d->amount, false));
+        log_fatal("bug: overflow in a trade of %s: %s x %s", m->name, dec_str(d->price, false), dec_str(d->amount, false));
         return -1;
     }
     if (dec_rescale(&d->stock, d->amount, m->stock->prec, DEC_ROUND_DOWN) < 0) {
-        log_fatal("bug: overflow in a deal of %s: amount %s", m->name, dec_str(d->amount, false));
+        log_fatal("bug: overflow in a trade of %s: amount %s", m->name, dec_str(d->amount, false));
         return -1;
     }
-    d->id = __atomic_add_fetch(&deal_id_last, 1, __ATOMIC_RELAXED);
+    d->id = __atomic_add_fetch(&trade_id_last, 1, __ATOMIC_RELAXED);
     return 0;
 }
 
 /*
- * A change of a balance of the user of an order in a deal, and its line in
+ * A change of a balance of the user of an order in a trade, and its line in
  * the output. amount is positive: SETTLE_SUB and SETTLE_SUB_FROZEN take it
- * away. An amount of 0 (a deal or a fee truncated) changes nothing.
+ * away. An amount of 0 (a trade or a fee truncated) changes nothing.
  */
-static void settle(balance_user *u, const deal_info *d, const order_t *o, settle_op op,
+static void settle(balance_user *u, const trade_info *d, const order_t *o, settle_op op,
         const asset_t *asset, dec_t amount, const char *business)
 {
     if (dec_is_zero(amount))
@@ -289,7 +289,7 @@ static void settle(balance_user *u, const deal_info *d, const order_t *o, settle
 
 /* the seller: gives the stock it froze, gets the money, pays its fee in
  * money (what it gets) */
-static void settle_seller(deal_info *d, dec_t rate)
+static void settle_seller(trade_info *d, dec_t rate)
 {
     order_t *ask = d->ask;
     const asset_t *stock = d->market->stock;
@@ -298,7 +298,7 @@ static void settle_seller(deal_info *d, dec_t rate)
 
     balance_user u;
     if (balance_lock_write(&u, ask->user_id) < 0) {
-        log_fatal("out of memory: deal %"PRIu64" not settled for user %u", d->id, ask->user_id);
+        log_fatal("out of memory: trade %"PRIu64" not settled for user %u", d->id, ask->user_id);
         return;
     }
     settle(&u, d, ask, SETTLE_SUB_FROZEN, stock, d->stock, "trade");
@@ -309,7 +309,7 @@ static void settle_seller(deal_info *d, dec_t rate)
 
 /* the buyer: pays the money it froze, gets the stock; its fee in money if
  * its available money covers it, else in the stock it gets */
-static void settle_buyer(deal_info *d, dec_t rate)
+static void settle_buyer(trade_info *d, dec_t rate)
 {
     order_t *bid = d->bid;
     const asset_t *stock = d->market->stock;
@@ -319,7 +319,7 @@ static void settle_buyer(deal_info *d, dec_t rate)
 
     balance_user u;
     if (balance_lock_write(&u, bid->user_id) < 0) {
-        log_fatal("out of memory: deal %"PRIu64" not settled for user %u", d->id, bid->user_id);
+        log_fatal("out of memory: trade %"PRIu64" not settled for user %u", d->id, bid->user_id);
         return;
     }
     settle(&u, d, bid, SETTLE_SUB_FROZEN, money, d->money, "trade");
@@ -346,13 +346,13 @@ static void add_fee_income(balance_user *u, const asset_t *asset, dec_t fee)
 }
 
 /* the fees of both sides to the system user */
-static void collect_fees(const deal_info *d)
+static void collect_fees(const trade_info *d)
 {
     if (dec_is_zero(d->ask_fee) && dec_is_zero(d->bid_fee))
         return;
     balance_user u;
     if (balance_lock_write(&u, SYSTEM_USER) < 0) {
-        log_fatal("out of memory: the fees of deal %"PRIu64" not given to the system user", d->id);
+        log_fatal("out of memory: the fees of trade %"PRIu64" not given to the system user", d->id);
         return;
     }
     add_fee_income(&u, d->market->money, d->ask_fee);
@@ -360,8 +360,8 @@ static void collect_fees(const deal_info *d)
     balance_unlock(&u);
 }
 
-/* what the deal did to both orders, and the last price of the market */
-static void update_orders(const deal_info *d)
+/* what the trade did to both orders, and the last price of the market */
+static void update_orders(const trade_info *d)
 {
     order_t *ask = d->ask;
     order_t *bid = d->bid;
@@ -369,10 +369,10 @@ static void update_orders(const deal_info *d)
     dec_sub(&bid->left, bid->left, d->amount);
     dec_sub(&ask->frozen, ask->frozen, d->stock);
     dec_sub(&bid->frozen, bid->frozen, d->money);
-    dec_add(&ask->deal_stock, ask->deal_stock, d->amount);
-    dec_add(&bid->deal_stock, bid->deal_stock, d->amount);
-    dec_add(&ask->deal_money, ask->deal_money, d->money);
-    dec_add(&bid->deal_money, bid->deal_money, d->money);
+    dec_add(&ask->filled_stock, ask->filled_stock, d->amount);
+    dec_add(&bid->filled_stock, bid->filled_stock, d->amount);
+    dec_add(&ask->filled_money, ask->filled_money, d->money);
+    dec_add(&bid->filled_money, bid->filled_money, d->money);
     dec_add(&ask->money_fee, ask->money_fee, d->ask_fee);
     if (d->bid_fee_asset == d->market->money)
         dec_add(&bid->money_fee, bid->money_fee, d->bid_fee);
@@ -384,26 +384,26 @@ static void update_orders(const deal_info *d)
 }
 
 /*
- * One deal between the taker and the order at the top of the other side,
+ * One trade between the taker and the order at the top of the other side,
  * at the price of that one: both users settled, the fees to the system
- * user, both orders updated, the deal to the output. -1 if its value
+ * user, both orders updated, the trade to the output. -1 if its value
  * overflows: nothing is changed then.
  */
-static int execute_deal(market_t *m, order_t *taker, order_t *maker, double now)
+static int execute_trade(market_t *m, order_t *taker, order_t *maker, double now)
 {
-    deal_info d;
-    if (deal_init(&d, m, taker, maker, now) < 0)
+    trade_info d;
+    if (trade_init(&d, m, taker, maker, now) < 0)
         return -1;
     book_changed(m);        /* the maker, in the book, has less left */
 
-    dec_t ask_rate = deal_fee_rate(d.ask, taker);
-    dec_t bid_rate = deal_fee_rate(d.bid, taker);
+    dec_t ask_rate = trade_fee_rate(d.ask, taker);
+    dec_t bid_rate = trade_fee_rate(d.bid, taker);
     settle_seller(&d, ask_rate);
     settle_buyer(&d, bid_rate);
     collect_fees(&d);
     update_orders(&d);
 
-    message_deal(now, d.id, m, d.taker_side, d.ask, d.bid, d.price, d.amount, d.money,
+    message_trade(now, d.id, m, d.taker_side, d.ask, d.bid, d.price, d.amount, d.money,
             d.ask_fee, m->money, d.bid_fee, d.bid_fee_asset);
     return 0;
 }
@@ -453,15 +453,15 @@ int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     o->amount = amount;
     o->left = amount;
     o->frozen = frozen;
-    dec_make(&o->deal_stock, 0, m->amount_prec);
-    dec_make(&o->deal_money, 0, m->money->prec);
+    dec_make(&o->filled_stock, 0, m->amount_prec);
+    dec_make(&o->filled_money, 0, m->money->prec);
     dec_make(&o->money_fee, 0, m->money->prec);
     dec_make(&o->stock_fee, 0, m->stock->prec);
     sstrncpy(o->source, source ? source : "", sizeof(o->source));
 
     /* match against the other side, best price first */
     skiplist_t *other = side == MARKET_ORDER_SIDE_ASK ? m->bids : m->asks;
-    bool dealt = false;
+    bool filled = false;
     bool stuck = false;
     while (!dec_is_zero(o->left)) {
         skiplist_node *node = skiplist_first(other);
@@ -471,20 +471,20 @@ int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
         int c = dec_cmp(maker->price, o->price);
         if ((side == MARKET_ORDER_SIDE_ASK && c < 0) || (side == MARKET_ORDER_SIDE_BID && c > 0))
             break;
-        if (execute_deal(m, o, maker, now) < 0) {
-            /* the deal can't be made (its value overflows): the taker
-             * stops here, and is done with what it dealt so far, rather
+        if (execute_trade(m, o, maker, now) < 0) {
+            /* the trade can't be made (its value overflows): the taker
+             * stops here, and is done with what it was filled so far, rather
              * than meet the same maker again for ever */
             stuck = true;
             break;
         }
-        dealt = true;
+        filled = true;
         if (dec_is_zero(maker->left))
             finish_order(m, maker, true);
         else
             binlog_order(maker);
     }
-    if (dealt)
+    if (filled)
         binlog_market(m);
 
     if (dec_is_zero(o->left) || stuck) {
@@ -555,12 +555,12 @@ int order_restore(const order_t *order)
     market_t *m = order->market;
     dict_entry *e = dict_find(m->orders, (void *)(uintptr_t)order->id);
     if (e) {
-        /* changed by a deal: the place in the book (price, id) is the same */
+        /* changed by a trade: the place in the book (price, id) is the same */
         order_t *o = e->val;
         o->left = order->left;
         o->frozen = order->frozen;
-        o->deal_stock = order->deal_stock;
-        o->deal_money = order->deal_money;
+        o->filled_stock = order->filled_stock;
+        o->filled_money = order->filled_money;
         o->money_fee = order->money_fee;
         o->stock_fee = order->stock_fee;
         o->update_time = order->update_time;

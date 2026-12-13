@@ -22,7 +22,7 @@ enum {
     BINLOG_ORDER_DEL = 3,   /* an order out of the book */
     BINLOG_MARKET    = 4,   /* status and last price of a market */
     BINLOG_FUNDS     = 5,   /* a business id done */
-    BINLOG_GLOBAL    = 6,   /* the counters of order and deal ids */
+    BINLOG_GLOBAL    = 6,   /* the counters of order and trade ids */
 };
 
 /* the last sequence number given, atomic */

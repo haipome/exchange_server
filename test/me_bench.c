@@ -18,7 +18,7 @@
  *     -u, --users N            users, funded first (10000)
  *     -x, --cross PCT          percent of the orders that cross the book; -1
  *                              (default): prices around the middle, about
- *                              half of the orders deal
+ *                              half of the orders trade
  *     -m, --markets N          markets the orders go to (1)
  *     -d, --depth N            resting orders to keep on each side of a
  *                              market, with cancels (0: never cancel)
@@ -150,7 +150,7 @@ typedef struct histogram {
 
 typedef struct stats {
     uint64_t  done[REQ_KINDS];
-    uint64_t  cancel_gone;                  /* cancels of orders that had dealt already */
+    uint64_t  cancel_gone;                  /* cancels of orders that were filled already */
     uint64_t  codes[REQ_KINDS][CODE_MAX];   /* errors by code, the last for any above */
     uint64_t  lost;                         /* replies to requests the ring no longer holds */
     histogram latency;
@@ -1101,7 +1101,7 @@ static void report(const worker *workers)
             "%llu refused for balance, %llu other errors\n", opts.connections, opts.window, opts.threads,
             elapsed, (unsigned long long)total, (double)total / elapsed, (unsigned long long)refused,
             (unsigned long long)errors);
-    printf("orders %llu (%.0f/s), cancels %llu (%.0f/s), of which %llu had dealt already\n",
+    printf("orders %llu (%.0f/s), cancels %llu (%.0f/s), of which %llu were filled already\n",
             (unsigned long long)all.done[REQ_PUT], (double)all.done[REQ_PUT] / elapsed,
             (unsigned long long)all.done[REQ_CANCEL], (double)all.done[REQ_CANCEL] / elapsed,
             (unsigned long long)all.cancel_gone);

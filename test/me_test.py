@@ -141,7 +141,7 @@ def test_basic(c, eng):
 
     # an ask of user 2: 0.4 BTC at 49000 takes it at 50000 (the maker's price)
     o2 = c.call(CMD_ORDER_PUT_LIMIT, 2, M["BTCUSDT"], ASK, "0.4", "49000", "test")
-    check(D(o2["left"]) == 0 and D(o2["deal_money"]) == D("20000"), f"taker filled {o2}")
+    check(D(o2["left"]) == 0 and D(o2["filled_money"]) == D("20000"), f"taker filled {o2}")
     # taker user 2 pays 0.2% of 20000 in USDT; maker user 1 pays 0.1% in USDT
     check(D(o2["money_fee"]) == D("40"), f"taker fee {o2['money_fee']}")
     b1, b2 = balances(c, 1, "USDT", "BTC"), balances(c, 2, "USDT", "BTC")
@@ -325,7 +325,7 @@ def main():
     eng.stop()
 
     orders = open(os.path.join(work, "data", "message", [f for f in os.listdir(os.path.join(work, "data", "message")) if f.startswith("orders")][0])).readline()
-    check(json.loads(orders)["deal_stock"] != "0", "an order in the output has deals")
+    check(json.loads(orders)["filled_stock"] != "0", "an order in the output was filled")
     print(f"{failures} failures" if failures else "matchengine tests ok", f"({work})")
     if not failures:
         shutil.rmtree(work)

@@ -44,7 +44,7 @@ typedef struct me_settings {
     int             snapshot_keep;      /* snapshots kept */
     int             update_keep_days;   /* business ids remembered */
 
-    char           *message_dir;        /* orders, deals, balances */
+    char           *message_dir;        /* orders, trades, balances */
     int             message_keep_days;
 } me_settings;
 

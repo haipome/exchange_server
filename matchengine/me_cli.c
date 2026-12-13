@@ -31,8 +31,8 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     nw_cli_printf(ses, "users: %zu\n", balance_user_count());
     nw_cli_printf(ses, "orders: %zu\n", order_count());
     nw_cli_printf(ses, "business ids: %zu\n", funds_count());
-    nw_cli_printf(ses, "order id: %"PRIu64", deal id: %"PRIu64"\n", __atomic_load_n(&order_id_last, __ATOMIC_RELAXED),
-            __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED));
+    nw_cli_printf(ses, "order id: %"PRIu64", trade id: %"PRIu64"\n", __atomic_load_n(&order_id_last, __ATOMIC_RELAXED),
+            __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED));
     nw_cli_printf(ses, "binlog: %"PRIu64" given, %"PRIu64" written\n", __atomic_load_n(&binlog_index, __ATOMIC_RELAXED),
             binlog_written());
     if (binlog_broken())

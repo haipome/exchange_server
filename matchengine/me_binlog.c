@@ -210,8 +210,8 @@ void binlog_pack_order(void **p, size_t *left, const order_t *o)
     pack_dec(p, left, o->amount);
     pack_dec(p, left, o->left);
     pack_dec(p, left, o->frozen);
-    pack_dec(p, left, o->deal_stock);
-    pack_dec(p, left, o->deal_money);
+    pack_dec(p, left, o->filled_stock);
+    pack_dec(p, left, o->filled_money);
     pack_dec(p, left, o->money_fee);
     pack_dec(p, left, o->stock_fee);
     pack_varstr(p, left, o->source, strlen(o->source));
@@ -235,8 +235,8 @@ static int unpack_order(void **p, size_t *left, order_t *o)
     ERR_RET_LN(unpack_dec(p, left, &o->amount));
     ERR_RET_LN(unpack_dec(p, left, &o->left));
     ERR_RET_LN(unpack_dec(p, left, &o->frozen));
-    ERR_RET_LN(unpack_dec(p, left, &o->deal_stock));
-    ERR_RET_LN(unpack_dec(p, left, &o->deal_money));
+    ERR_RET_LN(unpack_dec(p, left, &o->filled_stock));
+    ERR_RET_LN(unpack_dec(p, left, &o->filled_money));
     ERR_RET_LN(unpack_dec(p, left, &o->money_fee));
     ERR_RET_LN(unpack_dec(p, left, &o->stock_fee));
     ERR_RET_LN(unpack_varstr(p, left, &source, &source_len));
@@ -307,7 +307,7 @@ void binlog_funds(const funds_key *key, double time)
 void binlog_pack_global(void **p, size_t *left)
 {
     pack_uint64_le(p, left, __atomic_load_n(&order_id_last, __ATOMIC_RELAXED));
-    pack_uint64_le(p, left, __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED));
+    pack_uint64_le(p, left, __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED));
 }
 
 void binlog_global(void)
@@ -423,14 +423,14 @@ static int apply_funds(void *p, size_t left)
 
 static int apply_global(void *p, size_t left)
 {
-    uint64_t order_id, deal_id;
+    uint64_t order_id, trade_id;
     ERR_RET_LN(unpack_uint64_le(&p, &left, &order_id));
-    ERR_RET_LN(unpack_uint64_le(&p, &left, &deal_id));
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &trade_id));
 
     if (order_id > order_id_last)
         order_id_last = order_id;
-    if (deal_id > deal_id_last)
-        deal_id_last = deal_id;
+    if (trade_id > trade_id_last)
+        trade_id_last = trade_id;
     return 0;
 }
 
@@ -971,13 +971,13 @@ void binlog_flush_thread(uint64_t round, bool final)
     /* the counters, if they moved since this thread wrote them last (an
      * idle engine writes nothing); then the watermark: every number this
      * thread gives from now on is above it */
-    static __thread uint64_t last_order, last_deal;
+    static __thread uint64_t last_order, last_trade;
     uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
-    uint64_t deal = __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED);
-    if (order != last_order || deal != last_deal) {
+    uint64_t trade = __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED);
+    if (order != last_order || trade != last_trade) {
         binlog_global();
         last_order = order;
-        last_deal = deal;
+        last_trade = trade;
     }
     batch_task task;
     task.writer = tl_writer;

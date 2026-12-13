@@ -23,16 +23,16 @@ typedef struct order_t {
     dec_t       amount;         /* amount_prec */
     dec_t       left;           /* amount_prec */
     dec_t       frozen;         /* ask: of stock, bid: of money, in its prec */
-    dec_t       deal_stock;     /* amount_prec */
-    dec_t       deal_money;     /* money prec */
+    dec_t       filled_stock;     /* amount_prec */
+    dec_t       filled_money;     /* money prec */
     dec_t       money_fee;      /* money prec */
     dec_t       stock_fee;      /* stock prec */
     char        source[SOURCE_MAX_LEN + 1];
 } order_t;
 
-/* the last order id and deal id given, atomic */
+/* the last order id and trade id given, atomic */
 extern uint64_t order_id_last;
-extern uint64_t deal_id_last;
+extern uint64_t trade_id_last;
 
 /* the book of a market */
 int order_init_market(market_t *m);

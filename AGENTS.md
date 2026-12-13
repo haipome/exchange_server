@@ -73,7 +73,7 @@ if (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID
 
 ### 5. 按命令或类型分支：switch 加每种一个函数
 
-请求命令、任务类型、binlog 记录类型、输出事件类型、回包种类，都用 switch 分发到每种一个函数（`do_put_limit`、`apply_balance`、`text_deal`……），不用 if 链，也不把处理逻辑直接写在 case 里。
+请求命令、任务类型、binlog 记录类型、输出事件类型、回包种类，都用 switch 分发到每种一个函数（`do_put_limit`、`apply_balance`、`text_trade`……），不用 if 链，也不把处理逻辑直接写在 case 里。
 
 ### 6. 结构体不嵌套定义
 

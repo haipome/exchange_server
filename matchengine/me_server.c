@@ -248,8 +248,8 @@ void write_order(json_writer *w, const order_t *o)
     json_add_str(w, "amount", dec_str(o->amount, false));
     json_add_str(w, "left", dec_str(o->left, false));
     json_add_str(w, "frozen", dec_str(o->frozen, false));
-    json_add_str(w, "deal_stock", dec_str(o->deal_stock, false));
-    json_add_str(w, "deal_money", dec_str(o->deal_money, false));
+    json_add_str(w, "filled_stock", dec_str(o->filled_stock, false));
+    json_add_str(w, "filled_money", dec_str(o->filled_money, false));
     json_add_str(w, "money_fee", dec_str(o->money_fee, false));
     json_add_str(w, "stock_fee", dec_str(o->stock_fee, false));
     json_add_str(w, "source", o->source);
