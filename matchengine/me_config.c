@@ -10,6 +10,7 @@
 # include <limits.h>
 
 # include "me_config.h"
+# include "ut_misc.h"
 
 me_settings settings;
 
@@ -35,61 +36,36 @@ static int check_fee(const char *key, dec_t fee)
     return 0;
 }
 
-/* every setting of the file, and the names of the other files; -1 at the
- * first that is wrong, said on stderr */
+/* every setting of the file, and the names of the other files; < 0 at the
+ * first that is wrong (minus its line), said on stderr */
 static int read_settings(const json_val *root, char **assets, char **markets, char **fee, char **data_dir,
         char **message_dir)
 {
-    if (load_cfg_log(root, "log", &settings.log) < 0)
-        return -1;
-    if (load_cfg_rpc_svr(root, "svr", &settings.svr) < 0)
-        return -1;
-    if (load_cfg_cli(root, "cli", &settings.cli) < 0)
-        return -1;
-    if (read_cfg_int(root, "writer_num", &settings.writer_num, false, 4) < 0)
-        return -1;
-    if (read_cfg_int(root, "reader_num", &settings.reader_num, false, 2) < 0)
-        return -1;
-    if (read_cfg_uint32(root, "writer_queue", &settings.writer_queue, false, 4 << 20) < 0)
-        return -1;
-    if (read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20) < 0)
-        return -1;
-    if (read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0) < 0)
-        return -1;
-    if (read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false) < 0)
-        return -1;
-    if (read_cfg_int(root, "depth_refresh_ms", &settings.depth_refresh_ms, false, 5) < 0)
-        return -1;
-    if (read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 10000) < 0)
-        return -1;
-    if (read_cfg_str(root, "assets", assets, false, "assets.json") < 0)
-        return -1;
-    if (read_cfg_str(root, "markets", markets, false, "markets.json") < 0)
-        return -1;
-    if (read_cfg_str(root, "fee", fee, false, "fee.json") < 0)
-        return -1;
-    if (read_cfg_dec(root, "default_taker_fee", &settings.default_taker_fee, true, NULL) < 0)
-        return -1;
-    if (read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, true, NULL) < 0)
-        return -1;
-    if (read_cfg_str(root, "data_dir", data_dir, true, NULL) < 0)
-        return -1;
-    if (read_cfg_real(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 0.05) < 0)
-        return -1;
-    if (read_cfg_bool(root, "binlog_fsync", &settings.binlog_fsync, false, false) < 0)
-        return -1;
-    if (read_cfg_uint64(root, "binlog_file_size", &settings.binlog_file_size, false, 1ULL << 30) < 0)
-        return -1;
-    if (read_cfg_int(root, "snapshot_interval", &settings.snapshot_interval, false, 3600) < 0)
-        return -1;
-    if (read_cfg_int(root, "snapshot_keep", &settings.snapshot_keep, false, 3) < 0)
-        return -1;
-    if (read_cfg_int(root, "update_keep_days", &settings.update_keep_days, false, 7) < 0)
-        return -1;
-    if (read_cfg_str(root, "message_dir", message_dir, false, NULL) < 0)
-        return -1;
-    if (read_cfg_int(root, "message_keep_days", &settings.message_keep_days, false, 3) < 0)
-        return -1;
+    ERR_RET_LN(load_cfg_log(root, "log", &settings.log));
+    ERR_RET_LN(load_cfg_rpc_svr(root, "svr", &settings.svr));
+    ERR_RET_LN(load_cfg_cli(root, "cli", &settings.cli));
+    ERR_RET_LN(read_cfg_int(root, "writer_num", &settings.writer_num, false, 4));
+    ERR_RET_LN(read_cfg_int(root, "reader_num", &settings.reader_num, false, 2));
+    ERR_RET_LN(read_cfg_uint32(root, "writer_queue", &settings.writer_queue, false, 4 << 20));
+    ERR_RET_LN(read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20));
+    ERR_RET_LN(read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0));
+    ERR_RET_LN(read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false));
+    ERR_RET_LN(read_cfg_int(root, "depth_refresh_ms", &settings.depth_refresh_ms, false, 5));
+    ERR_RET_LN(read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 10000));
+    ERR_RET_LN(read_cfg_str(root, "assets", assets, false, "assets.json"));
+    ERR_RET_LN(read_cfg_str(root, "markets", markets, false, "markets.json"));
+    ERR_RET_LN(read_cfg_str(root, "fee", fee, false, "fee.json"));
+    ERR_RET_LN(read_cfg_dec(root, "default_taker_fee", &settings.default_taker_fee, true, NULL));
+    ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, true, NULL));
+    ERR_RET_LN(read_cfg_str(root, "data_dir", data_dir, true, NULL));
+    ERR_RET_LN(read_cfg_real(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 0.05));
+    ERR_RET_LN(read_cfg_bool(root, "binlog_fsync", &settings.binlog_fsync, false, false));
+    ERR_RET_LN(read_cfg_uint64(root, "binlog_file_size", &settings.binlog_file_size, false, 1ULL << 30));
+    ERR_RET_LN(read_cfg_int(root, "snapshot_interval", &settings.snapshot_interval, false, 3600));
+    ERR_RET_LN(read_cfg_int(root, "snapshot_keep", &settings.snapshot_keep, false, 3));
+    ERR_RET_LN(read_cfg_int(root, "update_keep_days", &settings.update_keep_days, false, 7));
+    ERR_RET_LN(read_cfg_str(root, "message_dir", message_dir, false, NULL));
+    ERR_RET_LN(read_cfg_int(root, "message_keep_days", &settings.message_keep_days, false, 3));
     return 0;
 }
 
