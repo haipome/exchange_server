@@ -57,8 +57,10 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
         for (size_t i = 0; i < market_count(); i++) {
             market_t *m = market_at(i);
             market_lock_read(m);
-            nw_cli_printf(ses, "%-6u %-16s %-9s last %-20s orders %u\n", m->id, m->name,
-                    m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended", dec_str(m->last, false), dict_size(m->orders));
+            const char *status = m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended";
+            const char *kind = m->dedicated ? "dedicated" : "shared";
+            nw_cli_printf(ses, "%-6u %-16s %-9s writer %-3d %-9s last %-20s orders %u\n", m->id, m->name, status,
+                    m->writer, kind, dec_str(m->last, false), dict_size(m->orders));
             market_unlock(m);
         }
         return;
@@ -86,7 +88,7 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
     t.type = TASK_MARKET_STATUS;
     t.market = m;
     t.status.status = strcmp(argv[1], "suspend") == 0 ? MARKET_STATUS_SUSPENDED : MARKET_STATUS_NORMAL;
-    if (writer_post(0, &t, sizeof(t)) < 0) {
+    if (writer_post_market(m, &t, sizeof(t)) < 0) {
         nw_cli_printf(ses, "the writer is busy, try again\n");
         return;
     }

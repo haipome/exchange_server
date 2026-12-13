@@ -9,12 +9,14 @@
 # include "me_market.h"
 # include "me_order.h"
 # include "me_binlog.h"
+# include "me_config.h"
 # include "ut_config.h"
 # include "ut_log.h"
 # include "ut_misc.h"
 
 static market_t *markets;
 static size_t    count;
+static int       dedicated_count;
 static dict_t   *by_name;
 static dict_t   *by_id;
 
@@ -48,6 +50,7 @@ static int read_market(const json_val *node, market_t *m, char **name, char **st
     ERR_RET_LN(read_cfg_int(node, "price_prec", &m->price_prec, true, 0));
     ERR_RET_LN(read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0));
     ERR_RET_LN(read_cfg_dec(node, "min_amount", &m->min_amount, m->amount_prec, true, NULL));
+    ERR_RET_LN(read_cfg_bool(node, "dedicated", &m->dedicated, false, false));
     return 0;
 }
 
@@ -127,6 +130,37 @@ out:
     return ret;
 }
 
+/*
+ * The writer thread of each market, for the run only: the binlog and the
+ * snapshot know nothing of it, so it may change from one start to the
+ * next. A dedicated market has one of its own, 0, 1 ... in the order of
+ * the file; the others go in turn to the writer_num shared ones after
+ * them, by their order too, so that each gets as many.
+ */
+static int assign_writers(void)
+{
+    dedicated_count = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (!markets[i].dedicated)
+            continue;
+        markets[i].writer = dedicated_count;
+        dedicated_count++;
+    }
+    if (dedicated_count + settings.writer_num > ME_WRITER_MAX) {
+        fprintf(stderr, "markets: %d dedicated and writer_num %d shared: more than %d writer threads\n",
+                dedicated_count, settings.writer_num, ME_WRITER_MAX);
+        return -1;
+    }
+    int shared = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (markets[i].dedicated)
+            continue;
+        markets[i].writer = dedicated_count + shared % settings.writer_num;
+        shared++;
+    }
+    return 0;
+}
+
 int init_market(const char *path)
 {
     json_val *root = cfg_load_file(path);
@@ -151,6 +185,8 @@ int init_market(const char *path)
         if (load_one(json_arr_get(root, i), &markets[i], i) < 0)
             goto out;
     }
+    if (assign_writers() < 0)
+        goto out;
     ret = 0;
 
 out:
@@ -173,6 +209,11 @@ market_t *market_get_id(uint32_t id)
 size_t market_count(void)
 {
     return count;
+}
+
+int market_dedicated_count(void)
+{
+    return dedicated_count;
 }
 
 market_t *market_at(size_t index)

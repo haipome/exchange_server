@@ -87,8 +87,9 @@ int init_config(const char *path)
     if (read_settings(root, &assets, &markets, &fee, &data_dir, &message_dir) < 0)
         goto out;
 
-    if (settings.writer_num < 1 || settings.writer_num > 256 || settings.reader_num < 1 || settings.reader_num > 256) {
-        fprintf(stderr, "config: writer_num and reader_num are 1 to 256\n");
+    if (settings.writer_num < 1 || settings.writer_num > ME_WRITER_MAX || settings.reader_num < 1 ||
+            settings.reader_num > 256) {
+        fprintf(stderr, "config: writer_num is 1 to %d, reader_num 1 to 256\n", ME_WRITER_MAX);
         goto out;
     }
     if (settings.lock_spin_us < 0 || settings.lock_spin_us > 10000 ||

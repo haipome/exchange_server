@@ -674,8 +674,10 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     }
     size_t size = sizeof(me_task) + t->tail_len;
     int posted;
-    if (write)
-        posted = writer_post(t->user_id, t, size);
+    if (write && t->command == CMD_ASSET_UPDATE)
+        posted = writer_post_user(t->user_id, t, size);
+    else if (write)
+        posted = writer_post_market(t->market, t, size);    /* an order: the writer of its market */
     else
         posted = reader_post(t, size);
     if (posted < 0)

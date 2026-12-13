@@ -126,7 +126,7 @@ exchange_server/
 | 字段 | 含义 |
 |---|---|
 | `svr.thread_count` | IO 线程数 |
-| `writer_num`、`reader_num` | 写线程数、读线程数，各 1 到 256 |
+| `writer_num`、`reader_num` | 共享写线程数、读线程数，各 1 到 256。写线程总数是独占市场数加 `writer_num`，不超过 256（第 4 节） |
 | `writer_queue` | 每个写线程、读线程的任务队列字节数 |
 | `lock_spin_us` | 市场锁和 `ut_dict_mt` 的锁（用户资产、业务 id）被占用时，先自旋这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `worker_spin_us` | 写线程、读线程的队列空了以后，先空转这么久（微秒）再睡眠；0 表示直接睡眠 |
@@ -156,7 +156,7 @@ exchange_server/
 ]
 ```
 
-**markets.json**：市场的 `id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`、`min_amount`。
+**markets.json**：市场的 `id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`、`min_amount`，可选的 `dedicated`（默认 false：是否独占一个写线程，第 4 节）。
 
 ```json
 [
@@ -199,18 +199,29 @@ exchange_server/
 IO 线程 × thread_count（rpc_svr + nw_hub）
    收包 → 解析 JSON 参数 → 逐个检查参数 → 按命令分发
    │
-   ├─ 写命令 → 写线程 writer[user_id % writer_num]        同一用户的写请求按顺序执行
+   ├─ 下单、撤单 → 市场的写线程（market_t.writer）       同一市场的请求按顺序执行
+   ├─ asset.update → 共享写线程 [user_id % writer_num]
    ├─ 读命令 → 读线程，轮流选
    ├─ asset.list、market.list → 在 IO 线程直接回答（不变的数据）
    └─ 写线程的回包：收到订单等原始值，在 IO 线程上编码 JSON 再发出
 
-写线程 × writer_num（nw_exe）    市场锁 + 用户资产锁；生成 binlog 记录和输出事件
+写线程 × (独占市场数 + writer_num)（nw_exe）   市场锁 + 用户资产锁；生成 binlog 记录和输出事件
 读线程 × reader_num（nw_exe）    读锁；锁内复制数据，锁外编码 JSON，自己发出回包
 binlog 线程 × 1（nw_exe）        归并各写线程的记录，写文件
 输出线程 × 1（nw_exe）           把事件编码成 JSON，写本地文件
 深度线程 × 1（nw_exe）           定时生成深度快照，运行深度通知服务（第 13 节）
 主线程                           cli；定时器：binlog 刷新、快照、业务 id 过期、旧费率表释放
 ```
+
+**写线程按市场分配：**
+
+- 每个市场只由一个写线程处理：它的订单簿只在这个线程的缓存里，市场锁上没有写线程之间的竞争（读线程、深度线程仍拿读锁）。
+- `dedicated: true` 的市场各独占一个写线程，按配置文件里的顺序编号 0、1、2……；其余市场按配置文件里的顺序轮流分到之后的 `writer_num` 个共享写线程。热门市场设为独占，长尾市场共用。
+- `asset.update` 只分到共享写线程（`user_id % writer_num`），不占用独占线程。cli 暂停、恢复市场的任务交给这个市场的写线程，和它的订单排在同一个队列里。
+- 映射只在运行期存在，不进 binlog 和快照：binlog 记录的是状态变化的结果，重放不依赖当时由哪个线程执行。改了 `dedicated` 或 `writer_num` 后重启，恢复的状态不变。
+- 独占写线程的线程名是 `me_w` 加市场名（截到 15 个字符），共享的是 `me_writer` 加编号；cli `market` 列出每个市场的写线程。
+- 顺序：同一个市场的下单、撤单按到达顺序执行。同一个用户发往不同写线程的请求（不同市场的订单，充值和随后的下单）不保证顺序：后一个依赖前一个的结果时，要等前一个的回包再发。
+- 用户资产锁仍是每个用户一把：一个用户在几个市场同时交易时，几个写线程会抢它，但这把锁只在改余额时持有片刻。
 
 - 任务队列满时（`nw_exe_add` 返回 -1），立即回"服务忙"（错误码 8），不排队等待。
 - 写线程通过 `rpc_hub_send` 把回包的原始值交给连接所在的 IO 线程，由 IO 线程生成 JSON 和 rpc 包。写线程上不生成 JSON。

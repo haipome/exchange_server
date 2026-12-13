@@ -148,7 +148,7 @@ int main(int argc, char *argv[])
     on_expire(NULL, NULL);
 
     log_vip("matchengine started: %zu assets, %zu markets, %d writers, %d readers",
-            asset_count(), market_count(), settings.writer_num, settings.reader_num);
+            asset_count(), market_count(), writer_count(), settings.reader_num);
     nw_loop_run();
 
     /* the stop: no new request; what is queued is done; the last binlog

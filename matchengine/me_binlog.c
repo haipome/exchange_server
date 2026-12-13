@@ -40,6 +40,7 @@
 # include "me_order.h"
 # include "me_market.h"
 # include "me_funds.h"
+# include "me_writer.h"
 # include "nw_exe.h"
 # include "ut_pack.h"
 # include "ut_crc32.h"
@@ -52,7 +53,7 @@
 # define SEGMENT_HEAD   28          /* size, crc32, first, last, count */
 # define SEGMENT_MAX    (1u << 30)  /* a bigger size is damage */
 # define BUF_INIT       (64 << 10)
-# define MAX_WRITERS    256         /* writer_num is 1 to 256, see me_config.c */
+# define MAX_WRITERS    ME_WRITER_MAX   /* writer_count(), see me_config.h */
 
 /* records, and where the requests among them end */
 typedef struct binlog_buf {
@@ -1004,7 +1005,7 @@ static void take_batches(batch_node **nodes, uint64_t *watermark)
 {
     uint64_t lowest = UINT64_MAX;
     bool final = false;
-    for (int i = 0; i < settings.writer_num; i++) {
+    for (int i = 0; i < writer_count(); i++) {
         batch_node *node = queue_head[i];
         queue_head[i] = node->next;
         if (queue_head[i] == NULL)
@@ -1024,7 +1025,7 @@ static void take_batches(batch_node **nodes, uint64_t *watermark)
 
 static void free_batches(batch_node **nodes)
 {
-    for (int i = 0; i < settings.writer_num; i++) {
+    for (int i = 0; i < writer_count(); i++) {
         buf_free(nodes[i]->task.buf);
         free(nodes[i]->task.buf);
         free(nodes[i]);
@@ -1123,7 +1124,7 @@ static uint64_t request_cut(uint64_t watermark)
     bool moved = true;
     while (moved) {
         moved = false;
-        for (int i = 0; i < settings.writer_num; i++) {
+        for (int i = 0; i < writer_count(); i++) {
             const request_span *r = straddling(&requests[i], x);
             if (r == NULL)
                 continue;
@@ -1153,10 +1154,10 @@ static size_t prefix_upto(const request_list *list, uint64_t x)
 static void merge_prefixes(const size_t *prefix, uint64_t *last, uint64_t *count)
 {
     rec_reader readers[MAX_WRITERS];
-    for (int i = 0; i < settings.writer_num; i++)
+    for (int i = 0; i < writer_count(); i++)
         reader_init(&readers[i], pending[i].data, prefix[i]);
     for (;;) {
-        rec_reader *r = lowest_reader(readers, settings.writer_num);
+        rec_reader *r = lowest_reader(readers, writer_count());
         if (r == NULL)
             break;
         if (r->index != *last + 1)
@@ -1229,7 +1230,7 @@ static void write_round(void)
     batch_node *nodes[MAX_WRITERS];
     uint64_t watermark;
     take_batches(nodes, &watermark);
-    for (int i = 0; i < settings.writer_num; i++) {
+    for (int i = 0; i < writer_count(); i++) {
         if (absorb_batch(&pending[i], nodes[i]->task.buf) < 0)
             break_binlog("out of memory for the records of a round");
     }
@@ -1237,11 +1238,11 @@ static void write_round(void)
 
     if (binlog_broken()) {
         /* nothing more goes to the files */
-        for (int i = 0; i < settings.writer_num; i++)
+        for (int i = 0; i < writer_count(); i++)
             buf_free(&pending[i]);
         return;
     }
-    for (int i = 0; i < settings.writer_num; i++) {
+    for (int i = 0; i < writer_count(); i++) {
         if (list_requests(&pending[i], &requests[i]) < 0) {
             break_binlog("out of memory for the requests of a round");
             return;
@@ -1253,7 +1254,7 @@ static void write_round(void)
     if (split_at > written_last && cut > split_at)
         cut = split_at;
     size_t prefix[MAX_WRITERS];
-    for (int i = 0; i < settings.writer_num; i++)
+    for (int i = 0; i < writer_count(); i++)
         prefix[i] = prefix_upto(&requests[i], cut);
 
     out.size = 0;
@@ -1267,7 +1268,7 @@ static void write_round(void)
     uint64_t last = written_last;
     uint64_t count = 0;
     merge_prefixes(prefix, &last, &count);
-    for (int i = 0; i < settings.writer_num; i++)
+    for (int i = 0; i < writer_count(); i++)
         drop_prefix(&pending[i], prefix[i]);
     if (count > 0) {
         segment_close(first, last, count);
@@ -1306,7 +1307,7 @@ static void on_task(nw_exe *e, void *data, size_t size)
     queue_tail[w] = node;
 
     for (;;) {
-        for (int i = 0; i < settings.writer_num; i++) {
+        for (int i = 0; i < writer_count(); i++) {
             if (queue_head[i] == NULL)
                 return;
         }
@@ -1376,16 +1377,16 @@ int init_binlog(void)
     written_last = binlog_index;
     if (open_file(binlog_index + 1) < 0)
         return -1;
-    queue_head = calloc((size_t)settings.writer_num, sizeof(batch_node *));
+    queue_head = calloc((size_t)writer_count(), sizeof(batch_node *));
     if (queue_head == NULL)
         return -1;
-    queue_tail = calloc((size_t)settings.writer_num, sizeof(batch_node *));
+    queue_tail = calloc((size_t)writer_count(), sizeof(batch_node *));
     if (queue_tail == NULL)
         return -1;
-    pending = calloc((size_t)settings.writer_num, sizeof(binlog_buf));
+    pending = calloc((size_t)writer_count(), sizeof(binlog_buf));
     if (pending == NULL)
         return -1;
-    requests = calloc((size_t)settings.writer_num, sizeof(request_list));
+    requests = calloc((size_t)writer_count(), sizeof(request_list));
     if (requests == NULL)
         return -1;
 
@@ -1408,7 +1409,7 @@ void fini_binlog(void)
     if (exe == NULL)
         return;
     nw_exe_stop(exe);
-    for (int i = 0; i < settings.writer_num; i++) {
+    for (int i = 0; i < writer_count(); i++) {
         if (pending[i].size)
             log_error("binlog: %zu bytes of writer %d were left unwritten at the stop", pending[i].size, i);
     }

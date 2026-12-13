@@ -1,7 +1,12 @@
 /*
- * The writer threads, which change the state: a user goes to writer
- * user_id % writer_num, so that its requests are done in the order they
- * came. The readers are in me_reader.h.
+ * The writer threads, which change the state. The orders of a market go to
+ * the writer of the market (market_t.writer, see me_market.c): one of its
+ * own for a dedicated market, else one of the writer_num shared writers,
+ * so that the book of a market is worked on by one thread and its lock is
+ * not fought over. asset.update goes to the shared writer user_id %
+ * writer_num. The requests of a market are done in the order they came;
+ * those of a user on two markets, or an order and an asset.update, may not
+ * be. The readers are in me_reader.h.
  */
 
 # ifndef _ME_WRITER_H_
@@ -15,8 +20,14 @@
 
 int init_writer(void);
 
-/* queue a task; -1 if the queue is full */
-int writer_post(uint32_t user_id, const me_task *task, size_t size);
+/* writer threads in all: market_dedicated_count() + writer_num. Known once
+ * the markets are read */
+int writer_count(void);
+
+/* queue a task on the writer of a market, or on the shared writer of a
+ * user; -1 if the queue is full */
+int writer_post_market(const market_t *m, const me_task *task, size_t size);
+int writer_post_user(uint32_t user_id, const me_task *task, size_t size);
 
 /* a task for every writer (flush marks, snapshot barriers): waits for
  * room, it is not to be dropped */

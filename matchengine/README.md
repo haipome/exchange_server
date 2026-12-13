@@ -26,7 +26,7 @@ make TSAN=1     # ThreadSanitizer
 |------|------|
 | `config.json` | 日志、rpc 服务、cli、深度通知服务（`depth_notify`）和深度周期（`depth_interval_ms`）、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、数据目录、binlog 和快照参数 |
 | `assets.json` | 资产：`id`、`name`、`prec`（0 到 18） |
-| `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数） |
+| `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数）；可选的 `dedicated`：为 true 时这个市场独占一个写线程，否则和其他市场共用 `writer_num` 个写线程 |
 | `fee.json` | 特殊费率：`user_id`、`taker`、`maker`；不在表里的用户用默认费率 |
 
 费率都在 [0, 1) 之间，最多 8 位小数。带小数的值写成字符串（`"0.001"`），不写成 JSON 数字，避免中途变成浮点数；整数可以直接写。
@@ -56,6 +56,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 - 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
 - `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
 - 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
+- 顺序：同一个市场的下单、撤单按到达顺序执行。不同市场的订单、充值和下单可能由不同的写线程处理，不保证顺序；后一个请求依赖前一个的结果时（比如先卖 A、再用得到的钱买 B，或者先充值、再下单），要等前一个的回包再发。
 
 ## 深度通知
 

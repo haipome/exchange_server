@@ -14,13 +14,16 @@
 /* the decimals of a fee rate: config.json and fee.json give at most so many */
 # define FEE_PREC   8
 
+/* writer threads in all: the dedicated ones and writer_num shared ones */
+# define ME_WRITER_MAX  256
+
 typedef struct me_settings {
     log_cfg         log;
     rpc_svr_cfg     svr;
     nw_cli_cfg      cli;
     rpc_svr_cfg     depth_notify;       /* tells of new depth snapshots, on the depth thread: no thread_count */
 
-    int             writer_num;         /* writer threads, a user goes to user_id % writer_num */
+    int             writer_num;         /* shared writer threads: the markets not dedicated, and asset.update */
     int             reader_num;
     uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
     int             lock_spin_us;       /* a thread spins this long on a taken lock (market, balances, business ids), then sleeps */

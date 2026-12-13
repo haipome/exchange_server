@@ -16,6 +16,7 @@
 # include "me_funds.h"
 # include "me_order.h"
 # include "me_snapshot.h"
+# include "me_market.h"
 # include "nw_exe.h"
 # include "ut_log.h"
 
@@ -127,10 +128,27 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
     binlog_request_end();
 }
 
+/* the dedicated market of a writer, NULL for a shared one */
+static const market_t *dedicated_market(int index)
+{
+    for (size_t i = 0; i < market_count(); i++) {
+        const market_t *m = market_at(i);
+        if (m->dedicated && m->writer == index)
+            return m;
+    }
+    return NULL;
+}
+
 static int on_writer_start(nw_exe *exe)
 {
+    int index = (int)(intptr_t)exe->privdata;
+    /* a dedicated one by its market, to be told apart in top -H */
     char name[16];
-    snprintf(name, sizeof(name), "me_writer%d", (int)(intptr_t)exe->privdata);
+    const market_t *m = dedicated_market(index);
+    if (m)
+        snprintf(name, sizeof(name), "me_w%.11s", m->name);    /* 15 characters at most */
+    else
+        snprintf(name, sizeof(name), "me_writer%d", index);
     pthread_setname_np(pthread_self(), name);
     return binlog_thread_init((int)(intptr_t)exe->privdata);
 }
@@ -144,9 +162,14 @@ static void on_writer_stop(nw_exe *exe)
  * The threads.
  */
 
+int writer_count(void)
+{
+    return market_dedicated_count() + settings.writer_num;
+}
+
 int init_writer(void)
 {
-    int n = settings.writer_num;
+    int n = writer_count();
     writers = calloc((size_t)n, sizeof(nw_exe *));
     if (writers == NULL)
         return -1;
@@ -167,9 +190,15 @@ int init_writer(void)
     return 0;
 }
 
-int writer_post(uint32_t user_id, const me_task *task, size_t size)
+int writer_post_market(const market_t *m, const me_task *task, size_t size)
 {
-    return nw_exe_add(writers[user_id % (uint32_t)settings.writer_num], task, size);
+    return nw_exe_add(writers[m->writer], task, size);
+}
+
+int writer_post_user(uint32_t user_id, const me_task *task, size_t size)
+{
+    uint32_t shared = user_id % (uint32_t)settings.writer_num;
+    return nw_exe_add(writers[market_dedicated_count() + (int)shared], task, size);
 }
 
 static void post_wait(nw_exe *exe, const me_task *task)
@@ -180,7 +209,7 @@ static void post_wait(nw_exe *exe, const me_task *task)
 
 void writer_post_all(const me_task *task)
 {
-    for (int i = 0; i < settings.writer_num; i++)
+    for (int i = 0; i < writer_count(); i++)
         post_wait(writers[i], task);
 }
 
@@ -197,14 +226,14 @@ void writer_flush_round(bool final)
 
 void fini_writer(void)
 {
-    for (int i = 0; writers && i < settings.writer_num; i++)
+    for (int i = 0; writers && i < writer_count(); i++)
         nw_exe_stop(writers[i]);
 }
 
 uint32_t writer_pending(void)
 {
     uint32_t n = 0;
-    for (int i = 0; writers && i < settings.writer_num; i++)
+    for (int i = 0; writers && i < writer_count(); i++)
         n += nw_exe_pending(writers[i]);
     return n;
 }

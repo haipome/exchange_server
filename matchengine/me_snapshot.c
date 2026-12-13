@@ -476,7 +476,7 @@ int restore_state(void)
 
 int init_snapshot(void)
 {
-    unsigned n = (unsigned)(settings.writer_num + settings.reader_num + 1);
+    unsigned n = (unsigned)(writer_count() + settings.reader_num + 1);
     if (pthread_barrier_init(&arrived, NULL, n) != 0)
         return -1;
     if (pthread_barrier_init(&released, NULL, n) != 0)

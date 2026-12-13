@@ -9,6 +9,7 @@
 
 # include <stdint.h>
 # include <stddef.h>
+# include <stdbool.h>
 # include <pthread.h>
 
 # include "ut_define.h"
@@ -37,6 +38,8 @@ typedef struct market_t {
     int             price_prec;
     int             amount_prec;
     dec_t           min_amount;
+    bool            dedicated;      /* has a writer thread of its own */
+    int             writer;         /* the writer thread of its orders (me_writer.h) */
 
     /* the lock of the market: a request holds it while it works on the
      * market, a write lock to change it, a read lock to look. Held a few
@@ -66,6 +69,8 @@ int init_market(const char *path);
 market_t *market_get(const char *name);
 market_t *market_get_id(uint32_t id);
 size_t market_count(void);
+/* the markets with a writer thread of their own: writers 0 .. this - 1 */
+int market_dedicated_count(void);
 market_t *market_at(size_t index);
 
 static inline void market_lock_write(market_t *m) { rwlock_wrlock(&m->lock); }

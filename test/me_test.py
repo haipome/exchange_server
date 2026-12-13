@@ -47,7 +47,18 @@ class Engine:
         cfg["depth_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
         cfg["depth_interval_ms"] = int(INTERVAL * 1000)
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
-        json.dump(cfg, open(os.path.join(workdir, "config.json"), "w"))
+        self.cfg = cfg
+        self.markets = json.load(open(os.path.join(src, "markets.json")))
+        self.writers(["BTCUSDT"], 2)
+
+    def writers(self, dedicated, shared):
+        """the markets with a writer of their own, and the shared writers:
+        for the next start, which may change them (they are not kept)"""
+        for m in self.markets:
+            m["dedicated"] = m["name"] in dedicated
+        self.cfg["writer_num"] = shared
+        json.dump(self.markets, open(os.path.join(self.workdir, "markets.json"), "w"))
+        json.dump(self.cfg, open(os.path.join(self.workdir, "config.json"), "w"))
 
     def start(self):
         self.proc = subprocess.Popen([self.binary, os.path.join(self.workdir, "config.json")])
@@ -202,6 +213,11 @@ def test_basic(c, n, eng):
     check(D(o3["stock_fee"]) == D("0.0002") and D(o3["money_fee"]) == 0, f"fee in stock {o3}")
     b = balances(c, 3, "BTC", "USDT")
     check(b["BTC"]["available"] == D("0.0998") and b["USDT"]["available"] == 0, f"user 3 {b}")
+
+    # BTCUSDT has a writer of its own, the others share 2 after it
+    listing = {l.split()[1]: l.split() for l in eng.cli("market").splitlines() if l.strip()}
+    check(listing["BTCUSDT"][3:6] == ["writer", "0", "dedicated"], f"writer of BTCUSDT {listing['BTCUSDT']}")
+    check(listing["ETHUSDT"][3:6] == ["writer", "1", "shared"], f"writer of ETHUSDT {listing['ETHUSDT']}")
 
     # a market suspended refuses orders
     eng.cli("market suspend ETHUSDT")
@@ -368,8 +384,10 @@ def main():
     before = state(c, all_users, ["BTC", "USDT", "SHIB"], markets)
     c.close()
 
-    # 1. stopped in order, started again
+    # 1. stopped in order, started again, with other writers: the state does
+    # not depend on which thread did what
     eng.stop()
+    eng.writers(["ETHUSDT", "SHIBUSDT"], 3)
     eng.start()
     c = Client("127.0.0.1", PORT)
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGTERM and start")
