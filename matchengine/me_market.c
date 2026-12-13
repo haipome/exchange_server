@@ -38,23 +38,16 @@ static int id_compare(const void *a, const void *b)
     return (uint32_t)(uintptr_t)a == (uint32_t)(uintptr_t)b ? 0 : 1;
 }
 
-/* the fields of a market; -1 at the first that is wrong, said on stderr */
+/* the fields of a market; < 0 at the first that is wrong (minus its line), said on stderr */
 static int read_market(const json_val *node, market_t *m, char **name, char **stock, char **money)
 {
-    if (read_cfg_uint32(node, "id", &m->id, true, 0) < 0)
-        return -1;
-    if (read_cfg_str(node, "name", name, true, NULL) < 0)
-        return -1;
-    if (read_cfg_str(node, "stock", stock, true, NULL) < 0)
-        return -1;
-    if (read_cfg_str(node, "money", money, true, NULL) < 0)
-        return -1;
-    if (read_cfg_int(node, "price_prec", &m->price_prec, true, 0) < 0)
-        return -1;
-    if (read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0) < 0)
-        return -1;
-    if (read_cfg_dec(node, "min_amount", &m->min_amount, true, NULL) < 0)
-        return -1;
+    ERR_RET_LN(read_cfg_uint32(node, "id", &m->id, true, 0));
+    ERR_RET_LN(read_cfg_str(node, "name", name, true, NULL));
+    ERR_RET_LN(read_cfg_str(node, "stock", stock, true, NULL));
+    ERR_RET_LN(read_cfg_str(node, "money", money, true, NULL));
+    ERR_RET_LN(read_cfg_int(node, "price_prec", &m->price_prec, true, 0));
+    ERR_RET_LN(read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0));
+    ERR_RET_LN(read_cfg_dec(node, "min_amount", &m->min_amount, true, NULL));
     return 0;
 }
 

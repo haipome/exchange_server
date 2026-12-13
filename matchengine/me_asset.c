@@ -7,6 +7,7 @@
 # include <string.h>
 
 # include "me_asset.h"
+# include "ut_misc.h"
 # include "ut_config.h"
 # include "ut_dict.h"
 
@@ -35,15 +36,12 @@ static int id_compare(const void *a, const void *b)
     return a != b;
 }
 
-/* the fields of an asset; -1 at the first that is wrong, said on stderr */
+/* the fields of an asset; < 0 at the first that is wrong (minus its line), said on stderr */
 static int read_asset(const json_val *node, asset_t *a, char **name)
 {
-    if (read_cfg_uint32(node, "id", &a->id, true, 0) < 0)
-        return -1;
-    if (read_cfg_str(node, "name", name, true, NULL) < 0)
-        return -1;
-    if (read_cfg_int(node, "prec", &a->prec, true, 0) < 0)
-        return -1;
+    ERR_RET_LN(read_cfg_uint32(node, "id", &a->id, true, 0));
+    ERR_RET_LN(read_cfg_str(node, "name", name, true, NULL));
+    ERR_RET_LN(read_cfg_int(node, "prec", &a->prec, true, 0));
     return 0;
 }
 

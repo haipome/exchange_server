@@ -8,6 +8,7 @@
 # include <unistd.h>
 
 # include "me_fee.h"
+# include "ut_misc.h"
 # include "me_config.h"
 # include "ut_config.h"
 # include "ut_dict.h"
@@ -56,15 +57,12 @@ static int check_rate(dec_t rate)
     return dec_sign(rate) >= 0 && dec_cmp(rate, one) < 0 ? 0 : -1;
 }
 
-/* the fields of a special rate; -1 at the first that is wrong, said on stderr */
+/* the fields of a special rate; < 0 at the first that is wrong (minus its line), said on stderr */
 static int read_rate(const json_val *node, uint32_t *user_id, fee_rate *r)
 {
-    if (read_cfg_uint32(node, "user_id", user_id, true, 0) < 0)
-        return -1;
-    if (read_cfg_dec(node, "taker", &r->taker, true, NULL) < 0)
-        return -1;
-    if (read_cfg_dec(node, "maker", &r->maker, true, NULL) < 0)
-        return -1;
+    ERR_RET_LN(read_cfg_uint32(node, "user_id", user_id, true, 0));
+    ERR_RET_LN(read_cfg_dec(node, "taker", &r->taker, true, NULL));
+    ERR_RET_LN(read_cfg_dec(node, "maker", &r->maker, true, NULL));
     return 0;
 }
 
