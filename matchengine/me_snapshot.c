@@ -395,7 +395,9 @@ static int load_file(const snap_file *f, uint64_t *index)
             free(data);
             return 0;
         }
-        if (unpack_uint32_le(&p, &left, &item) < 0 || item > left)
+        if (unpack_uint32_le(&p, &left, &item) < 0)
+            break;
+        if (item > left)
             break;
         if (binlog_apply(type, p, item) < 0) {
             log_error("snapshot: %s: an item of type %u can't be applied", f->path, type);

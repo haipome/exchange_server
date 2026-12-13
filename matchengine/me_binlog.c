@@ -154,23 +154,22 @@ static int unpack_order(void **p, size_t *left, order_t *o)
     size_t source_len;
     uint32_t market_id;
     memset(o, 0, sizeof(*o));
-    if (unpack_uint64_le(p, left, &o->id) < 0 ||
-            unpack_uint32_le(p, left, &market_id) < 0 ||
-            unpack_uint32_le(p, left, &o->user_id) < 0 ||
-            unpack_uint32_le(p, left, &o->side) < 0 ||
-            unpack_uint32_le(p, left, &o->option) < 0 ||
-            unpack_double_le(p, left, &o->create_time) < 0 ||
-            unpack_double_le(p, left, &o->update_time) < 0 ||
-            unpack_dec(p, left, &o->price) < 0 ||
-            unpack_dec(p, left, &o->amount) < 0 ||
-            unpack_dec(p, left, &o->left) < 0 ||
-            unpack_dec(p, left, &o->frozen) < 0 ||
-            unpack_dec(p, left, &o->deal_stock) < 0 ||
-            unpack_dec(p, left, &o->deal_money) < 0 ||
-            unpack_dec(p, left, &o->money_fee) < 0 ||
-            unpack_dec(p, left, &o->stock_fee) < 0 ||
-            unpack_varstr(p, left, &source, &source_len) < 0)
-        return -1;
+    ERR_RET_LN(unpack_uint64_le(p, left, &o->id));
+    ERR_RET_LN(unpack_uint32_le(p, left, &market_id));
+    ERR_RET_LN(unpack_uint32_le(p, left, &o->user_id));
+    ERR_RET_LN(unpack_uint32_le(p, left, &o->side));
+    ERR_RET_LN(unpack_uint32_le(p, left, &o->option));
+    ERR_RET_LN(unpack_double_le(p, left, &o->create_time));
+    ERR_RET_LN(unpack_double_le(p, left, &o->update_time));
+    ERR_RET_LN(unpack_dec(p, left, &o->price));
+    ERR_RET_LN(unpack_dec(p, left, &o->amount));
+    ERR_RET_LN(unpack_dec(p, left, &o->left));
+    ERR_RET_LN(unpack_dec(p, left, &o->frozen));
+    ERR_RET_LN(unpack_dec(p, left, &o->deal_stock));
+    ERR_RET_LN(unpack_dec(p, left, &o->deal_money));
+    ERR_RET_LN(unpack_dec(p, left, &o->money_fee));
+    ERR_RET_LN(unpack_dec(p, left, &o->stock_fee));
+    ERR_RET_LN(unpack_varstr(p, left, &source, &source_len));
     o->market = market_get_id(market_id);
     if (o->market == NULL)
         log_error("restore: market id %u is not in markets.json, order %"PRIu64" is dropped", market_id, o->id);
@@ -275,77 +274,111 @@ void binlog_thread_fini(void)
 }
 
 /*
- * Applying a record, while the state is restored.
+ * Applying a record, while the state is restored: a function each kind,
+ * which reads its fields one by one. A field that can't be read gives
+ * minus the line of it.
  */
+
+static int apply_balance(void *p, size_t left)
+{
+    uint32_t user_id, asset_id;
+    balance_t b;
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &user_id));
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &asset_id));
+    ERR_RET_LN(unpack_dec(&p, &left, &b.available));
+    ERR_RET_LN(unpack_dec(&p, &left, &b.frozen));
+
+    const asset_t *asset = asset_get_id(asset_id);
+    if (asset == NULL) {
+        log_error("restore: asset id %u is not in assets.json, a balance of user %u is dropped", asset_id, user_id);
+        return 0;
+    }
+    balance_user u;
+    if (balance_lock_write(&u, user_id) < 0)
+        return -1;
+    int ret = balance_set(&u, asset, &b);
+    balance_unlock(&u);
+    return ret;
+}
+
+static int apply_order(void *p, size_t left)
+{
+    order_t o;
+    ERR_RET(unpack_order(&p, &left, &o));
+    if (o.market == NULL)
+        return 0;       /* its market is gone: said by unpack_order */
+    return order_restore(&o);
+}
+
+static int apply_order_del(void *p, size_t left)
+{
+    uint32_t market_id;
+    uint64_t id;
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &market_id));
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &id));
+
+    market_t *m = market_get_id(market_id);
+    if (m == NULL)
+        return 0;
+    return order_restore_delete(m, id);
+}
+
+static int apply_market(void *p, size_t left)
+{
+    uint32_t market_id, status;
+    dec_t last;
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &market_id));
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &status));
+    ERR_RET_LN(unpack_dec(&p, &left, &last));
+
+    return market_restore(market_id, status, last);
+}
+
+static int apply_funds(void *p, size_t left)
+{
+    uint32_t user_id, asset_id;
+    const char *business;
+    uint64_t business_id;
+    double time;
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &user_id));
+    ERR_RET_LN(unpack_uint32_le(&p, &left, &asset_id));
+    ERR_RET_LN(unpack_varstr(&p, &left, &business, NULL));
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &business_id));
+    ERR_RET_LN(unpack_double_le(&p, &left, &time));
+
+    funds_key key;
+    funds_key_make(&key, user_id, asset_id, business, business_id);
+    return funds_restore(&key, time);
+}
+
+static int apply_global(void *p, size_t left)
+{
+    uint64_t order_id, deal_id;
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &order_id));
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &deal_id));
+
+    if (order_id > order_id_last)
+        order_id_last = order_id;
+    if (deal_id > deal_id_last)
+        deal_id_last = deal_id;
+    return 0;
+}
 
 int binlog_apply(uint8_t type, void *p, size_t left)
 {
     switch (type) {
-    case BINLOG_BALANCE: {
-        uint32_t user_id, asset_id;
-        balance_t b;
-        if (unpack_uint32_le(&p, &left, &user_id) < 0 || unpack_uint32_le(&p, &left, &asset_id) < 0 ||
-                unpack_dec(&p, &left, &b.available) < 0 || unpack_dec(&p, &left, &b.frozen) < 0)
-            return -1;
-        const asset_t *asset = asset_get_id(asset_id);
-        if (asset == NULL) {
-            log_error("restore: asset id %u is not in assets.json, a balance of user %u is dropped", asset_id, user_id);
-            return 0;
-        }
-        balance_user u;
-        if (balance_lock_write(&u, user_id) < 0)
-            return -1;
-        int ret = balance_set(&u, asset, &b);
-        balance_unlock(&u);
-        return ret;
-    }
-    case BINLOG_ORDER: {
-        order_t o;
-        if (unpack_order(&p, &left, &o) < 0)
-            return -1;
-        if (o.market == NULL)
-            return 0;
-        return order_restore(&o);
-    }
-    case BINLOG_ORDER_DEL: {
-        uint32_t market_id;
-        uint64_t id;
-        if (unpack_uint32_le(&p, &left, &market_id) < 0 || unpack_uint64_le(&p, &left, &id) < 0)
-            return -1;
-        market_t *m = market_get_id(market_id);
-        return m ? order_restore_delete(m, id) : 0;
-    }
-    case BINLOG_MARKET: {
-        uint32_t market_id, status;
-        dec_t last;
-        if (unpack_uint32_le(&p, &left, &market_id) < 0 || unpack_uint32_le(&p, &left, &status) < 0 ||
-                unpack_dec(&p, &left, &last) < 0)
-            return -1;
-        return market_restore(market_id, status, last);
-    }
-    case BINLOG_FUNDS: {
-        uint32_t user_id, asset_id;
-        const char *business;
-        uint64_t business_id;
-        double time;
-        if (unpack_uint32_le(&p, &left, &user_id) < 0 || unpack_uint32_le(&p, &left, &asset_id) < 0 ||
-                unpack_varstr(&p, &left, &business, NULL) < 0 ||
-                unpack_uint64_le(&p, &left, &business_id) < 0 || unpack_double_le(&p, &left, &time) < 0)
-            return -1;
-        funds_key key;
-        funds_key_make(&key, user_id, asset_id, business, business_id);
-        return funds_restore(&key, time);
-    }
-    case BINLOG_GLOBAL: {
-        uint64_t order_id, deal_id;
-        if (unpack_uint64_le(&p, &left, &order_id) < 0 || unpack_uint64_le(&p, &left, &deal_id) < 0)
-            return -1;
-        if (order_id > order_id_last)
-            order_id_last = order_id;
-        if (deal_id > deal_id_last)
-            deal_id_last = deal_id;
-        return 0;
-    }
+    case BINLOG_BALANCE:
+        return apply_balance(p, left);
+    case BINLOG_ORDER:
+        return apply_order(p, left);
+    case BINLOG_ORDER_DEL:
+        return apply_order_del(p, left);
+    case BINLOG_MARKET:
+        return apply_market(p, left);
+    case BINLOG_FUNDS:
+        return apply_funds(p, left);
+    case BINLOG_GLOBAL:
+        return apply_global(p, left);
     default:
         return -1;
     }
@@ -440,8 +473,15 @@ static int64_t replay_file(const file_info *f, bool is_last, uint64_t from, uint
         void *p = data + pos;
         size_t left = size - pos;
         uint32_t body, crc;
-        if (unpack_uint32_le(&p, &left, &body) < 0 || unpack_uint32_le(&p, &left, &crc) < 0 ||
-                body < 9 || body > left) {
+        if (unpack_uint32_le(&p, &left, &body) < 0) {
+            bad = "cut short";
+            break;
+        }
+        if (unpack_uint32_le(&p, &left, &crc) < 0) {
+            bad = "cut short";
+            break;
+        }
+        if (body < 9 || body > left) {
             bad = "cut short";
             break;
         }
