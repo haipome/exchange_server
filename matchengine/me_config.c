@@ -120,10 +120,12 @@ int init_config(const char *path)
     settings.data_dir = resolve(dir, data_dir);
     if (message_dir) {
         settings.message_dir = resolve(dir, message_dir);
-    } else if (asprintf(&settings.message_dir, "%s/message", settings.data_dir) < 0) {
-        settings.message_dir = NULL;
+    } else {
+        if (asprintf(&settings.message_dir, "%s/message", settings.data_dir) < 0)
+            settings.message_dir = NULL;
     }
-    if (!settings.assets_path || !settings.markets_path || !settings.fee_path || !settings.data_dir || !settings.message_dir) {
+    if (!settings.assets_path || !settings.markets_path || !settings.fee_path ||
+            !settings.data_dir || !settings.message_dir) {
         fprintf(stderr, "config: out of memory\n");
         goto out;
     }

@@ -15,6 +15,30 @@
 # include "ut_misc.h"
 # include "ut_log.h"
 
+/* how a deal changes a balance, see settle */
+typedef enum settle_op {
+    SETTLE_ADD,
+    SETTLE_SUB,
+    SETTLE_SUB_FROZEN,
+} settle_op;
+
+/* a deal between two orders, and what each side pays */
+typedef struct deal_info {
+    uint64_t       id;
+    double         time;
+    market_t      *market;
+    uint32_t       taker_side;
+    order_t       *ask;
+    order_t       *bid;
+    dec_t          price;
+    dec_t          amount;          /* at the precision of the market */
+    dec_t          stock;           /* the amount, at the precision of the stock */
+    dec_t          money;           /* price x amount, truncated */
+    dec_t          ask_fee;         /* in the money */
+    dec_t          bid_fee;         /* in bid_fee_asset */
+    const asset_t *bid_fee_asset;
+} deal_info;
+
 uint64_t order_id_last;
 uint64_t deal_id_last;
 
@@ -142,31 +166,10 @@ static void book_remove(market_t *m, order_t *o)
  * frozen amount that is not there) is a bug, logged with log_fatal.
  */
 
-static void must(int ret, const char *what, uint32_t user_id, const asset_t *asset, dec_t amount)
-{
-    if (ret != 0)
-        log_fatal("bug: %s of user %u, %s %s failed: %d", what, user_id, asset->name, dec_str(amount), ret);
-}
-
-/* a deal or a fee may be 0 (truncated): nothing to change then */
-static int change(int (*op)(balance_user *, const asset_t *, dec_t), balance_user *u, const asset_t *asset, dec_t v)
-{
-    if (dec_is_zero(v))
-        return 0;
-    return op(u, asset, v);
-}
-
 static dec_t neg(dec_t v)
 {
     dec_t r = { -v.coef, v.scale };
     return r;
-}
-
-static void history(double now, uint32_t user_id, const asset_t *asset, const char *business,
-        dec_t change_value, const balance_t *after, const market_t *m, uint64_t order_id, uint64_t deal_id)
-{
-    if (!dec_is_zero(change_value))
-        message_trade_balance(now, user_id, asset, business, change_value, after->available, m, order_id, deal_id);
 }
 
 /* the frozen amount an order has left goes back to available */
@@ -178,10 +181,13 @@ static void unfreeze_left(order_t *o)
     const asset_t *asset = o->side == MARKET_ORDER_SIDE_ASK ? m->stock : m->money;
     balance_user u;
     if (balance_lock_write(&u, o->user_id) < 0) {
-        log_fatal("out of memory: frozen %s %s of order %"PRIu64" not given back", dec_str(o->frozen), asset->name, o->id);
+        log_fatal("out of memory: frozen %s %s of order %"PRIu64" not given back",
+                dec_str(o->frozen), asset->name, o->id);
         return;
     }
-    must(balance_unfreeze(&u, asset, o->frozen), "unfreeze", o->user_id, asset, o->frozen);
+    int ret = balance_unfreeze(&u, asset, o->frozen);
+    if (ret != 0)
+        log_fatal("bug: unfreeze of user %u, %s %s failed: %d", o->user_id, asset->name, dec_str(o->frozen), ret);
     balance_unlock(&u);
     dec_make(&o->frozen, 0, asset->prec);
 }
@@ -201,112 +207,204 @@ static void finish_order(market_t *m, order_t *o, bool in_book)
 }
 
 /*
+ * A deal.
+ */
+
+/* the fee rate of the user of an order in a deal: as the taker or the maker */
+static dec_t deal_fee_rate(const order_t *o, const order_t *taker)
+{
+    fee_rate rates;
+    fee_get(o->user_id, &rates);
+    if (o == taker)
+        return rates.taker;
+    return rates.maker;
+}
+
+/* the deal between the taker and the maker, at the price of the maker;
+ * -1 if its value overflows (a bug, logged) */
+static int deal_init(deal_info *d, market_t *m, order_t *taker, order_t *maker, double now)
+{
+    d->market = m;
+    d->time = now;
+    d->taker_side = taker->side;
+    if (taker->side == MARKET_ORDER_SIDE_ASK) {
+        d->ask = taker;
+        d->bid = maker;
+    } else {
+        d->ask = maker;
+        d->bid = taker;
+    }
+    d->price = maker->price;
+    if (dec_cmp(taker->left, maker->left) < 0)
+        d->amount = taker->left;
+    else
+        d->amount = maker->left;
+
+    /* the deal, truncated to the money: the same for both sides */
+    if (dec_mul(&d->money, d->price, d->amount, m->money->prec, DEC_ROUND_DOWN) < 0) {
+        log_fatal("bug: overflow in a deal of %s: %s x %s", m->name, dec_str(d->price), dec_str(d->amount));
+        return -1;
+    }
+    if (dec_rescale(&d->stock, d->amount, m->stock->prec, DEC_ROUND_DOWN) < 0) {
+        log_fatal("bug: overflow in a deal of %s: amount %s", m->name, dec_str(d->amount));
+        return -1;
+    }
+    d->id = __atomic_add_fetch(&deal_id_last, 1, __ATOMIC_RELAXED);
+    return 0;
+}
+
+/*
+ * A change of a balance of the user of an order in a deal, and its line in
+ * the output. amount is positive: SETTLE_SUB and SETTLE_SUB_FROZEN take it
+ * away. An amount of 0 (a deal or a fee truncated) changes nothing.
+ */
+static void settle(balance_user *u, const deal_info *d, const order_t *o, settle_op op,
+        const asset_t *asset, dec_t amount, const char *business)
+{
+    if (dec_is_zero(amount))
+        return;
+    int ret = 0;
+    dec_t change = amount;
+    switch (op) {
+    case SETTLE_ADD:
+        ret = balance_add(u, asset, amount);
+        break;
+    case SETTLE_SUB:
+        ret = balance_sub(u, asset, amount);
+        change = neg(amount);
+        break;
+    case SETTLE_SUB_FROZEN:
+        ret = balance_sub_frozen(u, asset, amount);
+        change = neg(amount);
+        break;
+    }
+    if (ret != 0) {
+        log_fatal("bug: %s of user %u, %s %s failed: %d", business, o->user_id, asset->name, dec_str(amount), ret);
+        return;
+    }
+    balance_t after;
+    balance_get(u, asset, &after);
+    message_trade_balance(d->time, o->user_id, asset, business, change, after.available, d->market, o->id, d->id);
+}
+
+/* the seller: gives the stock it froze, gets the money, pays its fee in
+ * money (what it gets) */
+static void settle_seller(deal_info *d, dec_t rate)
+{
+    order_t *ask = d->ask;
+    const asset_t *stock = d->market->stock;
+    const asset_t *money = d->market->money;
+    dec_mul(&d->ask_fee, d->money, rate, money->prec, DEC_ROUND_DOWN);
+
+    balance_user u;
+    if (balance_lock_write(&u, ask->user_id) < 0) {
+        log_fatal("out of memory: deal %"PRIu64" not settled for user %u", d->id, ask->user_id);
+        return;
+    }
+    settle(&u, d, ask, SETTLE_SUB_FROZEN, stock, d->stock, "trade");
+    settle(&u, d, ask, SETTLE_ADD, money, d->money, "trade");
+    settle(&u, d, ask, SETTLE_SUB, money, d->ask_fee, "fee");
+    balance_unlock(&u);
+}
+
+/* the buyer: pays the money it froze, gets the stock; its fee in money if
+ * its available money covers it, else in the stock it gets */
+static void settle_buyer(deal_info *d, dec_t rate)
+{
+    order_t *bid = d->bid;
+    const asset_t *stock = d->market->stock;
+    const asset_t *money = d->market->money;
+    d->bid_fee_asset = money;
+    dec_mul(&d->bid_fee, d->money, rate, money->prec, DEC_ROUND_DOWN);
+
+    balance_user u;
+    if (balance_lock_write(&u, bid->user_id) < 0) {
+        log_fatal("out of memory: deal %"PRIu64" not settled for user %u", d->id, bid->user_id);
+        return;
+    }
+    settle(&u, d, bid, SETTLE_SUB_FROZEN, money, d->money, "trade");
+    settle(&u, d, bid, SETTLE_ADD, stock, d->stock, "trade");
+
+    balance_t now;
+    balance_get(&u, money, &now);
+    if (dec_cmp(now.available, d->bid_fee) < 0) {
+        d->bid_fee_asset = stock;
+        dec_mul(&d->bid_fee, d->stock, rate, stock->prec, DEC_ROUND_DOWN);
+    }
+    settle(&u, d, bid, SETTLE_SUB, d->bid_fee_asset, d->bid_fee, "fee");
+    balance_unlock(&u);
+}
+
+/* a fee to the system user; a fee of 0 changes nothing */
+static void add_fee_income(balance_user *u, const asset_t *asset, dec_t fee)
+{
+    if (dec_is_zero(fee))
+        return;
+    int ret = balance_add(u, asset, fee);
+    if (ret != 0)
+        log_fatal("bug: fee income of the system user, %s %s failed: %d", asset->name, dec_str(fee), ret);
+}
+
+/* the fees of both sides to the system user */
+static void collect_fees(const deal_info *d)
+{
+    if (dec_is_zero(d->ask_fee) && dec_is_zero(d->bid_fee))
+        return;
+    balance_user u;
+    if (balance_lock_write(&u, SYSTEM_USER) < 0) {
+        log_fatal("out of memory: the fees of deal %"PRIu64" not given to the system user", d->id);
+        return;
+    }
+    add_fee_income(&u, d->market->money, d->ask_fee);
+    add_fee_income(&u, d->bid_fee_asset, d->bid_fee);
+    balance_unlock(&u);
+}
+
+/* what the deal did to both orders, and the last price of the market */
+static void update_orders(const deal_info *d)
+{
+    order_t *ask = d->ask;
+    order_t *bid = d->bid;
+    dec_sub(&ask->left, ask->left, d->amount);
+    dec_sub(&bid->left, bid->left, d->amount);
+    dec_sub(&ask->frozen, ask->frozen, d->stock);
+    dec_sub(&bid->frozen, bid->frozen, d->money);
+    dec_add(&ask->deal_stock, ask->deal_stock, d->amount);
+    dec_add(&bid->deal_stock, bid->deal_stock, d->amount);
+    dec_add(&ask->deal_money, ask->deal_money, d->money);
+    dec_add(&bid->deal_money, bid->deal_money, d->money);
+    dec_add(&ask->money_fee, ask->money_fee, d->ask_fee);
+    if (d->bid_fee_asset == d->market->money)
+        dec_add(&bid->money_fee, bid->money_fee, d->bid_fee);
+    else
+        dec_add(&bid->stock_fee, bid->stock_fee, d->bid_fee);
+    ask->update_time = d->time;
+    bid->update_time = d->time;
+    d->market->last = d->price;
+}
+
+/*
  * One deal between the taker and the order at the top of the other side,
- * at the price of that one.
+ * at the price of that one: both users settled, the fees to the system
+ * user, both orders updated, the deal to the output. -1 if its value
+ * overflows: nothing is changed then.
  */
 static int execute_deal(market_t *m, order_t *taker, order_t *maker, double now)
 {
-    order_t *ask = taker->side == MARKET_ORDER_SIDE_ASK ? taker : maker;
-    order_t *bid = taker->side == MARKET_ORDER_SIDE_ASK ? maker : taker;
-    const asset_t *stock = m->stock, *money = m->money;
-    dec_t price = maker->price;
-    dec_t amount = dec_cmp(taker->left, maker->left) < 0 ? taker->left : maker->left;
+    deal_info d;
+    if (deal_init(&d, m, taker, maker, now) < 0)
+        return -1;
     book_changed(m);        /* the maker, in the book, has less left */
 
-    /* the deal, truncated to the money: the same for both sides */
-    dec_t deal, stock_amount;
-    if (dec_mul(&deal, price, amount, money->prec, DEC_ROUND_DOWN) < 0 ||
-            dec_rescale(&stock_amount, amount, stock->prec, DEC_ROUND_DOWN) < 0) {
-        log_fatal("bug: overflow in a deal of %s: %s x %s", m->name, dec_str(price), dec_str(amount));
-        return -1;
-    }
+    dec_t ask_rate = deal_fee_rate(d.ask, taker);
+    dec_t bid_rate = deal_fee_rate(d.bid, taker);
+    settle_seller(&d, ask_rate);
+    settle_buyer(&d, bid_rate);
+    collect_fees(&d);
+    update_orders(&d);
 
-    fee_rate ask_rates, bid_rates;
-    fee_get(ask->user_id, &ask_rates);
-    fee_get(bid->user_id, &bid_rates);
-    dec_t ask_rate = ask == taker ? ask_rates.taker : ask_rates.maker;
-    dec_t bid_rate = bid == taker ? bid_rates.taker : bid_rates.maker;
-    uint64_t deal_id = __atomic_add_fetch(&deal_id_last, 1, __ATOMIC_RELAXED);
-
-    balance_user u;
-    balance_t after;
-
-    /* the seller: gives the stock it froze, gets the money, pays its fee
-     * in money (what it gets) */
-    dec_t ask_fee;
-    dec_mul(&ask_fee, deal, ask_rate, money->prec, DEC_ROUND_DOWN);
-    if (balance_lock_write(&u, ask->user_id) == 0) {
-        must(balance_sub_frozen(&u, stock, stock_amount), "trade", ask->user_id, stock, stock_amount);
-        balance_get(&u, stock, &after);
-        history(now, ask->user_id, stock, "trade", neg(stock_amount), &after, m, ask->id, deal_id);
-        must(change(balance_add, &u, money, deal), "trade", ask->user_id, money, deal);
-        balance_get(&u, money, &after);
-        history(now, ask->user_id, money, "trade", deal, &after, m, ask->id, deal_id);
-        must(change(balance_sub, &u, money, ask_fee), "fee", ask->user_id, money, ask_fee);
-        balance_get(&u, money, &after);
-        history(now, ask->user_id, money, "fee", neg(ask_fee), &after, m, ask->id, deal_id);
-        balance_unlock(&u);
-    } else {
-        log_fatal("out of memory: deal %"PRIu64" not settled for user %u", deal_id, ask->user_id);
-    }
-
-    /* the buyer: pays the money it froze, gets the stock; its fee in money
-     * if its available money covers it, else in the stock it gets */
-    dec_t bid_fee, money_fee;
-    const asset_t *bid_fee_asset = money;
-    dec_mul(&money_fee, deal, bid_rate, money->prec, DEC_ROUND_DOWN);
-    if (balance_lock_write(&u, bid->user_id) == 0) {
-        must(change(balance_sub_frozen, &u, money, deal), "trade", bid->user_id, money, deal);
-        balance_get(&u, money, &after);
-        history(now, bid->user_id, money, "trade", neg(deal), &after, m, bid->id, deal_id);
-        must(balance_add(&u, stock, stock_amount), "trade", bid->user_id, stock, stock_amount);
-        balance_get(&u, stock, &after);
-        history(now, bid->user_id, stock, "trade", stock_amount, &after, m, bid->id, deal_id);
-
-        balance_get(&u, money, &after);
-        if (dec_cmp(after.available, money_fee) >= 0) {
-            bid_fee = money_fee;
-        } else {
-            bid_fee_asset = stock;
-            dec_mul(&bid_fee, stock_amount, bid_rate, stock->prec, DEC_ROUND_DOWN);
-        }
-        must(change(balance_sub, &u, bid_fee_asset, bid_fee), "fee", bid->user_id, bid_fee_asset, bid_fee);
-        balance_get(&u, bid_fee_asset, &after);
-        history(now, bid->user_id, bid_fee_asset, "fee", neg(bid_fee), &after, m, bid->id, deal_id);
-        balance_unlock(&u);
-    } else {
-        bid_fee = money_fee;
-        log_fatal("out of memory: deal %"PRIu64" not settled for user %u", deal_id, bid->user_id);
-    }
-
-    /* the fees to the system user */
-    if (!dec_is_zero(ask_fee) || !dec_is_zero(bid_fee)) {
-        if (balance_lock_write(&u, SYSTEM_USER) == 0) {
-            must(change(balance_add, &u, money, ask_fee), "fee income", SYSTEM_USER, money, ask_fee);
-            must(change(balance_add, &u, bid_fee_asset, bid_fee), "fee income", SYSTEM_USER, bid_fee_asset, bid_fee);
-            balance_unlock(&u);
-        }
-    }
-
-    /* the orders */
-    dec_sub(&ask->left, ask->left, amount);
-    dec_sub(&bid->left, bid->left, amount);
-    dec_sub(&ask->frozen, ask->frozen, stock_amount);
-    dec_sub(&bid->frozen, bid->frozen, deal);
-    dec_add(&ask->deal_stock, ask->deal_stock, amount);
-    dec_add(&bid->deal_stock, bid->deal_stock, amount);
-    dec_add(&ask->deal_money, ask->deal_money, deal);
-    dec_add(&bid->deal_money, bid->deal_money, deal);
-    dec_add(&ask->money_fee, ask->money_fee, ask_fee);
-    if (bid_fee_asset == money)
-        dec_add(&bid->money_fee, bid->money_fee, bid_fee);
-    else
-        dec_add(&bid->stock_fee, bid->stock_fee, bid_fee);
-    ask->update_time = bid->update_time = now;
-    m->last = price;
-
-    message_deal(now, deal_id, m, taker->side, ask, bid, price, amount, deal,
-            ask_fee, money, bid_fee, bid_fee_asset);
+    message_deal(now, d.id, m, d.taker_side, d.ask, d.bid, d.price, d.amount, d.money,
+            d.ask_fee, m->money, d.bid_fee, d.bid_fee_asset);
     return 0;
 }
 

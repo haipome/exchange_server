@@ -30,6 +30,11 @@ static bool     stopping;
  */
 static int      in_hand;
 
+/* the writer of the replies of a thread: made at its first reply, freed
+ * by reply_thread_fini when the thread ends */
+static __thread json_writer tl_reply;
+static __thread bool        tl_reply_ready;
+
 /*
  * Replies.
  */
@@ -54,14 +59,20 @@ static const char *error_message(int code)
 
 static json_writer *thread_writer(void)
 {
-    static __thread json_writer w;
-    static __thread bool ready;
-    if (!ready) {
-        json_writer_init(&w, 0);
-        ready = true;
+    if (!tl_reply_ready) {
+        json_writer_init(&tl_reply, 0);
+        tl_reply_ready = true;
     }
-    json_writer_reset(&w);
-    return &w;
+    json_writer_reset(&tl_reply);
+    return &tl_reply;
+}
+
+void reply_thread_fini(void)
+{
+    if (!tl_reply_ready)
+        return;
+    json_writer_clear(&tl_reply);
+    tl_reply_ready = false;
 }
 
 static void send_body(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code,
@@ -682,6 +693,11 @@ static void on_error_msg(nw_ses *ses, const char *msg)
     log_error("rpc: connection %"PRIu64": %s", ses ? ses->id : 0, msg);
 }
 
+static void on_io_thread_stop(rpc_svr *s, uint32_t index)
+{
+    reply_thread_fini();
+}
+
 int init_server(void)
 {
     rpc_svr_type type;
@@ -689,6 +705,7 @@ int init_server(void)
     type.on_recv_pkg = on_recv_pkg;
     type.on_error_msg = on_error_msg;
     type.on_hub_send = on_hub_send;
+    type.on_thread_stop = on_io_thread_stop;
     svr = rpc_svr_create(&settings.svr, &type, NULL);
     if (svr == NULL)
         return -1;

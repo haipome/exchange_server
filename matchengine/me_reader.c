@@ -30,6 +30,11 @@ static int on_reader_start(nw_exe *exe)
     return 0;
 }
 
+static void on_reader_stop(nw_exe *exe)
+{
+    reply_thread_fini();
+}
+
 /*
  * Readers. What they need is copied under the lock, the reply written
  * after it.
@@ -144,8 +149,10 @@ static void do_pending(const me_task *t)
 {
     order_t orders[100];
     size_t total;
+    size_t offset = (size_t)t->pending.offset;
+    size_t limit = (size_t)t->pending.limit;
     market_lock_read(t->market);
-    size_t n = order_pending(t->market, t->user_id, (size_t)t->pending.offset, (size_t)t->pending.limit, orders, &total);
+    size_t n = order_pending(t->market, t->user_id, offset, limit, orders, &total);
     market_unlock(t->market);
 
     json_writer *w = reply_begin();
@@ -266,6 +273,7 @@ int init_reader(void)
     memset(&type, 0, sizeof(type));
     type.on_task = on_reader_task;
     type.on_thread_start = on_reader_start;
+    type.on_thread_stop = on_reader_stop;
     for (int i = 0; i < n; i++) {
         readers[i] = nw_exe_create(&cfg, &type, (void *)(intptr_t)i);
         if (readers[i] == NULL)

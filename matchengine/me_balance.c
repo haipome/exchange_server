@@ -9,6 +9,13 @@
 # include "me_binlog.h"
 # include "ut_log.h"
 
+/* a field of a balance, for move */
+typedef enum balance_field {
+    FIELD_NONE,             /* outside the balance */
+    FIELD_AVAILABLE,
+    FIELD_FROZEN,
+} balance_field;
+
 static dict_mt_t *dict_balance;     /* user_id -> dict_t of asset id -> balance_t */
 
 static uint32_t id_hash(const void *key)
@@ -171,19 +178,40 @@ static void commit(balance_user *u, const asset_t *asset, balance_t *b)
 /* amount as a positive value of the scale of the asset */
 static int to_prec(const asset_t *asset, dec_t amount, dec_t *out)
 {
-    if (dec_sign(amount) <= 0 || amount.scale > asset->prec ||
-            dec_rescale(out, amount, asset->prec, DEC_ROUND_DOWN) < 0) {
+    bool fits = true;
+    if (dec_sign(amount) <= 0)
+        fits = false;
+    if (amount.scale > asset->prec)
+        fits = false;
+    if (fits && dec_rescale(out, amount, asset->prec, DEC_ROUND_DOWN) < 0)
+        fits = false;
+    if (!fits) {
         log_fatal("bug: amount %s of %s (prec %d)", dec_str(amount), asset->name, asset->prec);
         return -2;
     }
     return 0;
 }
 
+/* the field of a balance, or NULL for FIELD_NONE */
+static dec_t *field_of(balance_t *b, balance_field field)
+{
+    switch (field) {
+    case FIELD_AVAILABLE:
+        return &b->available;
+    case FIELD_FROZEN:
+        return &b->frozen;
+    case FIELD_NONE:
+        return NULL;
+    }
+    return NULL;
+}
+
 /*
- * Move amount from one field to another (from or to NULL: in or out of the
- * balance). -1 if from has not enough.
+ * Move amount from one field to another; FIELD_NONE is outside the
+ * balance: from it, the amount comes in; to it, the amount goes out.
+ * -1 if from has not enough.
  */
-static int move(balance_user *u, const asset_t *asset, dec_t amount, size_t from, size_t to)
+static int move(balance_user *u, const asset_t *asset, dec_t amount, balance_field from, balance_field to)
 {
     if (!u->write) {
         log_fatal("bug: a change of the balance of user %u without the write lock", u->user_id);
@@ -197,25 +225,31 @@ static int move(balance_user *u, const asset_t *asset, dec_t amount, size_t from
         log_fatal("out of memory");
         return -2;
     }
+    dec_t *src = field_of(b, from);
+    dec_t *dst = field_of(b, to);
 
-    dec_t *src = from == (size_t)-1 ? NULL : (dec_t *)((char *)b + from);
-    dec_t *dst = to == (size_t)-1 ? NULL : (dec_t *)((char *)b + to);
-    dec_t s = { 0, 0 }, d = { 0, 0 };
-    if (src) {
+    /* the new values first, so that nothing changes if one can't be had */
+    dec_t src_new = { 0, 0 };
+    dec_t dst_new = { 0, 0 };
+    if (src != NULL) {
         if (dec_cmp(*src, a) < 0) {
+            /* not enough; a balance touch() just made is away again */
             if (is_empty(b))
                 dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
             return -1;
         }
-        if (dec_sub(&s, *src, a) < 0)
+        if (dec_sub(&src_new, *src, a) < 0)
             goto overflow;
     }
-    if (dst && dec_add(&d, *dst, a) < 0)
-        goto overflow;
-    if (src)
-        *src = s;
-    if (dst)
-        *dst = d;
+    if (dst != NULL) {
+        if (dec_add(&dst_new, *dst, a) < 0)
+            goto overflow;
+    }
+
+    if (src != NULL)
+        *src = src_new;
+    if (dst != NULL)
+        *dst = dst_new;
     commit(u, asset, b);
     return 0;
 
@@ -224,33 +258,29 @@ overflow:
     return -2;
 }
 
-# define NONE      ((size_t)-1)
-# define AVAILABLE offsetof(balance_t, available)
-# define FROZEN    offsetof(balance_t, frozen)
-
 int balance_add(balance_user *u, const asset_t *asset, dec_t amount)
 {
-    return move(u, asset, amount, NONE, AVAILABLE);
+    return move(u, asset, amount, FIELD_NONE, FIELD_AVAILABLE);
 }
 
 int balance_sub(balance_user *u, const asset_t *asset, dec_t amount)
 {
-    return move(u, asset, amount, AVAILABLE, NONE);
+    return move(u, asset, amount, FIELD_AVAILABLE, FIELD_NONE);
 }
 
 int balance_freeze(balance_user *u, const asset_t *asset, dec_t amount)
 {
-    return move(u, asset, amount, AVAILABLE, FROZEN);
+    return move(u, asset, amount, FIELD_AVAILABLE, FIELD_FROZEN);
 }
 
 int balance_unfreeze(balance_user *u, const asset_t *asset, dec_t amount)
 {
-    return move(u, asset, amount, FROZEN, AVAILABLE);
+    return move(u, asset, amount, FIELD_FROZEN, FIELD_AVAILABLE);
 }
 
 int balance_sub_frozen(balance_user *u, const asset_t *asset, dec_t amount)
 {
-    return move(u, asset, amount, FROZEN, NONE);
+    return move(u, asset, amount, FIELD_FROZEN, FIELD_NONE);
 }
 
 int balance_set(balance_user *u, const asset_t *asset, const balance_t *src)

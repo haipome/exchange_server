@@ -308,6 +308,20 @@ def main():
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGKILL and start")
     print(eng.cli("status").strip())
     c.close()
+
+    # 3. killed in a write: a record cut short at the end of the last file
+    # is cut off, and the state comes back
+    eng.stop(signal.SIGKILL)
+    binlog = os.path.join(work, "data", "binlog")
+    last = os.path.join(binlog, sorted(os.listdir(binlog))[-1])
+    size = os.path.getsize(last)
+    with open(last, "ab") as f:
+        f.write(b"\x40\x00\x00\x00torn")
+    eng.start()
+    c = Client("127.0.0.1", PORT)
+    check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after a torn record")
+    check(os.path.getsize(last) == size, f"the torn record is cut off: {os.path.getsize(last)}, {size} expected")
+    c.close()
     eng.stop()
 
     orders = open(os.path.join(work, "data", "message", [f for f in os.listdir(os.path.join(work, "data", "message")) if f.startswith("orders")][0])).readline()

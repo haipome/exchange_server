@@ -76,7 +76,8 @@ static int load_one(const json_val *node, market_t *m, size_t i)
     m->stock = asset_get(stock);
     m->money = asset_get(money);
     if (m->stock == NULL || m->money == NULL || m->stock == m->money) {
-        fprintf(stderr, "markets: %s: stock %s and money %s must be two assets of assets.json\n", m->name, stock, money);
+        fprintf(stderr, "markets: %s: stock %s and money %s must be two assets of assets.json\n",
+                m->name, stock, money);
         goto out;
     }
     if (m->amount_prec < 0 || m->amount_prec > m->stock->prec) {

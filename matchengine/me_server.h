@@ -132,6 +132,9 @@ void fini_server(void);
 void reply_error(const me_task *task, int code);
 json_writer *reply_begin(void);
 void reply_end(const me_task *task, json_writer *w);
+/* the writer of reply_begin freed: called by a thread that replied, as it
+ * ends */
+void reply_thread_fini(void);
 /* "success", or an order: the values go to the IO thread of the
  * connection, which writes the JSON (writers send these: their time is the
  * scarce one) */

@@ -52,7 +52,8 @@ static void do_put_limit(const me_task *t)
 {
     order_t result;
     market_lock_write(t->market);
-    int ret = order_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price, t->put.source, t->put.option, &result);
+    int ret = order_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price,
+            t->put.source, t->put.option, &result);
     market_unlock(t->market);
     reply_order_result(t, ret, &result);
 }

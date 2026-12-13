@@ -38,6 +38,7 @@
 # define RECORD_HEAD    8           /* size and crc32 */
 # define RECORD_MAX     1024        /* the biggest record, with room */
 # define BUF_INIT       (64 << 10)
+# define MAX_WRITERS    256         /* writer_num is 1 to 256, see me_config.c */
 
 typedef struct binlog_buf {
     char  *data;
@@ -64,6 +65,31 @@ typedef struct batch_node {
     batch_task task;
     struct batch_node *next;
 } batch_node;
+
+/* a record read from a file */
+typedef struct record_view {
+    uint64_t index;
+    uint8_t  type;
+    void    *payload;
+    size_t   payload_size;
+    size_t   size;          /* of the record, head included */
+} record_view;
+
+/* a buffer of records in order, read from the front */
+typedef struct rec_reader {
+    const char *data;
+    size_t      size;
+    size_t      pos;
+    uint64_t    index;      /* of the record at pos, UINT64_MAX at the end */
+    size_t      len;        /* of the record at pos, head included */
+} rec_reader;
+
+/* what the merge of a round gives */
+typedef struct round_result {
+    uint64_t   last;        /* the last record in out */
+    uint64_t   count;       /* the records in out */
+    binlog_buf rest;        /* the records above the watermark */
+} round_result;
 
 /* the last sequence number given, see me_binlog.h */
 uint64_t binlog_index;
@@ -487,6 +513,71 @@ static int list_files(file_info **files, size_t *count)
     return 0;
 }
 
+/* the whole of a file in memory: 0, or -1 (logged). A read that fails is
+ * an error, never a file shorter than it is */
+static int read_whole_file(int fd, const char *path, char **data, size_t *size)
+{
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        log_error("binlog: stat %s: %s", path, strerror(errno));
+        return -1;
+    }
+    size_t want = (size_t)st.st_size;
+    char *buf = malloc(want ? want : 1);
+    if (buf == NULL) {
+        log_error("binlog: out of memory for %s, %zu bytes", path, want);
+        return -1;
+    }
+    size_t got = 0;
+    while (got < want) {
+        ssize_t n = pread(fd, buf + got, want - got, (off_t)got);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            log_error("binlog: read %s: %s", path, strerror(errno));
+            free(buf);
+            return -1;
+        }
+        if (n == 0) {
+            log_error("binlog: read %s: %zu bytes of %zu, it got shorter", path, got, want);
+            free(buf);
+            return -1;
+        }
+        got += (size_t)n;
+    }
+    *data = buf;
+    *size = want;
+    return 0;
+}
+
+/* the record at pos of a file: NULL, or why it can't be read (it is cut
+ * short or damaged) */
+static const char *read_record(char *data, size_t size, size_t pos, record_view *r)
+{
+    void *p = data + pos;
+    size_t left = size - pos;
+    uint32_t body;
+    uint32_t crc;
+    if (unpack_uint32_le(&p, &left, &body) < 0)
+        return "cut short";
+    if (unpack_uint32_le(&p, &left, &crc) < 0)
+        return "cut short";
+    if (body < 9)
+        return "cut short";
+    if (body > left)
+        return "cut short";
+    if (ut_crc32(p, body) != crc)
+        return "checksum";
+
+    size_t rest = body;
+    unpack_uint64_le(&p, &rest, &r->index);
+    unpack_char(&p, &rest, &r->type);
+    r->payload = p;
+    r->payload_size = rest;
+    r->size = RECORD_HEAD + body;
+    return NULL;
+}
+
 /*
  * Read a file: apply the records above `from`. *last is the last sequence
  * number seen so far (to check there is no gap). Returns the records
@@ -495,93 +586,56 @@ static int list_files(file_info **files, size_t *count)
  */
 static int64_t replay_file(const file_info *f, bool is_last, uint64_t from, uint64_t *last)
 {
+    int64_t result = -1;
+    char *data = NULL;
+    size_t size = 0;
+    int64_t applied = 0;
+    size_t pos = 0;
+    const char *bad = NULL;     /* why the record at pos can't be read */
     int fd = open(f->path, O_RDWR);
     if (fd < 0) {
         log_error("binlog: open %s: %s", f->path, strerror(errno));
         return -1;
     }
-    struct stat st;
-    if (fstat(fd, &st) < 0) {
-        close(fd);
-        return -1;
-    }
-    size_t size = (size_t)st.st_size;
-    char *data = malloc(size ? size : 1);
-    if (data == NULL) {
-        close(fd);
-        return -1;
-    }
-    size_t got = 0;
-    while (got < size) {
-        ssize_t n = pread(fd, data + got, size - got, (off_t)got);
-        if (n <= 0)
-            break;
-        got += (size_t)n;
-    }
-    size = got;
+    ERR_GOTO(read_whole_file(fd, f->path, &data, &size), done);
 
-    int64_t applied = 0;
-    size_t pos = 0;
-    const char *bad = NULL;
     while (pos < size) {
-        void *p = data + pos;
-        size_t left = size - pos;
-        uint32_t body, crc;
-        if (unpack_uint32_le(&p, &left, &body) < 0) {
-            bad = "cut short";
+        record_view r;
+        bad = read_record(data, size, pos, &r);
+        if (bad != NULL)
             break;
+        if (r.index != *last + 1) {
+            log_error("binlog: %s: record %"PRIu64" after %"PRIu64": a gap", f->path, r.index, *last);
+            goto done;
         }
-        if (unpack_uint32_le(&p, &left, &crc) < 0) {
-            bad = "cut short";
-            break;
-        }
-        if (body < 9 || body > left) {
-            bad = "cut short";
-            break;
-        }
-        if (ut_crc32(p, body) != crc) {
-            bad = "checksum";
-            break;
-        }
-        uint64_t index;
-        uint8_t type;
-        size_t rest = body;
-        unpack_uint64_le(&p, &rest, &index);
-        unpack_char(&p, &rest, &type);
-        if (index != *last + 1) {
-            log_error("binlog: %s: record %"PRIu64" after %"PRIu64": a gap", f->path, index, *last);
-            free(data);
-            close(fd);
-            return -1;
-        }
-        *last = index;
-        if (index > from) {
-            if (binlog_apply(type, p, rest) < 0) {
-                log_error("binlog: %s: record %"PRIu64" of type %u can't be applied", f->path, index, type);
-                free(data);
-                close(fd);
-                return -1;
+        *last = r.index;
+        if (r.index > from) {
+            if (binlog_apply(r.type, r.payload, r.payload_size) < 0) {
+                log_error("binlog: %s: record %"PRIu64" of type %u can't be applied", f->path, r.index, r.type);
+                goto done;
             }
             applied++;
         }
-        pos += RECORD_HEAD + body;
+        pos += r.size;
     }
-    free(data);
 
-    if (bad) {
+    if (bad != NULL) {
         if (!is_last) {
             log_error("binlog: %s: %s at byte %zu, and files follow it", f->path, bad, pos);
-            close(fd);
-            return -1;
+            goto done;
         }
         log_error("binlog: %s: %s at byte %zu, the end of the file is cut off", f->path, bad, pos);
         if (ftruncate(fd, (off_t)pos) < 0) {
-            close(fd);
-            return -1;
+            log_error("binlog: ftruncate %s: %s", f->path, strerror(errno));
+            goto done;
         }
     }
+    result = applied;
+
+done:
+    free(data);
     close(fd);
-    return applied;
+    return result;
 }
 
 int64_t binlog_replay(uint64_t from)
@@ -712,15 +766,6 @@ static int write_out(void)
     return 0;
 }
 
-/* a buffer of records in order, read from the front */
-typedef struct rec_reader {
-    const char *data;
-    size_t      size;
-    size_t      pos;
-    uint64_t    index;      /* of the record at pos, UINT64_MAX at the end */
-    size_t      len;        /* of the record at pos, head included */
-} rec_reader;
-
 static void reader_peek(rec_reader *r)
 {
     if (r->pos + RECORD_HEAD + 9 > r->size) {
@@ -729,11 +774,34 @@ static void reader_peek(rec_reader *r)
     }
     void *p = (char *)r->data + r->pos;
     size_t left = r->size - r->pos;
-    uint32_t body, crc;
+    uint32_t body;
+    uint32_t crc;
     unpack_uint32_le(&p, &left, &body);
     unpack_uint32_le(&p, &left, &crc);
     unpack_uint64_le(&p, &left, &r->index);
     r->len = RECORD_HEAD + body;
+}
+
+static void reader_init(rec_reader *r, const binlog_buf *b)
+{
+    r->data = b->data;
+    r->size = b->size;
+    r->pos = 0;
+    reader_peek(r);
+}
+
+/* the reader of the lowest record, or NULL when all are at their end */
+static rec_reader *lowest_reader(rec_reader *readers, int count)
+{
+    rec_reader *lowest = NULL;
+    for (int i = 0; i < count; i++) {
+        rec_reader *r = &readers[i];
+        if (r->index == UINT64_MAX)
+            continue;
+        if (lowest == NULL || r->index < lowest->index)
+            lowest = r;
+    }
+    return lowest;
 }
 
 /* 0, or -1 if memory ran out */
@@ -746,6 +814,87 @@ static int buf_append(binlog_buf *b, const char *data, size_t len)
     return 0;
 }
 
+/* a record to out, with its crc32: 0, or -1 if memory ran out */
+static int out_append(const char *record, size_t len)
+{
+    size_t at = out.size;
+    if (buf_append(&out, record, len) < 0)
+        return -1;
+    uint32_t crc = ut_crc32(out.data + at + RECORD_HEAD, len - RECORD_HEAD);
+    void *p = out.data + at + 4;
+    size_t left = 4;
+    pack_uint32_le(&p, &left, crc);
+    return 0;
+}
+
+/*
+ * The first batch of every writer, off its queue. *watermark is the lowest
+ * of theirs: every record up to it is there, in the batches or the carry.
+ * If one batch is the final (every writer has stopped), it is UINT64_MAX:
+ * all of it.
+ */
+static void take_batches(batch_node **nodes, uint64_t *watermark)
+{
+    uint64_t lowest = UINT64_MAX;
+    bool final = false;
+    for (int i = 0; i < settings.writer_num; i++) {
+        batch_node *node = queue_head[i];
+        queue_head[i] = node->next;
+        if (queue_head[i] == NULL)
+            queue_tail[i] = NULL;
+        if (node->task.watermark < lowest)
+            lowest = node->task.watermark;
+        if (node->task.final)
+            final = true;
+        nodes[i] = node;
+    }
+    if (final)
+        lowest = UINT64_MAX;
+    *watermark = lowest;
+}
+
+static void free_batches(batch_node **nodes)
+{
+    for (int i = 0; i < settings.writer_num; i++) {
+        free(nodes[i]->task.buf->data);
+        free(nodes[i]->task.buf);
+        free(nodes[i]);
+    }
+}
+
+/*
+ * Merge the readers, each in order, into one order: a record up to the
+ * watermark goes to out, one above it to rest (the carry of the next
+ * round). result->last is the last record in out, result->count how
+ * many went.
+ */
+static void merge_readers(rec_reader *readers, int count, uint64_t watermark, round_result *result)
+{
+    for (;;) {
+        rec_reader *r = lowest_reader(readers, count);
+        if (r == NULL)
+            break;
+        const char *record = r->data + r->pos;
+        if (binlog_broken()) {
+            /* nothing more goes to the files */
+        } else if (r->index <= watermark) {
+            if (r->index != result->last + 1)
+                log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, r->index, result->last);
+            if (out_append(record, r->len) < 0) {
+                break_binlog("out of memory for the records of a round");
+            } else {
+                result->last = r->index;
+                result->count++;
+            }
+        } else {
+            if (buf_append(&result->rest, record, r->len) < 0)
+                break_binlog("out of memory for the records carried to the next round");
+        }
+        r->pos += r->len;
+        reader_peek(r);
+    }
+}
+
 /*
  * A round: the first batch of every writer is there. The batches and the
  * carry are each in order: merged, what is <= the lowest watermark is
@@ -753,74 +902,32 @@ static int buf_append(binlog_buf *b, const char *data, size_t len)
  */
 static void write_round(void)
 {
-    int n_writers = settings.writer_num;
-    uint64_t c = UINT64_MAX;
-    bool final = false;
-    batch_node *nodes[256];
-    rec_reader in[257];
-    int n_in = 0;
+    batch_node *nodes[MAX_WRITERS];
+    uint64_t watermark;
+    take_batches(nodes, &watermark);
 
-    in[n_in++] = (rec_reader){ carry.data, carry.size, 0, 0, 0 };
-    for (int i = 0; i < n_writers; i++) {
-        nodes[i] = queue_head[i];
-        queue_head[i] = nodes[i]->next;
-        if (queue_head[i] == NULL)
-            queue_tail[i] = NULL;
-        if (nodes[i]->task.watermark < c)
-            c = nodes[i]->task.watermark;
-        final = final || nodes[i]->task.final;
-        in[n_in++] = (rec_reader){ nodes[i]->task.buf->data, nodes[i]->task.buf->size, 0, 0, 0 };
-    }
-    if (final)
-        c = UINT64_MAX;     /* every writer has stopped: all of it */
-    for (int i = 0; i < n_in; i++)
-        reader_peek(&in[i]);
+    /* the carry of the last round, and the batch of every writer */
+    rec_reader readers[MAX_WRITERS + 1];
+    int count = settings.writer_num + 1;
+    reader_init(&readers[0], &carry);
+    for (int i = 0; i < settings.writer_num; i++)
+        reader_init(&readers[i + 1], nodes[i]->task.buf);
 
-    binlog_buf rest = { NULL, 0, 0 };
-    uint64_t out_last = written_last;   /* the last record in out, counted written once in the file */
-    uint64_t out_count = 0;
-    for (;;) {
-        int k = -1;
-        for (int i = 0; i < n_in; i++) {
-            if (in[i].index != UINT64_MAX && (k < 0 || in[i].index < in[k].index))
-                k = i;
-        }
-        if (k < 0)
-            break;
-        char *rec = (char *)in[k].data + in[k].pos;
-        if (binlog_broken()) {
-            /* nothing more goes to the files */
-        } else if (in[k].index <= c) {
-            if (in[k].index != out_last + 1)
-                log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, in[k].index, out_last);
-            size_t at = out.size;
-            if (buf_append(&out, rec, in[k].len) < 0) {
-                break_binlog("out of memory for the records of a round");
-            } else {
-                void *p = out.data + at + 4;
-                size_t left = 4;
-                pack_uint32_le(&p, &left, ut_crc32(out.data + at + RECORD_HEAD, in[k].len - RECORD_HEAD));
-                out_last = in[k].index;
-                out_count++;
-            }
-        } else if (buf_append(&rest, rec, in[k].len) < 0) {
-            break_binlog("out of memory for the records carried to the next round");
-        }
-        in[k].pos += in[k].len;
-        reader_peek(&in[k]);
-    }
+    /* the last record in out is counted written once it is in the file */
+    round_result result;
+    result.last = written_last;
+    result.count = 0;
+    result.rest = (binlog_buf){ NULL, 0, 0 };
+    merge_readers(readers, count, watermark, &result);
+
     if (write_out() == 0) {
-        __atomic_store_n(&written_last, out_last, __ATOMIC_RELAXED);
-        written_count += out_count;
+        __atomic_store_n(&written_last, result.last, __ATOMIC_RELAXED);
+        written_count += result.count;
     }
 
     free(carry.data);
-    carry = rest;
-    for (int i = 0; i < n_writers; i++) {
-        free(nodes[i]->task.buf->data);
-        free(nodes[i]->task.buf);
-        free(nodes[i]);
-    }
+    carry = result.rest;
+    free_batches(nodes);
 }
 
 static int on_thread_start(nw_exe *e)
