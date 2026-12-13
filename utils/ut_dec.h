@@ -29,7 +29,11 @@ typedef struct dec_t {
     int64_t scale;
 } dec_t;
 
+#ifdef __cplusplus
+static_assert(sizeof(dec_t) == 16, "dec_t must be 16 bytes");
+#else
 _Static_assert(sizeof(dec_t) == 16, "dec_t must be 16 bytes");
+#endif
 
 enum {
     DEC_OK          = 0,
