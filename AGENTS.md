@@ -1,6 +1,6 @@
 # exchange_server：给编码 agent 的说明
 
-一个现货撮合引擎的示例实现（`matchengine/`），以及它用到的通用库：网络框架 `asnw/`、工具库 `utils/`。设计见 `doc/matchengine_design.md`，用法见 `matchengine/README.md`。asnw 有自己的说明 `asnw/AGENTS.md`。
+一个现货撮合引擎的示例实现（`matchengine/`），以及它用到的通用库：网络框架 `asnw/`、工具库 `utils/`。设计见 `doc/matchengine_design.md`（WebSocket 推送服务的草案见 `doc/websocket_design.md`），用法见 `matchengine/README.md`。asnw 有自己的说明 `asnw/AGENTS.md`。
 
 这个仓库是示例：只保留核心功能，非核心的不要加。
 

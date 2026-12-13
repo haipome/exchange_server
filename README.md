@@ -98,7 +98,7 @@
 - 杠杆、合约、期权；
 - 主备热切换（现在是单机，靠重启恢复）；
 - 输出到 Kafka 等消息队列；
-- 行情和 WebSocket 推送、网关、鉴权；
+- 行情和 WebSocket 推送（已有设计草案，见 [`doc/websocket_design.md`](doc/websocket_design.md)）、网关、鉴权；
 - 监控指标、对账工具。
 
 ## 关键设计
@@ -111,7 +111,7 @@
 - **深度：** 查询深度时读一份只读快照，快照按需生成，热门市场每 5 毫秒最多重建一次，不影响撮合。
 - **出错处理：** binlog 写盘失败时，进入只读状态，拒绝所有会改变状态的请求，保证重启能恢复到出错前的状态；目录读取失败时拒绝启动，不会从空状态启动。
 
-详细设计见 [`doc/matchengine_design.md`](doc/matchengine_design.md)。
+详细设计见 [`doc/matchengine_design.md`](doc/matchengine_design.md)。WebSocket 推送服务的设计草案见 [`doc/websocket_design.md`](doc/websocket_design.md)，还没有实现。
 
 ## 目录
 
