@@ -59,9 +59,11 @@ void nw_loop_block_signals(sigset_t *old)
     };
     sigset_t set;
     sigfillset(&set);
-    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++)
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); ++i)
         sigdelset(&set, faults[i]);
-    pthread_sigmask(SIG_BLOCK, &set, old);
+    /* set, not added to: a caller that blocks a fault itself (all signals
+     * blocked, one thread in sigwait) must not pass that on */
+    pthread_sigmask(SIG_SETMASK, &set, old);
 }
 
 double nw_loop_monotonic(void)

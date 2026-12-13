@@ -52,10 +52,11 @@ void nw_loop_break(void);
 
 /* internal: before a thread of the library is made, block the signals that
  * are for the threads of the application, which the new thread inherits.
- * The signals of a fault (SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP,
- * SIGSYS) stay open: they go to the thread that faults, and one that is
- * blocked there ends the process at once, past any handler of a crash.
- * Give *old to pthread_sigmask(SIG_SETMASK, old, NULL) after */
+ * the signals of a fault (SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP,
+ * SIGSYS) stay open, even if the calling thread blocks them: they go to the
+ * thread that faults, and one that is blocked there ends the process at
+ * once, past any handler of a crash. give *old to
+ * pthread_sigmask(SIG_SETMASK, old, NULL) after */
 void nw_loop_block_signals(sigset_t *old);
 
 /* internal: have fn called when the loop of the calling thread is
