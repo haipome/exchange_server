@@ -27,7 +27,7 @@
     "worker_spin_us": 0,
     "rpc_checksum": false,
     "depth_interval_ms": 200,
-    "depth_max_orders": 10000,
+    "depth_max_orders": 1000,
     "assets": "assets.json",
     "markets": "markets.json",
     "fee": "fee.json",

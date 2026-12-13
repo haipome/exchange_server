@@ -53,7 +53,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0));
     ERR_RET_LN(read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false));
     ERR_RET_LN(read_cfg_int(root, "depth_interval_ms", &settings.depth_interval_ms, false, 200));
-    ERR_RET_LN(read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 10000));
+    ERR_RET_LN(read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 1000));
     ERR_RET_LN(read_cfg_str(root, "assets", assets, false, "assets.json"));
     ERR_RET_LN(read_cfg_str(root, "markets", markets, false, "markets.json"));
     ERR_RET_LN(read_cfg_str(root, "fee", fee, false, "fee.json"));

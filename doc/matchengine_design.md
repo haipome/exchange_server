@@ -106,7 +106,7 @@ exchange_server/
     "worker_spin_us": 0,
     "rpc_checksum": false,
     "depth_interval_ms": 200,
-    "depth_max_orders": 10000,
+    "depth_max_orders": 1000,
     "assets": "assets.json",
     "markets": "markets.json",
     "fee": "fee.json",
@@ -132,7 +132,7 @@ exchange_server/
 | `worker_spin_us` | 写线程、读线程的队列空了以后，先空转这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `rpc_checksum` | 回包是否带 crc32。请求带了 crc32 的照样校验，没带的不校验 |
 | `depth_interval_ms` | 每个市场的深度快照周期，20 到 10000，必须是 10 的倍数（第 13 节） |
-| `depth_max_orders` | 每边最多由多少张订单生成快照 |
+| `depth_max_orders` | 每边最多由多少张订单生成快照，默认 1000，100 到 1000000。生成快照要在市场读锁下遍历这些订单，越大越拖慢撮合 |
 | `depth_notify` | 深度通知服务：监听地址等，同 `svr`；不能设 `thread_count`，`buf_limit` 至少 1 |
 | `assets`、`markets`、`fee` | 其他配置文件，相对主配置所在的目录 |
 | `default_taker_fee`、`default_maker_fee` | 默认费率 |
