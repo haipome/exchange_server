@@ -24,12 +24,14 @@ make TSAN=1     # ThreadSanitizer
 
 | 文件 | 内容 |
 |------|------|
-| `config.json` | 日志、rpc 服务、cli、线程数、默认费率、数据目录、binlog 和快照参数 |
+| `config.json` | 日志、rpc 服务、cli、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、数据目录、binlog 和快照参数 |
 | `assets.json` | 资产：`id`、`name`、`prec`（0 到 18） |
-| `markets.json` | 市场：`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount` |
+| `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数） |
 | `fee.json` | 特殊费率：`user_id`、`taker`、`maker`；不在表里的用户用默认费率 |
 
-`data_dir` 下：`binlog/`（状态变化）、`snapshot/`（快照）、`message/`（订单、成交、余额流水，每行一条 JSON，按小时切分）。
+费率都在 [0, 1) 之间，最多 8 位小数。带小数的值写成字符串（`"0.001"`），不写成 JSON 数字，避免中途变成浮点数；整数可以直接写。
+
+`data_dir` 下：`binlog/`（状态变化）、`snapshot/`（快照）、`message/`（输出流水：`orders`、`trades`、`balances` 三类文件，每行一条 JSON，按小时切分，保留 `message_keep_days` 天，字段见下文）。
 
 ## rpc
 
@@ -39,11 +41,11 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 |------|----|------|
 | `asset.list` | 101 | — |
 | `asset.query` | 103 | `user_id[, asset_id ...]` |
-| `asset.update` | 104 | `user_id, asset_id, business, business_id, change, detail` |
+| `asset.update` | 104 | `user_id, asset_id, business, business_id, change[, detail]` |
 | `order.put_limit` | 201 | `user_id, market_id, side (1 卖 2 买), amount, price[, source[, option]]` |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
-| `order.depth` | 205 | `market_id, limit[, interval[, version]]` |
-| `order.pending` | 206 | `user_id, market_id, offset, limit` |
+| `order.depth` | 205 | `market_id, limit (1 到 1000)[, interval[, version]]` |
+| `order.pending` | 206 | `user_id, market_id, offset, limit (1 到 100)` |
 | `order.pending_detail` | 207 | `market_id, order_id` |
 | `market.list` | 301 | — |
 | `market.status` | 303 | `market_id` |
@@ -51,7 +53,71 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 - 请求里资产和市场一律用 id（整数），id 在 `assets.json`、`markets.json` 里配置，`asset.list`、`market.list` 可以查到。
 - 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。
 - `order.depth` 读的是深度快照，最多晚 `depth_refresh_ms` 毫秒（默认 5）；`interval` 是合并的价格步长，比如 `"10"`；带上次回包里的 `version`，订单簿没变时只回 `{"version", "time", "unchanged": true}`。
-- 数量、价格、金额一律写成字符串（`"0.001"`），小数位数超过精度的请求会被拒绝，不做截断。
+- 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
+- `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
+- 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
+
+## 回包和输出的字段
+
+一笔**成交**（trade）是一个 taker 和一个 maker 之间的一次撮合，同时涉及买卖双方；订单的 **filled** 是从这张订单的角度看，它已经成交的部分。数值字段都是字符串，按资产或市场的精度写出全部小数位。
+
+**订单**：`order.put_limit`、`order.cancel` 的回包，`order.pending` 的 `records`，`order.pending_detail` 的回包（订单不存在时为 `null`），以及输出文件 `orders`。
+
+| 字段 | 含义 |
+|------|------|
+| `id` | 订单号 |
+| `market_id`、`market` | 市场 |
+| `user` | 用户 |
+| `side` | 1 卖，2 买 |
+| `ctime`、`mtime` | 创建时间、最后更新时间（Unix 秒，带小数） |
+| `price`、`amount` | 下单价格、下单数量 |
+| `left` | 还没成交的数量 |
+| `frozen` | 还冻结着的资产：卖单是 stock，买单是 money。只在回包里有，`orders` 文件里没有（订单结束时冻结已全部退回） |
+| `filled_stock`、`filled_money` | 累计成交的数量（stock）和成交额（money） |
+| `money_fee`、`stock_fee` | 累计付的手续费，按付费资产分开：卖方总是付 money；买方可用 money 够时付 money，不够时从收到的 stock 里扣 |
+| `source` | 下单时带的来源 |
+
+`orders` 文件只记录有过成交的订单，在它结束时（全部成交，或部分成交后撤单）记一次。
+
+**成交**：输出文件 `trades`，每笔成交一行。
+
+| 字段 | 含义 |
+|------|------|
+| `id` | 成交号 |
+| `time` | 成交时间 |
+| `market_id`、`market` | 市场 |
+| `taker_side` | taker 的方向：1 卖，2 买 |
+| `price` | 成交价，即 maker 的价格 |
+| `amount` | 成交数量（stock） |
+| `money` | 成交额，`price × amount` 向下截断到 money 的精度；买方付出和卖方收到的都是这个数 |
+| `ask_id`、`ask_user` | 卖方的订单号和用户 |
+| `ask_fee`、`ask_fee_asset_id`、`ask_fee_asset` | 卖方这笔成交的手续费，和付费资产 |
+| `bid_id`、`bid_user`、`bid_fee`、`bid_fee_asset_id`、`bid_fee_asset` | 买方的，同上 |
+
+**余额流水**：输出文件 `balances`，只在用户某个资产的总额（可用 + 冻结）变化时记录：充值、提现、成交的收付、手续费。冻结和解冻不改变总额，不记录。
+
+| 字段 | 含义 |
+|------|------|
+| `time`、`user` | 时间、用户 |
+| `asset_id`、`asset` | 资产 |
+| `business` | 业务：`asset.update` 带来的业务名（如 `deposit`），或成交产生的 `trade`、`fee` |
+| `change` | 变化量，有正负 |
+| `balance` | 变化后的可用余额 |
+| `detail` | `asset.update` 时是请求里的 `detail`；成交时是 `{"mi": 市场 id, "m": 市场名, "i": 订单号, "t": 成交号}` |
+
+系统用户（0）收到的手续费不写余额流水。
+
+**其他查询的回包**
+
+| 命令 | 回包 |
+|------|------|
+| `asset.list` | `[{"name", "id", "prec"}, ...]` |
+| `market.list` | `[{"id", "name", "stock_id", "stock", "money_id", "money", "stock_prec", "money_prec", "price_prec", "amount_prec", "min_amount"}, ...]` |
+| `asset.query` | `{"资产名": {"id", "available", "frozen"}, ...}`；带了资产 id 的都列出，没有余额的为 0；不带时列出用户有余额的资产 |
+| `asset.update` | `"success"` |
+| `order.depth` | `{"version", "time", "asks": [[价格, 数量], ...], "bids": [...]}`；带的 `version` 没变时是 `{"version", "time", "unchanged": true}` |
+| `order.pending` | `{"offset", "limit", "total", "records": [订单, ...]}`，新订单在前 |
+| `market.status` | `{"id", "name", "status": "normal" 或 "suspended", "last", "ask", "bid", "orders"}`；`last` 是最新成交价，没有成交时为 0；`ask`、`bid` 是买一卖一价，没有挂单时为 `null`；`orders` 是挂单数 |
 
 ## cli
 

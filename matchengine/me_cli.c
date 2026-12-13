@@ -155,7 +155,7 @@ int init_cli(void)
     if (cli == NULL)
         return -1;
     nw_cli_add_cmd(cli, "status", "counts, queues, binlog", on_status);
-    nw_cli_add_cmd(cli, "market", "market [suspend|resume <name>]", on_market);
+    nw_cli_add_cmd(cli, "market", "market [suspend|resume <id or name>]", on_market);
     nw_cli_add_cmd(cli, "fee", "fee reload | fee show <user_id>", on_fee);
     nw_cli_add_cmd(cli, "snapshot", "take a snapshot now", on_snapshot);
     nw_cli_add_cmd(cli, "log", "log <levels>: what the log writes", on_log);
