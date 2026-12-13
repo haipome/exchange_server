@@ -9,6 +9,7 @@ import os
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -261,6 +262,40 @@ def test_random(c, users, rounds):
             check(e.code == 10, f"order refused with {e.code}")
 
 
+def binlog_range(path):
+    """the first and last sequence numbers of a binlog file, from the heads of
+    its segments: | size u32 | crc32 u32 | first u64 | last u64 | count u32 |"""
+    data = open(path, "rb").read()
+    first = None
+    last = None
+    pos = 0
+    while pos + 28 <= len(data):
+        size, crc, seg_first, seg_last, count = struct.unpack_from("<IIQQI", data, pos)
+        if first is None:
+            first = seg_first
+        last = seg_last
+        pos += 28 + size
+    return first, last
+
+
+def check_snapshot_split(work):
+    """the newest snapshot S goes on with the binlog file S + 1, and no file
+    has records on both sides of S"""
+    snaps = sorted(f for f in os.listdir(os.path.join(work, "data", "snapshot")) if f.endswith(".snap"))
+    check(snaps, "a snapshot was written")
+    if not snaps:
+        return
+    s = int(snaps[-1][:20])
+    binlog = os.path.join(work, "data", "binlog")
+    files = sorted(os.listdir(binlog))
+    check(f"{s + 1:020d}.bin" in files, f"binlog file {s + 1} after snapshot {s}: {files}")
+    for f in files:
+        first, last = binlog_range(os.path.join(binlog, f))
+        if first is None:
+            continue
+        check(last <= s or first > s, f"binlog file {f} holds records {first} to {last}, across snapshot {s}")
+
+
 def totals(c, users):
     t = {}
     for u in users + [0]:
@@ -306,6 +341,7 @@ def main():
     eng.start()
     c = Client("127.0.0.1", PORT)
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGKILL and start")
+    check_snapshot_split(work)
     print(eng.cli("status").strip())
     c.close()
 

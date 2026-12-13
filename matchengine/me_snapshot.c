@@ -43,6 +43,7 @@
 static char        snap_dir[1024];
 static pthread_barrier_t arrived;
 static pthread_barrier_t released;
+static uint64_t          barrier_index;     /* the sequence number at the barrier, set before it is let go */
 static pid_t       child;
 static uint64_t    child_index;
 static uint64_t    last_index;
@@ -211,10 +212,11 @@ static int write_snapshot(uint64_t index)
  * Taking one.
  */
 
-void snapshot_barrier(void)
+uint64_t snapshot_barrier(void)
 {
     pthread_barrier_wait(&arrived);
     pthread_barrier_wait(&released);
+    return barrier_index;
 }
 
 int snapshot_start(void)
@@ -239,6 +241,9 @@ int snapshot_start(void)
         int ret = write_snapshot(index);
         _exit(ret == 0 ? 0 : 1);
     }
+    /* the writers hand their records up to index to the binlog: the file
+     * that follows starts at index + 1 (binlog_snapshot_flush) */
+    barrier_index = index;
     pthread_barrier_wait(&released);
 
     if (pid < 0) {

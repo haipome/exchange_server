@@ -84,6 +84,14 @@ int init_binlog(void);
  */
 void binlog_flush_thread(uint64_t round, bool final);
 
+/*
+ * In a writer thread, right after the snapshot barrier: hand the buffer
+ * over, with the sequence number of the snapshot as the watermark. The
+ * binlog thread ends a segment at it, and the next segment starts a new
+ * file: the snapshot <index>.snap goes on with binlog/<index + 1>.bin.
+ */
+void binlog_snapshot_flush(uint64_t index);
+
 /* stop the binlog thread once the writers have handed their last batch
  * (final round): everything is written */
 void fini_binlog(void);

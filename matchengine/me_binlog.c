@@ -74,6 +74,7 @@ typedef struct file_info {
 typedef struct batch_task {
     int      writer;
     bool     final;
+    bool     snapshot;      /* handed over at a snapshot: watermark is its sequence number */
     uint64_t round;
     uint64_t watermark;
     binlog_buf *buf;
@@ -150,6 +151,8 @@ static uint64_t      written_last;  /* the last sequence number in a file */
 static uint64_t      written_count;
 static int           fd = -1;       /* the file being written */
 static uint64_t      file_size;
+static uint64_t      split_at;      /* a snapshot: a segment ends at this sequence number, 0 for none */
+static bool          new_file;      /* the next segment starts a new file */
 
 /*
  * A record that can't be written (the disk, memory) leaves the binlog
@@ -925,8 +928,9 @@ static int write_out(void)
     }
     if (out.size == 0)
         return 0;
-    if (file_size >= settings.binlog_file_size) {
+    if (file_size >= settings.binlog_file_size || new_file) {
         /* a new file, named by the first record of this segment */
+        new_file = false;
         uint64_t first;
         void *p = out.data + 8;
         size_t left = 8;
@@ -1009,6 +1013,8 @@ static void take_batches(batch_node **nodes, uint64_t *watermark)
             lowest = node->task.watermark;
         if (node->task.final)
             final = true;
+        if (node->task.snapshot)
+            split_at = node->task.watermark;
         nodes[i] = node;
     }
     if (final)
@@ -1199,6 +1205,18 @@ static void segment_close(uint64_t first, uint64_t last, uint64_t count)
     pack_uint32_le(&p, &left, crc);
 }
 
+/* the records up to last are in the files: if a snapshot was at last, the
+ * next segment starts a new file, the first after the snapshot */
+static void split_after_snapshot(uint64_t last)
+{
+    if (split_at == 0)
+        return;
+    if (last < split_at)
+        return;
+    new_file = true;
+    split_at = 0;
+}
+
 /*
  * A round: the first batch of every writer is there. What each writer
  * handed over is in order, whole requests. The cut is the lowest
@@ -1230,6 +1248,10 @@ static void write_round(void)
         }
     }
     uint64_t cut = request_cut(watermark);
+    /* a snapshot: no segment goes past its sequence number, a cut of no
+     * request (every writer was between two requests at the barrier) */
+    if (split_at > written_last && cut > split_at)
+        cut = split_at;
     size_t prefix[MAX_WRITERS];
     for (int i = 0; i < settings.writer_num; i++)
         prefix[i] = prefix_upto(&requests[i], cut);
@@ -1247,15 +1269,15 @@ static void write_round(void)
     merge_prefixes(prefix, &last, &count);
     for (int i = 0; i < settings.writer_num; i++)
         drop_prefix(&pending[i], prefix[i]);
-    if (count == 0) {
-        out.size = 0;       /* no segment for nothing */
-        return;
+    if (count > 0) {
+        segment_close(first, last, count);
+        if (write_out() == 0) {
+            __atomic_store_n(&written_last, last, __ATOMIC_RELAXED);
+            written_count += count;
+        }
     }
-    segment_close(first, last, count);
-    if (write_out() == 0) {
-        __atomic_store_n(&written_last, last, __ATOMIC_RELAXED);
-        written_count += count;
-    }
+    out.size = 0;
+    split_after_snapshot(last);
 }
 
 static int on_thread_start(nw_exe *e)
@@ -1292,27 +1314,15 @@ static void on_task(nw_exe *e, void *data, size_t size)
     }
 }
 
-void binlog_flush_thread(uint64_t round, bool final)
+/* hand the buffer of this writer to the binlog thread, and take a new one */
+static void hand_over(uint64_t round, bool final, bool snapshot, uint64_t watermark)
 {
-    if (tl_buf == NULL)
-        return;
-    /* the counters, if they moved since this thread wrote them last (an
-     * idle engine writes nothing); then the watermark: every number this
-     * thread gives from now on is above it */
-    static __thread uint64_t last_order, last_trade;
-    uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
-    uint64_t trade = __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED);
-    if (order != last_order || trade != last_trade) {
-        binlog_global();
-        binlog_request_end();
-        last_order = order;
-        last_trade = trade;
-    }
     batch_task task;
     task.writer = tl_writer;
     task.final = final;
+    task.snapshot = snapshot;
     task.round = round;
-    task.watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    task.watermark = watermark;
     task.buf = tl_buf;
 
     /* a new buffer for what comes next; with none, the records wait for the
@@ -1329,6 +1339,36 @@ void binlog_flush_thread(uint64_t round, bool final)
     while (nw_exe_add(exe, &task, sizeof(task)) < 0)
         usleep(100);
     tl_buf = fresh;
+}
+
+void binlog_flush_thread(uint64_t round, bool final)
+{
+    if (tl_buf == NULL)
+        return;
+    /* the counters, if they moved since this thread wrote them last (an
+     * idle engine writes nothing); then the watermark: every number this
+     * thread gives from now on is above it */
+    static __thread uint64_t last_order, last_trade;
+    uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
+    uint64_t trade = __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED);
+    if (order != last_order || trade != last_trade) {
+        binlog_global();
+        binlog_request_end();
+        last_order = order;
+        last_trade = trade;
+    }
+    uint64_t watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    hand_over(round, final, false, watermark);
+}
+
+void binlog_snapshot_flush(uint64_t index)
+{
+    if (tl_buf == NULL)
+        return;
+    /* every record of this thread up to index is in its buffer: it waited
+     * at the barrier, and has done nothing since. The counters are in the
+     * snapshot: no record of them here */
+    hand_over(0, false, true, index);
 }
 
 int init_binlog(void)

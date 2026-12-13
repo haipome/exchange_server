@@ -25,8 +25,10 @@ int init_snapshot(void);
  */
 int snapshot_start(void);
 
-/* in a writer or reader thread, at the snapshot task: wait at the barrier */
-void snapshot_barrier(void);
+/* in a writer or reader thread, at the snapshot task: wait at the barrier.
+ * Returns the sequence number of the snapshot: the state at the barrier is
+ * that of the records up to it */
+uint64_t snapshot_barrier(void);
 
 /* the sequence number of the last snapshot written, 0 if none */
 uint64_t snapshot_last(void);

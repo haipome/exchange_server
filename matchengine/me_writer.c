@@ -96,6 +96,14 @@ static void do_market_status(const me_task *t)
     market_unlock(t->market);
 }
 
+/* the snapshot barrier; then, before any other request, the records up to
+ * the snapshot go to the binlog, which starts a new file after them */
+static void do_snapshot(void)
+{
+    uint64_t index = snapshot_barrier();
+    binlog_snapshot_flush(index);
+}
+
 static void on_writer_task(nw_exe *exe, void *data, size_t size)
 {
     const me_task *t = data;
@@ -107,7 +115,7 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
         binlog_flush_thread(t->flush.round, t->flush.final);
         break;
     case TASK_SNAPSHOT:
-        snapshot_barrier();
+        do_snapshot();
         break;
     case TASK_MARKET_STATUS:
         do_market_status(t);
