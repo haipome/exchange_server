@@ -43,6 +43,19 @@ static void free_entry(dict_mt_t *dt, dict_mt_entry *entry)
     free(entry);
 }
 
+/* an entry that was never in the table: another thread added the key first.
+ * Its key and val are the caller's, who keeps them (the key is there, see
+ * dict_mt_add and dict_mt_add_wlock), unless they are copies of its own */
+static void discard_entry(dict_mt_t *dt, dict_mt_entry *entry)
+{
+    if (dt->type.key_dup && dt->type.key_destructor)
+        dt->type.key_destructor(entry->key);
+    if (dt->type.val_dup && dt->type.val_destructor)
+        dt->type.val_destructor(entry->val);
+    pthread_rwlock_destroy(&entry->lock);
+    free(entry);
+}
+
 static inline void pin(dict_mt_entry *entry)
 {
     __atomic_add_fetch(&entry->refs, 1, __ATOMIC_SEQ_CST);
@@ -245,7 +258,7 @@ int dict_mt_add(dict_mt_t *dt, void *key, void *val)
     if (find(dt, key, hash) != NULL) {
         /* added by another thread in between */
         pthread_rwlock_unlock(&dt->lock);
-        free_entry(dt, entry);
+        discard_entry(dt, entry);
         return 1;
     }
     link_entry(dt, entry);
@@ -276,7 +289,7 @@ dict_mt_entry *dict_mt_add_wlock(dict_mt_t *dt, void *key, void *val, bool *exis
             /* added by another thread in between: take that one */
             pthread_rwlock_unlock(&dt->lock);
             pthread_rwlock_unlock(&fresh->lock);
-            free_entry(dt, fresh);
+            discard_entry(dt, fresh);
             continue;
         }
         link_entry(dt, fresh);

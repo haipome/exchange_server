@@ -3,6 +3,8 @@
  *   one thread: random operations checked against a plain array model
  *   threads: adds, lookups, changes, deletes and iterations at once on few
  *   keys, checked by sums that every thread keeps (run under ASan and TSan)
+ *   threads adding the same new keys at once to a table that keeps the
+ *   caller's keys and values: the loser keeps its value, freed once
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,11 +213,80 @@ static void test_dict_mt(void)
     CHECK(live_vals == 0);
 }
 
+/*
+ * A table that keeps the caller's keys and values as they are (no dup),
+ * as the balances of matchengine: threads add the same new keys at once.
+ * The one that adds a key gives its value to the table; the others get
+ * the entry with *exist, and free their own (dict_mt_add_wlock), or get 1
+ * (dict_mt_add). Every value is freed once: ASan sees a second free.
+ */
+#define RACE_THREADS 8
+#define RACE_KEYS 4
+#define RACE_ROUNDS 2000
+
+static dict_mt_t *race;
+static pthread_barrier_t race_start;
+static long race_vals;          /* values not yet freed */
+
+static uint32_t id_hash(const void *k) { return dict_hash_u32((uint32_t)(uintptr_t)k); }
+static int id_cmp(const void *a, const void *b) { return a != b; }
+static void *counted_val(void)
+{
+    __atomic_add_fetch(&race_vals, 1, __ATOMIC_RELAXED);
+    return malloc(16);
+}
+static void counted_free(void *v)
+{
+    __atomic_sub_fetch(&race_vals, 1, __ATOMIC_RELAXED);
+    free(v);
+}
+
+static void *racer(void *arg)
+{
+    long id = (long)arg;
+    pthread_barrier_wait(&race_start);
+    for (uintptr_t k = 1; k <= RACE_KEYS; k++) {
+        void *val = counted_val();
+        if (id % 2 == 0) {
+            bool exist;
+            dict_mt_entry *e = dict_mt_add_wlock(race, (void *)k, val, &exist);
+            if (exist)
+                counted_free(val);
+            dict_mt_restore(race, e);
+        } else {
+            if (dict_mt_add(race, (void *)k, val) != 0)
+                counted_free(val);
+        }
+    }
+    return NULL;
+}
+
+static void test_dict_mt_race(void)
+{
+    dict_types t = { id_hash, id_cmp, NULL, NULL, NULL, counted_free };
+    for (int round = 0; round < RACE_ROUNDS; round++) {
+        race = dict_mt_create(&t, 0);
+        pthread_barrier_init(&race_start, NULL, RACE_THREADS);
+        pthread_t th[RACE_THREADS];
+        for (long i = 0; i < RACE_THREADS; i++)
+            pthread_create(&th[i], NULL, racer, (void *)i);
+        for (int i = 0; i < RACE_THREADS; i++)
+            pthread_join(th[i], NULL);
+        CHECK(dict_mt_size(race) == RACE_KEYS);
+        CHECK(race_vals == RACE_KEYS);
+        dict_mt_release(race);
+        pthread_barrier_destroy(&race_start);
+        CHECK(race_vals == 0);
+    }
+    printf("dict_mt: %d rounds of %d threads adding the same %d keys\n", RACE_ROUNDS, RACE_THREADS, RACE_KEYS);
+}
+
 int main(void)
 {
     test_siphash();
     test_dict();
     test_dict_mt();
+    test_dict_mt_race();
     if (failures) {
         printf("%d failures\n", failures);
         return 1;
