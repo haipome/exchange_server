@@ -1,5 +1,5 @@
 /*
- * The order books, see me_match.h and doc/matchengine_design.md, 7.
+ * The order books, see me_order.h and doc/matchengine_design.md, 7.
  */
 
 # include <stdio.h>
@@ -7,7 +7,7 @@
 # include <string.h>
 # include <inttypes.h>
 
-# include "me_match.h"
+# include "me_order.h"
 # include "me_balance.h"
 # include "me_binlog.h"
 # include "me_fee.h"
@@ -62,7 +62,7 @@ static void skiplist_free(void *val)
     skiplist_release(val);
 }
 
-int match_init_market(market_t *m)
+int order_init_market(market_t *m)
 {
     skiplist_type ask = { NULL, NULL, ask_compare };
     skiplist_type bid = { NULL, NULL, bid_compare };
@@ -310,7 +310,7 @@ static int execute_deal(market_t *m, order_t *taker, order_t *maker, double now)
     return 0;
 }
 
-int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
+int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
         const char *source, uint32_t option, order_t *result)
 {
     if (m->status != MARKET_STATUS_NORMAL)
@@ -406,7 +406,7 @@ int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     return 0;
 }
 
-int match_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result)
+int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result)
 {
     dict_entry *e = dict_find(m->orders, (void *)(uintptr_t)order_id);
     if (e == NULL)
@@ -421,13 +421,13 @@ int match_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *resu
     return 0;
 }
 
-const order_t *match_order_get(market_t *m, uint64_t order_id)
+const order_t *order_get(market_t *m, uint64_t order_id)
 {
     dict_entry *e = dict_find(m->orders, (void *)(uintptr_t)order_id);
     return e ? e->val : NULL;
 }
 
-size_t match_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total)
+size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total)
 {
     dict_entry *e = dict_find(m->user_orders, (void *)(uintptr_t)user_id);
     *total = e ? skiplist_len((skiplist_t *)e->val) : 0;
@@ -445,7 +445,7 @@ size_t match_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit,
     return n;
 }
 
-int match_restore_order(const order_t *order)
+int order_restore(const order_t *order)
 {
     market_t *m = order->market;
     dict_entry *e = dict_find(m->orders, (void *)(uintptr_t)order->id);
@@ -474,7 +474,7 @@ int match_restore_order(const order_t *order)
     return 0;
 }
 
-int match_restore_delete(market_t *m, uint64_t order_id)
+int order_restore_delete(market_t *m, uint64_t order_id)
 {
     dict_entry *e = dict_find(m->orders, (void *)(uintptr_t)order_id);
     if (e == NULL)
@@ -485,7 +485,7 @@ int match_restore_delete(market_t *m, uint64_t order_id)
     return 0;
 }
 
-void match_walk(void (*fn)(const order_t *order, void *arg), void *arg)
+void order_walk(void (*fn)(const order_t *order, void *arg), void *arg)
 {
     for (size_t i = 0; i < market_count(); i++) {
         market_t *m = market_at(i);
@@ -497,7 +497,7 @@ void match_walk(void (*fn)(const order_t *order, void *arg), void *arg)
     }
 }
 
-size_t match_order_count(void)
+size_t order_count(void)
 {
     size_t n = 0;
     for (size_t i = 0; i < market_count(); i++) {

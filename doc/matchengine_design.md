@@ -51,7 +51,7 @@ exchange_server/
 │   ├── me_balance.c/.h     用户资产：按用户加锁、三个字段
 │   ├── me_funds.c/.h       资金操作：充值、提现、业务 id 去重
 │   ├── me_market.c/.h      市场表：加载、按 id 和名字查找、市场锁、暂停与恢复
-│   ├── me_match.c/.h       订单簿：下单、撤单、撮合、结算、查询
+│   ├── me_order.c/.h       订单和订单簿：下单、撤单、撮合、结算、查询
 │   ├── me_depth.c/.h       深度快照：按需生成、引用计数共享、按精度合并
 │   ├── me_server.c/.h      rpc 服务：收包、分发、回包编码
 │   ├── me_writer.c/.h      写线程（nw_exe）和写命令
@@ -72,7 +72,7 @@ exchange_server/
 |--------|----|------|
 | `me_update` | `me_funds` | coinex 里它做的是余额变更和业务去重，"update" 太泛；改名后和 `me_balance`（余额的存取）分开 |
 | `me_trade` | `me_market` | coinex 的 `me_trade` 管的是市场表（加载、查找、市场锁），名字和内容不符 |
-| `me_market` | `me_match` | coinex 的 `me_market` 是订单簿和撮合，改名后一看就知道 |
+| `me_market` | `me_order` | coinex 的 `me_market` 是订单、订单簿和撮合，改名后一看就知道 |
 | `me_dump` + `me_load` + `me_persist` | `me_snapshot` | 快照的写入、加载、清理放在一起 |
 | `me_history` | 并入 `me_message` | 历史记录也写本地文件 |
 | `me_request` | 去掉 | 不再从 HTTP 拉配置 |
@@ -439,7 +439,7 @@ typedef struct order_t {
 1. **utils**：`ut_define.h`；移植 `ut_skiplist`（及 `ut_list`）。
 2. **骨架**：`me_config`、`me_asset`、`me_fee`、`me_main`，能读取全部配置并校验。
 3. **资产**：`me_balance`、`me_funds`，单元测试（并发下的守恒）。
-4. **市场**：`me_market`、`me_match`，单元测试（下单、撮合、撤单、手续费、冻结退回）。
+4. **市场**：`me_market`、`me_order`，单元测试（下单、撮合、撤单、手续费、冻结退回）。
 5. **服务**：`me_server`、`me_writer`、`me_reader`，可以通过 rpc 下单和查询。
 6. **输出**：`me_message`。
 7. **持久化**：`me_binlog`、`me_snapshot`，故障注入测试（随机 kill 后恢复，校验守恒）。
@@ -462,7 +462,7 @@ typedef struct order_t {
 | 余额流水 | 只在资产总额变化时记录 |
 | 订单历史 | 只记录有成交的订单，在结束时记录 |
 | 命令号、错误码 | 放在 `utils/ut_define.h` |
-| 模块命名 | `me_funds`、`me_market`（市场表）、`me_match`（订单簿） |
+| 模块命名 | `me_funds`、`me_market`（市场表）、`me_order`（订单和订单簿） |
 
 ---
 

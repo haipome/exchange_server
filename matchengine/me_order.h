@@ -3,8 +3,8 @@
  * a book. See doc/matchengine_design.md, 7.
  */
 
-# ifndef _ME_MATCH_H_
-# define _ME_MATCH_H_
+# ifndef _ME_ORDER_H_
+# define _ME_ORDER_H_
 
 # include <stdint.h>
 # include <stddef.h>
@@ -35,34 +35,34 @@ extern uint64_t order_id_last;
 extern uint64_t deal_id_last;
 
 /* the book of a market */
-int match_init_market(market_t *m);
+int order_init_market(market_t *m);
 
 /*
  * With the write lock of the market, in a writer thread. amount and price
  * are checked already (scale, minimum, maximum). Return 0 and the order as
  * it is after matching in *result, or an ERR_xxx code.
  */
-int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
+int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
         const char *source, uint32_t option, order_t *result);
-int match_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result);
+int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result);
 
 /*
  * Queries, with the read lock of the market.
  */
-const order_t *match_order_get(market_t *m, uint64_t order_id);
+const order_t *order_get(market_t *m, uint64_t order_id);
 
 /* the orders of a user in a market, newest first, from offset on */
-size_t match_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total);
+size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total);
 
 /*
  * Restore, from a snapshot and the binlog: put an order in its book, or
  * change the one with its id; take one out.
  */
-int match_restore_order(const order_t *order);
-int match_restore_delete(market_t *m, uint64_t order_id);
+int order_restore(const order_t *order);
+int order_restore_delete(market_t *m, uint64_t order_id);
 
 /* every order of every book, for the snapshot */
-void match_walk(void (*fn)(const order_t *order, void *arg), void *arg);
-size_t match_order_count(void);
+void order_walk(void (*fn)(const order_t *order, void *arg), void *arg);
+size_t order_count(void);
 
 # endif

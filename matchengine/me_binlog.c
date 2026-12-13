@@ -26,7 +26,7 @@
 # include "me_binlog.h"
 # include "me_config.h"
 # include "me_balance.h"
-# include "me_match.h"
+# include "me_order.h"
 # include "me_market.h"
 # include "me_funds.h"
 # include "nw_exe.h"
@@ -305,7 +305,7 @@ int binlog_apply(uint8_t type, void *p, size_t left)
             return -1;
         if (o.market == NULL)
             return 0;
-        return match_restore_order(&o);
+        return order_restore(&o);
     }
     case BINLOG_ORDER_DEL: {
         uint32_t market_id;
@@ -313,7 +313,7 @@ int binlog_apply(uint8_t type, void *p, size_t left)
         if (unpack_uint32_le(&p, &left, &market_id) < 0 || unpack_uint64_le(&p, &left, &id) < 0)
             return -1;
         market_t *m = market_get_id(market_id);
-        return m ? match_restore_delete(m, id) : 0;
+        return m ? order_restore_delete(m, id) : 0;
     }
     case BINLOG_MARKET: {
         uint32_t market_id, status;

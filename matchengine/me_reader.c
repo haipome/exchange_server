@@ -14,7 +14,7 @@
 # include "me_reader.h"
 # include "me_config.h"
 # include "me_balance.h"
-# include "me_match.h"
+# include "me_order.h"
 # include "me_depth.h"
 # include "me_snapshot.h"
 # include "nw_exe.h"
@@ -145,7 +145,7 @@ static void do_pending(const me_task *t)
     order_t orders[100];
     size_t total;
     market_lock_read(t->market);
-    size_t n = match_pending(t->market, t->user_id, (size_t)t->pending.offset, (size_t)t->pending.limit, orders, &total);
+    size_t n = order_pending(t->market, t->user_id, (size_t)t->pending.offset, (size_t)t->pending.limit, orders, &total);
     market_unlock(t->market);
 
     json_writer *w = reply_begin();
@@ -165,7 +165,7 @@ static void do_order_detail(const me_task *t)
 {
     order_t order;
     market_lock_read(t->market);
-    const order_t *o = match_order_get(t->market, t->order.order_id);
+    const order_t *o = order_get(t->market, t->order.order_id);
     if (o)
         order = *o;
     market_unlock(t->market);

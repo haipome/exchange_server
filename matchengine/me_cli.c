@@ -14,7 +14,7 @@
 # include "me_fee.h"
 # include "me_funds.h"
 # include "me_market.h"
-# include "me_match.h"
+# include "me_order.h"
 # include "me_message.h"
 # include "me_snapshot.h"
 # include "me_writer.h"
@@ -28,7 +28,7 @@ static nw_cli *cli;
 static void on_status(nw_ses *ses, int argc, char *argv[])
 {
     nw_cli_printf(ses, "users: %zu\n", balance_user_count());
-    nw_cli_printf(ses, "orders: %zu\n", match_order_count());
+    nw_cli_printf(ses, "orders: %zu\n", order_count());
     nw_cli_printf(ses, "business ids: %zu\n", funds_count());
     nw_cli_printf(ses, "order id: %"PRIu64", deal id: %"PRIu64"\n", __atomic_load_n(&order_id_last, __ATOMIC_RELAXED),
             __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED));

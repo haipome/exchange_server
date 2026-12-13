@@ -14,7 +14,7 @@
 # include "me_config.h"
 # include "me_binlog.h"
 # include "me_funds.h"
-# include "me_match.h"
+# include "me_order.h"
 # include "me_snapshot.h"
 # include "nw_exe.h"
 # include "ut_log.h"
@@ -52,7 +52,7 @@ static void do_put_limit(const me_task *t)
 {
     order_t result;
     market_lock_write(t->market);
-    int ret = match_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price, t->put.source, t->put.option, &result);
+    int ret = order_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price, t->put.source, t->put.option, &result);
     market_unlock(t->market);
     reply_order_result(t, ret, &result);
 }
@@ -61,7 +61,7 @@ static void do_cancel(const me_task *t)
 {
     order_t result;
     market_lock_write(t->market);
-    int ret = match_cancel(t->market, t->user_id, t->order.order_id, &result);
+    int ret = order_cancel(t->market, t->user_id, t->order.order_id, &result);
     market_unlock(t->market);
     reply_order_result(t, ret, &result);
 }

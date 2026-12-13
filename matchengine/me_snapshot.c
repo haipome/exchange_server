@@ -27,7 +27,7 @@
 # include "me_config.h"
 # include "me_binlog.h"
 # include "me_balance.h"
-# include "me_match.h"
+# include "me_order.h"
 # include "me_market.h"
 # include "me_funds.h"
 # include "me_writer.h"
@@ -165,7 +165,7 @@ static int write_snapshot(uint64_t index)
         item_end(&b, BINLOG_MARKET, q);
     }
     balance_walk(put_balance, &b);
-    match_walk(put_order, &b);
+    order_walk(put_order, &b);
     funds_walk(put_funds, &b);
     if (b.lost)
         return -1;      /* a snapshot without some of the state would be taken for a whole one */
@@ -437,7 +437,7 @@ int restore_state(void)
         return -1;
     log_info("restored: snapshot %"PRIu64", %"PRId64" binlog records after it, up to %"PRIu64
             ", %zu users, %zu orders, in %.3f s", index, n, binlog_index, balance_user_count(),
-            match_order_count(), current_timestamp() - start);
+            order_count(), current_timestamp() - start);
     return 0;
 }
 
