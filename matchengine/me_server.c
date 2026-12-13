@@ -23,6 +23,14 @@ static rpc_svr *svr;
 static bool     stopping;
 
 /*
+ * The IO threads that are handing a request over. The stop sets stopping,
+ * then waits for this to be 0: a thread that comes in after sees stopping,
+ * one that was in has handed its request over. Both sequentially
+ * consistent: the stop sees the count, or the thread sees stopping.
+ */
+static int      in_hand;
+
+/*
  * Replies.
  */
 
@@ -661,14 +669,6 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
 out:
     json_free(params);
 }
-
-/*
- * The IO threads that are handing a request over. The stop sets stopping,
- * then waits for this to be 0: a thread that comes in after sees stopping,
- * one that was in has handed its request over. Both sequentially
- * consistent: the stop sees the count, or the thread sees stopping.
- */
-static int in_hand;
 
 static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {

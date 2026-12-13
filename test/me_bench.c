@@ -71,6 +71,9 @@
 # define ERR_BALANCE_NOT_ENOUGH 10
 # define ERR_ORDER_NOT_FOUND    12
 
+# define COINS                  5       /* the coins of a user */
+# define FUND_WINDOW            1000    /* deposits in flight */
+
 /*
  * Options.
  */
@@ -93,15 +96,8 @@ typedef struct bench_opts {
     bool        checksum;
 } bench_opts;
 
-static bench_opts opts = {
-    .host = "127.0.0.1", .port = 7316, .connections = 4, .threads = 0, .seconds = 10, .warmup = -1,
-    .window = 100, .users = 10000, .cross = -1, .markets = 1, .depth = 0, .depth_other = -1,
-    .hot = -1, .sweep = 1,
-};
-
 /*
- * Markets: middle price in cents, amount decimals, amount range in units of
- * those decimals.
+ * Markets.
  */
 
 typedef struct bench_market {
@@ -112,15 +108,6 @@ typedef struct bench_market {
     unsigned amin;
     unsigned amax;
 } bench_market;
-
-static const bench_market templates[] = {
-    { 0, "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
-    { 0, "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
-    { 0, "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
-    { 0, "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
-};
-
-static bench_market *markets;
 
 /*
  * Statistics, one per thread, added up at the end. The latency is kept in
@@ -148,59 +135,6 @@ typedef struct stats {
     uint64_t  lost;                         /* replies to requests the ring no longer holds */
     histogram latency;
 } stats;
-
-static double now(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
-}
-
-static int hist_index(double seconds)
-{
-    double ns = seconds * 1e9;
-    if (ns < 1)
-        return 0;
-    int i = (int)(log2(ns) * HIST_SUB);
-    return i < HIST_BUCKETS ? i : HIST_BUCKETS - 1;
-}
-
-/* the top of a bucket, in seconds */
-static double hist_value(int index)
-{
-    return exp2((double)(index + 1) / HIST_SUB) * 1e-9;
-}
-
-static void hist_add(histogram *h, double seconds)
-{
-    h->count[hist_index(seconds)]++;
-    h->total++;
-    h->sum += seconds;
-    if (seconds > h->max)
-        h->max = seconds;
-}
-
-static void hist_merge(histogram *to, const histogram *from)
-{
-    for (int i = 0; i < HIST_BUCKETS; i++)
-        to->count[i] += from->count[i];
-    to->total += from->total;
-    to->sum += from->sum;
-    if (from->max > to->max)
-        to->max = from->max;
-}
-
-static double hist_percentile(const histogram *h, double p)
-{
-    uint64_t want = (uint64_t)((double)h->total * p);
-    uint64_t seen = 0;
-    for (int i = 0; i < HIST_BUCKETS; i++) {
-        seen += h->count[i];
-        if (seen > want)
-            return hist_value(i) < h->max ? hist_value(i) : h->max;
-    }
-    return h->max;
-}
 
 /*
  * A connection of the test, and the thread it is on.
@@ -255,10 +189,104 @@ struct worker {
     stats       st;
 };
 
+/* the client of the main thread: the phase it is in, and its requests */
+enum { PHASE_IDS = 1, PHASE_FUND, PHASE_STATUS };
+
+typedef struct control {
+    rpc_clt *clt;
+    int      phase;
+    uint32_t sent;
+    uint32_t done;
+    uint32_t total;
+    uint32_t errors;
+    uint64_t business;
+    uint64_t resting;
+} control;
+
+/*
+ * The state of the test.
+ */
+
+static bench_opts opts = {
+    .host = "127.0.0.1", .port = 7316, .connections = 4, .threads = 0, .seconds = 10, .warmup = -1,
+    .window = 100, .users = 10000, .cross = -1, .markets = 1, .depth = 0, .depth_other = -1,
+    .hot = -1, .sweep = 1,
+};
+
+/* markets: middle price in cents, amount decimals, amount range in units
+ * of those decimals */
+static const bench_market templates[] = {
+    { 0, "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
+    { 0, "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
+    { 0, "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
+    { 0, "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
+};
+static bench_market *markets;
+
 static int    stop_flag;
 static int    failed;
 static double measure_from;     /* replies are counted between the two */
 static double measure_to;
+
+static control ctl;
+
+/* what each user is given at the start */
+static const char *coins[COINS] = { "USDT", "BTC", "ETH", "BCH", "LTC" };
+static uint32_t coin_ids[COINS];        /* from asset.list */
+static const char *coin_amounts[COINS] = { "100000000", "10000", "100000", "1000000", "1000000" };
+
+static double now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+static int hist_index(double seconds)
+{
+    double ns = seconds * 1e9;
+    if (ns < 1)
+        return 0;
+    int i = (int)(log2(ns) * HIST_SUB);
+    return i < HIST_BUCKETS ? i : HIST_BUCKETS - 1;
+}
+
+/* the top of a bucket, in seconds */
+static double hist_value(int index)
+{
+    return exp2((double)(index + 1) / HIST_SUB) * 1e-9;
+}
+
+static void hist_add(histogram *h, double seconds)
+{
+    h->count[hist_index(seconds)]++;
+    h->total++;
+    h->sum += seconds;
+    if (seconds > h->max)
+        h->max = seconds;
+}
+
+static void hist_merge(histogram *to, const histogram *from)
+{
+    for (int i = 0; i < HIST_BUCKETS; i++)
+        to->count[i] += from->count[i];
+    to->total += from->total;
+    to->sum += from->sum;
+    if (from->max > to->max)
+        to->max = from->max;
+}
+
+static double hist_percentile(const histogram *h, double p)
+{
+    uint64_t want = (uint64_t)((double)h->total * p);
+    uint64_t seen = 0;
+    for (int i = 0; i < HIST_BUCKETS; i++) {
+        seen += h->count[i];
+        if (seen > want)
+            return hist_value(i) < h->max ? hist_value(i) : h->max;
+    }
+    return h->max;
+}
 
 static void fail(const char *what)
 {
@@ -687,28 +715,6 @@ static void *worker_main(void *arg)
  * The main thread: funds the users, waits for the test, then asks for the
  * books, with a client of its own.
  */
-
-enum { PHASE_IDS = 1, PHASE_FUND, PHASE_STATUS };
-
-typedef struct control {
-    rpc_clt *clt;
-    int      phase;
-    uint32_t sent;
-    uint32_t done;
-    uint32_t total;
-    uint32_t errors;
-    uint64_t business;
-    uint64_t resting;
-} control;
-
-static control ctl;
-
-# define COINS          5
-# define FUND_WINDOW    1000
-
-static const char *coins[COINS] = { "USDT", "BTC", "ETH", "BCH", "LTC" };
-static uint32_t coin_ids[COINS];        /* from asset.list */
-static const char *coin_amounts[COINS] = { "100000000", "10000", "100000", "1000000", "1000000" };
 
 static void send_control(uint32_t command, const char *body)
 {

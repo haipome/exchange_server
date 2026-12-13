@@ -35,8 +35,6 @@
 # include "ut_log.h"
 # include "ut_misc.h"
 
-uint64_t binlog_index;
-
 # define RECORD_HEAD    8           /* size and crc32 */
 # define RECORD_MAX     1024        /* the biggest record, with room */
 # define BUF_INIT       (64 << 10)
@@ -47,12 +45,58 @@ typedef struct binlog_buf {
     size_t cap;
 } binlog_buf;
 
-/* the buffer of a writer thread, and its number */
+/* a file of the binlog */
+typedef struct file_info {
+    uint64_t start;         /* the sequence number of its first record */
+    char     path[1400];
+} file_info;
+
+/* the records of a writer for a round, handed to the thread of the binlog */
+typedef struct batch_task {
+    int      writer;
+    bool     final;
+    uint64_t round;
+    uint64_t watermark;
+    binlog_buf *buf;
+} batch_task;
+
+typedef struct batch_node {
+    batch_task task;
+    struct batch_node *next;
+} batch_node;
+
+/* the last sequence number given, see me_binlog.h */
+uint64_t binlog_index;
+
+/* the writers: the buffer of each, and its number */
 static __thread binlog_buf *tl_buf;
 static __thread int tl_writer = -1;
 
 /* records are kept from init_binlog on */
 static bool active;
+
+/* the directory of the files */
+static char binlog_dir[1100];
+
+/* the thread of the binlog */
+static nw_exe      *exe;
+static batch_node **queue_head;     /* a queue of batches for every writer */
+static batch_node **queue_tail;
+static binlog_buf   carry;          /* records above the last watermark */
+static binlog_buf   out;            /* the records of a round, to the file */
+static uint64_t     written_last;   /* the last sequence number in a file */
+static uint64_t     written_count;
+static int          fd = -1;        /* the file being written */
+static uint64_t     file_size;
+
+/*
+ * A record that can't be written (the disk, memory) leaves the binlog
+ * broken: nothing more is written, so that the files stay a whole run of
+ * records, from which a restart gets the state as it was then; and the
+ * requests that change the state are refused (binlog_broken), as they
+ * would be lost. The process is to be restarted.
+ */
+static int broken;
 
 /*
  * Records.
@@ -388,13 +432,6 @@ int binlog_apply(uint8_t type, void *p, size_t left)
  * The files.
  */
 
-static char binlog_dir[1100];
-
-typedef struct file_info {
-    uint64_t start;
-    char     path[1400];
-} file_info;
-
 static int file_compare(const void *a, const void *b)
 {
     uint64_t x = ((const file_info *)a)->start, y = ((const file_info *)b)->start;
@@ -605,35 +642,7 @@ int64_t binlog_replay(uint64_t from)
  * The thread of the binlog: batches of the writers, merged and written.
  */
 
-typedef struct batch_task {
-    int      writer;
-    bool     final;
-    uint64_t round;
-    uint64_t watermark;
-    binlog_buf *buf;
-} batch_task;
-
-typedef struct batch_node {
-    batch_task task;
-    struct batch_node *next;
-} batch_node;
-
-static nw_exe      *exe;
-static batch_node **queue_head;     /* a queue of batches for every writer */
-static batch_node **queue_tail;
-static binlog_buf   carry;          /* records above the last watermark */
-static binlog_buf   out;
-static uint64_t     written_last;   /* the last sequence number in a file */
-
-/*
- * A record that can't be written (the disk, memory) leaves the binlog
- * broken: nothing more is written, so that the files stay a whole run of
- * records, from which a restart gets the state as it was then; and the
- * requests that change the state are refused (binlog_broken), as they
- * would be lost. The process is to be restarted.
- */
-static int broken;
-
+/* a record can't be written: the binlog is broken, see `broken` */
 static void break_binlog(const char *why)
 {
     if (__atomic_exchange_n(&broken, 1, __ATOMIC_SEQ_CST) == 0)
@@ -645,9 +654,6 @@ bool binlog_broken(void)
 {
     return __atomic_load_n(&broken, __ATOMIC_SEQ_CST);
 }
-static uint64_t     written_count;
-static int          fd = -1;
-static uint64_t     file_size;
 
 static int open_file(uint64_t start)
 {
