@@ -15,6 +15,14 @@
 # include "ut_misc.h"
 # include "ut_log.h"
 
+/* the freed orders a thread keeps for its next ones, see order_alloc. Not
+ * in an ASan build, which is to see every use of a freed order */
+# if defined(__SANITIZE_ADDRESS__)
+#  define ORDER_CACHE_MAX   0
+# else
+#  define ORDER_CACHE_MAX   65536
+# endif
+
 /* how a trade changes a balance, see settle */
 typedef enum settle_op {
     SETTLE_ADD,
@@ -39,8 +47,54 @@ typedef struct trade_info {
     const asset_t *bid_fee_asset;
 } trade_info;
 
+/* a freed order in the cache: the list goes through its first bytes */
+typedef struct cached_order {
+    struct cached_order *next;
+} cached_order;
+
 uint64_t order_id_last;
 uint64_t trade_id_last;
+
+static __thread cached_order *tl_cache;
+static __thread uint32_t      tl_cache_count;
+
+/*
+ * The memory of orders. An order is freed by whichever writer finishes it,
+ * often not the one that made it (a maker, by the writer of the taker): the
+ * caches of the threads lend to each other that way, each one bounded.
+ */
+
+static order_t *order_alloc(void)
+{
+    cached_order *c = tl_cache;
+    if (c == NULL)
+        return malloc(sizeof(order_t));
+    tl_cache = c->next;
+    tl_cache_count--;
+    return (order_t *)c;
+}
+
+static void order_free(order_t *o)
+{
+    if (tl_cache_count == ORDER_CACHE_MAX) {       /* full, never past it */
+        free(o);
+        return;
+    }
+    cached_order *c = (cached_order *)o;
+    c->next = tl_cache;
+    tl_cache = c;
+    tl_cache_count++;
+}
+
+void order_cache_release(void)
+{
+    while (tl_cache) {
+        cached_order *next = tl_cache->next;
+        free(tl_cache);
+        tl_cache = next;
+    }
+    tl_cache_count = 0;
+}
 
 /*
  * The book.
@@ -203,7 +257,7 @@ static void finish_order(market_t *m, order_t *o, bool in_book)
     unfreeze_left(o);
     if (!dec_is_zero(o->filled_stock))
         message_order(o);
-    free(o);
+    order_free(o);
 }
 
 /*
@@ -445,7 +499,7 @@ int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     if (ret < 0)
         return ERR_INTERNAL;
 
-    order_t *o = calloc(1, sizeof(order_t));
+    order_t *o = order_alloc();
     if (o == NULL) {
         if (balance_lock_write(&u, user_id) == 0) {
             balance_unfreeze(&u, asset, frozen);
@@ -453,6 +507,7 @@ int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
         }
         return ERR_INTERNAL;
     }
+    memset(o, 0, sizeof(order_t));
     double now = current_timestamp();
     o->id = __atomic_add_fetch(&order_id_last, 1, __ATOMIC_RELAXED);
     o->market = m;
@@ -576,12 +631,12 @@ int order_restore(const order_t *order)
         o->stock_fee = order->stock_fee;
         o->update_time = order->update_time;
     } else {
-        order_t *o = malloc(sizeof(order_t));
+        order_t *o = order_alloc();
         if (o == NULL)
             return -1;
         *o = *order;
         if (book_insert(m, o) < 0) {
-            free(o);
+            order_free(o);
             return -1;
         }
     }
@@ -597,7 +652,7 @@ int order_restore_delete(market_t *m, uint64_t order_id)
         return 0;
     order_t *o = e->val;
     book_remove(m, o);
-    free(o);
+    order_free(o);
     return 0;
 }
 

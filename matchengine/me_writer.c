@@ -137,6 +137,7 @@ static int on_writer_start(nw_exe *exe)
 
 static void on_writer_stop(nw_exe *exe)
 {
+    order_cache_release();
     binlog_thread_fini();
 }
 
