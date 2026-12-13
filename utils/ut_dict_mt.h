@@ -8,7 +8,6 @@
 # include <stdint.h>
 # include <stddef.h>
 # include <stdbool.h>
-# include <pthread.h>
 
 # include "ut_dict.h"
 # include "ut_rwlock.h"
@@ -16,7 +15,8 @@
 /*
  * Two kinds of locks: one for the table, held for moments, to find an entry
  * or to link and unlink one; and one on every entry, held by the caller for
- * as long as it works on the value.
+ * as long as it works on the value. Both are ut_rwlock: they spin a while
+ * before they sleep.
  *
  * The rule that keeps it free of deadlocks and of convoys: no thread waits
  * for an entry lock while it holds the table lock. A lookup finds the
@@ -59,7 +59,7 @@ typedef struct dict_mt_t {
     uint32_t size;
     uint32_t mask;
     uint32_t used;              /* read it with dict_mt_size() */
-    pthread_rwlock_t lock;
+    rwlock_t lock;             /* the table lock, ut_rwlock too */
 } dict_mt_t;
 
 /* lives on the stack of the caller, see dict_mt_iter_init() */

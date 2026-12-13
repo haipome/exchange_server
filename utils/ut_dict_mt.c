@@ -8,15 +8,6 @@
 
 # include "ut_dict_mt.h"
 
-static void table_lock_init(pthread_rwlock_t *lock)
-{
-    pthread_rwlockattr_t attr;
-    pthread_rwlockattr_init(&attr);
-    pthread_rwlockattr_setkind_np(&attr, PTHREAD_RWLOCK_PREFER_WRITER_NONRECURSIVE_NP);
-    pthread_rwlock_init(lock, &attr);
-    pthread_rwlockattr_destroy(&attr);
-}
-
 static uint32_t next_power(uint32_t size)
 {
     uint32_t n = 4;
@@ -184,7 +175,7 @@ dict_mt_t *dict_mt_create(const dict_types *type, uint32_t init_size)
         free(dt);
         return NULL;
     }
-    table_lock_init(&dt->lock);
+    rwlock_init(&dt->lock);
     return dt;
 }
 
@@ -200,7 +191,6 @@ void dict_mt_release(dict_mt_t *dt)
             entry = next;
         }
     }
-    pthread_rwlock_destroy(&dt->lock);
     free(dt->table);
     free(dt);
 }
@@ -213,9 +203,9 @@ size_t dict_mt_size(dict_mt_t *dt)
 bool dict_mt_exist(dict_mt_t *dt, const void *key)
 {
     uint32_t hash = dt->type.hash_function(key);
-    pthread_rwlock_rdlock(&dt->lock);
+    rwlock_rdlock(&dt->lock);
     bool found = find(dt, key, hash) != NULL;
-    pthread_rwlock_unlock(&dt->lock);
+    rwlock_unlock(&dt->lock);
     return found;
 }
 
@@ -223,11 +213,11 @@ bool dict_mt_exist(dict_mt_t *dt, const void *key)
 static dict_mt_entry *get_locked(dict_mt_t *dt, const void *key, bool write)
 {
     uint32_t hash = dt->type.hash_function(key);
-    pthread_rwlock_rdlock(&dt->lock);
+    rwlock_rdlock(&dt->lock);
     dict_mt_entry *entry = find(dt, key, hash);
     if (entry)
         pin(entry);
-    pthread_rwlock_unlock(&dt->lock);
+    rwlock_unlock(&dt->lock);
     if (entry == NULL)
         return NULL;
 
@@ -269,15 +259,15 @@ int dict_mt_add(dict_mt_t *dt, void *key, void *val)
     if (entry == NULL)
         return -1;
 
-    pthread_rwlock_wrlock(&dt->lock);
+    rwlock_wrlock(&dt->lock);
     if (find(dt, key, hash) != NULL) {
         /* added by another thread in between */
-        pthread_rwlock_unlock(&dt->lock);
+        rwlock_unlock(&dt->lock);
         discard_entry(dt, entry);
         return 1;
     }
     link_entry(dt, entry);
-    pthread_rwlock_unlock(&dt->lock);
+    rwlock_unlock(&dt->lock);
     unpin(dt, entry);           /* the pin of new_entry(): not held */
     return 0;
 }
@@ -299,16 +289,16 @@ dict_mt_entry *dict_mt_add_wlock(dict_mt_t *dt, void *key, void *val, bool *exis
         /* locked before anyone can see it: nobody waits on it here */
         rwlock_wrlock(&fresh->lock);
 
-        pthread_rwlock_wrlock(&dt->lock);
+        rwlock_wrlock(&dt->lock);
         if (find(dt, key, hash) != NULL) {
             /* added by another thread in between: take that one */
-            pthread_rwlock_unlock(&dt->lock);
+            rwlock_unlock(&dt->lock);
             rwlock_unlock(&fresh->lock);
             discard_entry(dt, fresh);
             continue;
         }
         link_entry(dt, fresh);
-        pthread_rwlock_unlock(&dt->lock);
+        rwlock_unlock(&dt->lock);
         if (exist)
             *exist = false;
         return fresh;           /* the pin of new_entry() is the caller's */
@@ -318,15 +308,15 @@ dict_mt_entry *dict_mt_add_wlock(dict_mt_t *dt, void *key, void *val, bool *exis
 int dict_mt_delete(dict_mt_t *dt, const void *key)
 {
     uint32_t hash = dt->type.hash_function(key);
-    pthread_rwlock_wrlock(&dt->lock);
+    rwlock_wrlock(&dt->lock);
     dict_mt_entry *entry = find(dt, key, hash);
     if (entry == NULL) {
-        pthread_rwlock_unlock(&dt->lock);
+        rwlock_unlock(&dt->lock);
         return 0;
     }
     pin(entry);
     unlink_entry(dt, entry);
-    pthread_rwlock_unlock(&dt->lock);
+    rwlock_unlock(&dt->lock);
     unpin(dt, entry);           /* frees it, unless someone holds it */
     return 1;
 }
@@ -335,10 +325,10 @@ void dict_mt_delete_locked(dict_mt_t *dt, dict_mt_entry *entry)
 {
     /* the entry lock is held and the table lock taken after it: allowed,
      * since no thread waits for an entry while it holds the table */
-    pthread_rwlock_wrlock(&dt->lock);
+    rwlock_wrlock(&dt->lock);
     if (!is_deleted(entry))
         unlink_entry(dt, entry);
-    pthread_rwlock_unlock(&dt->lock);
+    rwlock_unlock(&dt->lock);
     dict_mt_restore(dt, entry);
 }
 
@@ -361,12 +351,12 @@ int dict_mt_iter_init(dict_mt_iterator *iter, dict_mt_t *dt, bool write)
     iter->dt = dt;
     iter->write = write;
 
-    pthread_rwlock_rdlock(&dt->lock);
+    rwlock_rdlock(&dt->lock);
     size_t n = dt->used;
     if (n > 0) {
         iter->items = malloc(n * sizeof(dict_mt_entry *));
         if (iter->items == NULL) {
-            pthread_rwlock_unlock(&dt->lock);
+            rwlock_unlock(&dt->lock);
             return -1;
         }
         for (uint32_t i = 0; i < dt->size; i++) {
@@ -376,7 +366,7 @@ int dict_mt_iter_init(dict_mt_iterator *iter, dict_mt_t *dt, bool write)
             }
         }
     }
-    pthread_rwlock_unlock(&dt->lock);
+    rwlock_unlock(&dt->lock);
     return 0;
 }
 

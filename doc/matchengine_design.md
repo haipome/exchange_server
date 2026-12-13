@@ -37,7 +37,7 @@ exchange_server/
 │   ├── ut_define.h         各服务共用：rpc 命令号、错误码、公共常量
 │   ├── ut_dec.c/.h         int64 定点数（sdec 的副本）
 │   ├── ut_skiplist.c/.h    跳表，订单簿用
-│   ├── ut_rwlock.c/.h      读写锁：先自旋再 futex 睡眠，写优先；市场锁和 ut_dict_mt 的条目锁用
+│   ├── ut_rwlock.c/.h      读写锁：先自旋再 futex 睡眠，写优先；市场锁和 ut_dict_mt 的表锁、条目锁用
 │   ├── ut_rpc*.c/.h        rpc 协议、服务端、客户端（haipome/asnw 的 rpc/ 目录）
 │   └── ...                 字典、链表、JSON、日志、配置、打包、crc32、崩溃信号处理
 ├── matchengine/
@@ -122,7 +122,7 @@ exchange_server/
 | `svr.thread_count` | IO 线程数 |
 | `writer_num`、`reader_num` | 写线程数、读线程数，各 1 到 256 |
 | `writer_queue` | 每个写线程、读线程的任务队列字节数 |
-| `lock_spin_us` | 市场锁、用户资产锁、业务 id 的条目锁被占用时，先自旋这么久（微秒）再睡眠；0 表示直接睡眠 |
+| `lock_spin_us` | 市场锁和 `ut_dict_mt` 的锁（用户资产、业务 id）被占用时，先自旋这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `worker_spin_us` | 写线程、读线程的队列空了以后，先空转这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `rpc_checksum` | 回包是否带 crc32。请求带了 crc32 的照样校验，没带的不校验 |
 | `depth_refresh_ms`、`depth_max_orders` | 深度快照最多每隔多少毫秒重新生成一次，每边最多由多少张订单生成（第 13 节） |
@@ -318,7 +318,7 @@ typedef struct order_t {
 
 `ut_dict_mt` 查找时先 pin 住条目、放开表锁，再等条目锁，不会出现"持着表锁等条目锁"。
 
-**市场锁和 `ut_dict_mt` 的条目锁（用户资产锁、业务 id）都是 `ut_rwlock`，`ut_dict_mt` 的表锁是写优先的 `pthread_rwlock`：**
+**市场锁和 `ut_dict_mt` 的锁（表锁，以及用户资产、业务 id 的条目锁）都是 `ut_rwlock`：**
 
 - 抢不到时先自旋（只读检查锁状态，空闲了才 CAS），超过 `lock_spin_us` 才用 futex 睡眠。
 - 写优先：有写者在等时，新来的读者也等；解锁时先唤醒睡眠的写者。写者持续到来时读者可能饿死。
