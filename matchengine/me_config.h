@@ -22,7 +22,7 @@ typedef struct me_settings {
     int             writer_num;         /* writer threads, a user goes to user_id % writer_num */
     int             reader_num;
     uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
-    int             lock_spin_us;       /* a thread spins this long on a taken market lock, then sleeps */
+    int             lock_spin_us;       /* a thread spins this long on a taken lock (market, user), then sleeps */
     int             worker_spin_us;     /* a writer or reader looks at its empty queue this long, then sleeps */
     bool            rpc_checksum;       /* replies carry a crc32 (requests are checked when they carry one) */
     int             depth_refresh_ms;   /* a depth snapshot is made again this often at most */

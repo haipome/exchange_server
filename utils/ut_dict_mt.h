@@ -11,6 +11,7 @@
 # include <pthread.h>
 
 # include "ut_dict.h"
+# include "ut_rwlock.h"
 
 /*
  * Two kinds of locks: one for the table, held for moments, to find an entry
@@ -48,7 +49,7 @@ typedef struct dict_mt_entry {
     uint32_t hash;
     int refs;                   /* the table while linked, and the pins: atomic */
     int deleted;                /* atomic */
-    pthread_rwlock_t lock;
+    rwlock_t lock;              /* ut_rwlock: held for moments, spins before it sleeps */
 } dict_mt_entry;
 
 /* the fields are for reading only */

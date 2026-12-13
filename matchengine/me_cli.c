@@ -41,7 +41,7 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     nw_cli_printf(ses, "queues: writers %u, readers %u\n", writer_pending(), reader_pending());
     uint64_t waits, sleeps;
     rwlock_stats(&waits, &sleeps);
-    nw_cli_printf(ses, "market locks: %"PRIu64" waits, %"PRIu64" of them slept\n", waits, sleeps);
+    nw_cli_printf(ses, "locks (markets, balances, business ids): %"PRIu64" waits, %"PRIu64" of them slept\n", waits, sleeps);
     nw_cli_printf(ses, "messages dropped: %"PRIu64"\n", message_dropped());
     nw_cli_printf(ses, "special fees: %zu\n", fee_special_count());
 }
