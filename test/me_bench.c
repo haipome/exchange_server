@@ -25,6 +25,11 @@
  *     -D, --depth-other N      the same for the markets but the first (--depth)
  *     -H, --hot PCT            percent of the orders on the first market, the
  *                              rest even on the others (-1: all even)
+ *     -Z, --zipf S             orders spread on the markets by Zipf's law:
+ *                              market k (from 0) has a share as 1 / (k + 1)^S,
+ *                              and keeps a depth from --depth (the first) down
+ *                              toward --depth-other by the same weight (0: off;
+ *                              --hot is then not used)
  *     -S, --sweep N            orders that cross are N times bigger: each
  *                              takes about N resting orders (1)
  *     -C, --checksum           send packets with a checksum (off: the server
@@ -112,6 +117,7 @@ typedef struct bench_opts {
     int         depth;
     int         depth_other;
     int         hot;
+    double      zipf;
     int         sweep;
     bool        checksum;
 } bench_opts;
@@ -127,6 +133,8 @@ typedef struct bench_market {
     int      prec;
     unsigned amin;
     unsigned amax;
+    int      depth;         /* resting orders kept on a side, of all connections */
+    double   share_end;     /* with --zipf: the share of the markets up to this one */
 } bench_market;
 
 /*
@@ -246,12 +254,12 @@ static bench_opts opts = {
 };
 
 /* markets: middle price in cents, amount decimals, amount range in units
- * of those decimals */
+ * of those decimals; the depth and the share are set by make_markets */
 static const bench_market templates[] = {
-    { 0, "BTCUSDT", 5000000, 6, 1000, 9999 },     /* 0.001 .. 0.01 BTC at 50000 */
-    { 0, "ETHUSDT",  300000, 5, 1000, 9999 },     /* 0.01 .. 0.1 ETH at 3000 */
-    { 0, "BCHUSDT",   40000, 4, 1000, 9999 },     /* 0.1 .. 1 BCH at 400 */
-    { 0, "LTCUSDT",    8000, 3,  500, 5000 },     /* 0.5 .. 5 LTC at 80 */
+    { 0, "BTCUSDT", 5000000, 6, 1000, 9999, 0, 0 },     /* 0.001 .. 0.01 BTC at 50000 */
+    { 0, "ETHUSDT",  300000, 5, 1000, 9999, 0, 0 },     /* 0.01 .. 0.1 ETH at 3000 */
+    { 0, "BCHUSDT",   40000, 4, 1000, 9999, 0, 0 },     /* 0.1 .. 1 BCH at 400 */
+    { 0, "LTCUSDT",    8000, 3,  500, 5000, 0, 0 },     /* 0.5 .. 5 LTC at 80 */
 };
 static bench_market *markets;
 
@@ -344,8 +352,26 @@ static uint32_t rnd(uint64_t *s)
  * What to ask next.
  */
 
+/* with --zipf: the first market whose share_end is past a random point */
+static uint32_t pick_zipf_market(uint64_t *seed)
+{
+    double point = (double)rnd(seed) / 4294967296.0;
+    uint32_t lo = 0;
+    uint32_t hi = (uint32_t)opts.markets - 1;
+    while (lo < hi) {
+        uint32_t mid = (lo + hi) / 2;
+        if (markets[mid].share_end > point)
+            hi = mid;
+        else
+            lo = mid + 1;
+    }
+    return lo;
+}
+
 static uint32_t pick_market(uint64_t *seed)
 {
+    if (opts.zipf > 0)
+        return pick_zipf_market(seed);
     if (opts.hot < 0 || opts.markets == 1)
         return rnd(seed) % (uint32_t)opts.markets;
     if (rnd(seed) % 100 < (uint32_t)opts.hot)
@@ -356,8 +382,8 @@ static uint32_t pick_market(uint64_t *seed)
 /* the resting orders a connection keeps on a side of a market */
 static size_t share_of(uint32_t market)
 {
-    int depth = market == 0 ? opts.depth : opts.depth_other;
-    return ((size_t)depth + (size_t)opts.connections - 1) / (size_t)opts.connections;
+    size_t depth = (size_t)markets[market].depth;
+    return (depth + (size_t)opts.connections - 1) / (size_t)opts.connections;
 }
 
 static resting_list *book_of(conn *c, uint32_t market, uint32_t side)
@@ -1145,6 +1171,7 @@ static void usage(void)
         "  -d, --depth N            resting orders kept on a side of a market, with cancels (0)\n"
         "  -D, --depth-other N      the same for the markets but the first (--depth)\n"
         "  -H, --hot PCT            percent of orders on the first market (-1: all even)\n"
+        "  -Z, --zipf S             market k has a share as 1 / (k + 1)^S, depth too (0: off)\n"
         "  -S, --sweep N            orders that cross are N times bigger (1)\n"
         "  -C, --checksum           send packets with a checksum (off)\n");
 }
@@ -1166,13 +1193,14 @@ static int parse_options(int argc, char *argv[])
         { "depth",       required_argument, NULL, 'd' },
         { "depth-other", required_argument, NULL, 'D' },
         { "hot",         required_argument, NULL, 'H' },
+        { "zipf",        required_argument, NULL, 'Z' },
         { "sweep",       required_argument, NULL, 'S' },
         { "checksum",    no_argument,       NULL, 'C' },
         { "help",        no_argument,       NULL, '?' },
         { NULL, 0, NULL, 0 },
     };
     int ch;
-    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:x:m:d:D:H:S:C", longs, NULL)) != -1) {
+    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:x:m:d:D:H:Z:S:C", longs, NULL)) != -1) {
         switch (ch) {
         case 'h': opts.host = optarg; break;
         case 'p': opts.port = atoi(optarg); break;
@@ -1188,6 +1216,7 @@ static int parse_options(int argc, char *argv[])
         case 'd': opts.depth = atoi(optarg); break;
         case 'D': opts.depth_other = atoi(optarg); break;
         case 'H': opts.hot = atoi(optarg); break;
+        case 'Z': opts.zipf = atof(optarg); break;
         case 'S': opts.sweep = atoi(optarg); break;
         case 'C': opts.checksum = true; break;
         default:
@@ -1209,11 +1238,35 @@ static int parse_options(int argc, char *argv[])
         opts.warmup = opts.depth ? 2 : 0;
     if (opts.port <= 0 || opts.connections < 1 || opts.seconds <= 0 || opts.window < 1 || opts.users < 1 ||
             opts.cross > 100 || opts.markets < 1 || opts.markets > 4096 || opts.depth < 0 || opts.hot > 100 ||
-            opts.sweep < 1 || opts.rate < 0) {
+            opts.zipf < 0 || opts.sweep < 1 || opts.rate < 0) {
         fprintf(stderr, "me_bench: an option is out of range\n");
         return -1;
     }
     return 0;
+}
+
+/* with --zipf: the share and the depth of each market by its weight
+ * 1 / (k + 1)^S, the first market's being 1 */
+static void spread_zipf(void)
+{
+    double sum = 0;
+    for (int k = 0; k < opts.markets; k++)
+        sum += 1.0 / pow(k + 1, opts.zipf);
+
+    double end = 0;
+    for (int k = 0; k < opts.markets; k++) {
+        double weight = 1.0 / pow(k + 1, opts.zipf);
+        end += weight / sum;
+        markets[k].share_end = end;
+        markets[k].depth = opts.depth_other + (int)((opts.depth - opts.depth_other) * weight);
+    }
+    markets[opts.markets - 1].share_end = 1.0;
+
+    int top5 = opts.markets < 5 ? opts.markets : 5;
+    int top10 = opts.markets < 10 ? opts.markets : 10;
+    printf("zipf %.2f: the first market has %.1f%% of the orders, the first 5 %.1f%%, the first 10 %.1f%%\n",
+            opts.zipf, markets[0].share_end * 100, markets[top5 - 1].share_end * 100,
+            markets[top10 - 1].share_end * 100);
 }
 
 static int make_markets(void)
@@ -1225,7 +1278,13 @@ static int make_markets(void)
         markets[k] = templates[k % 4];
         if (k >= 4)
             snprintf(markets[k].name, sizeof(markets[k].name), "%s%d", templates[k % 4].name, k);
+        if (k == 0)
+            markets[k].depth = opts.depth;
+        else
+            markets[k].depth = opts.depth_other;
     }
+    if (opts.zipf > 0)
+        spread_zipf();
     return 0;
 }
 
