@@ -19,6 +19,7 @@
 # define CMD_ORDER_DEPTH            205
 # define CMD_ORDER_PENDING          206
 # define CMD_ORDER_PENDING_DETAIL   207
+# define CMD_DEPTH_NOTIFY           208 /* pushed by the server: the depth of markets is new */
 
 # define CMD_MARKET_LIST            301
 # define CMD_MARKET_STATUS          303

@@ -24,7 +24,7 @@ make TSAN=1     # ThreadSanitizer
 
 | 文件 | 内容 |
 |------|------|
-| `config.json` | 日志、rpc 服务、cli、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、数据目录、binlog 和快照参数 |
+| `config.json` | 日志、rpc 服务、cli、深度通知服务（`depth_notify`）和深度周期（`depth_interval_ms`）、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、数据目录、binlog 和快照参数 |
 | `assets.json` | 资产：`id`、`name`、`prec`（0 到 18） |
 | `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数） |
 | `fee.json` | 特殊费率：`user_id`、`taker`、`maker`；不在表里的用户用默认费率 |
@@ -52,10 +52,18 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 
 - 请求里资产和市场一律用 id（整数），id 在 `assets.json`、`markets.json` 里配置，`asset.list`、`market.list` 可以查到。
 - 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。
-- `order.depth` 读的是深度快照，最多晚 `depth_refresh_ms` 毫秒（默认 5）；`interval` 是合并的价格步长，比如 `"10"`；带上次回包里的 `version`，订单簿没变时只回 `{"version", "time", "unchanged": true}`。
+- `order.depth` 读的是深度快照，每个市场每 `depth_interval_ms` 毫秒（默认 200）更新一次，订单簿变了才更新；`interval` 是合并的价格步长，比如 `"10"`；带上次回包里的 `version`，订单簿没变时只回 `{"version", "time", "unchanged": true}`。
 - 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
 - `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
 - 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
+
+## 深度通知
+
+深度通知端口（`depth_notify`，默认 7318）用同样的 rpc 协议。连上后不用发请求，只发心跳；发来别的请求，连接会被断开。
+
+- 某个市场的深度快照更新后，撮合引擎发一个推送包：命令 208，类型 push（2），body 是 `[[market_id, version, time], ...]`，一个包可以有多个市场。订单簿没变的市场不通知。
+- 收到通知后按需调用 `order.depth`。回包的 `version` 等于通知里的版本，就是通知说的那一份；更大说明已经有了下一份，等下一条通知。
+- 连接跟不上（待发数据超过 `buf_limit`）会被断开。连上和重连后，先查一遍所有关心的市场，再按通知更新。
 
 ## 回包和输出的字段
 
@@ -125,7 +133,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 
 | 命令 | 作用 |
 |------|------|
-| `status` | 用户数、挂单数、binlog 序号、队列长度、丢弃的输出事件 |
+| `status` | 用户数、挂单数、binlog 序号、队列长度、深度快照数和通知连接数、丢弃的输出事件 |
 | `market` / `market suspend <id 或名字>` / `market resume <id 或名字>` | 查看、暂停、恢复市场 |
 | `fee reload` / `fee show <user_id>` | 重新加载 fee.json、查看用户的费率 |
 | `snapshot` | 立即做一次快照 |

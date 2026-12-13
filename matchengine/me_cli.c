@@ -9,6 +9,7 @@
 # include <inttypes.h>
 
 # include "me_cli.h"
+# include "me_depth.h"
 # include "me_config.h"
 # include "me_balance.h"
 # include "me_binlog.h"
@@ -42,6 +43,10 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     uint64_t waits, sleeps;
     rwlock_stats(&waits, &sleeps);
     nw_cli_printf(ses, "locks (markets, balances, business ids): %"PRIu64" waits, %"PRIu64" of them slept\n", waits, sleeps);
+    uint64_t made;
+    uint32_t connections;
+    depth_stats(&made, &connections);
+    nw_cli_printf(ses, "depth: %"PRIu64" snapshots made, %u connections told of them\n", made, connections);
     nw_cli_printf(ses, "messages dropped: %"PRIu64"\n", message_dropped());
     nw_cli_printf(ses, "special fees: %zu\n", fee_special_count());
 }

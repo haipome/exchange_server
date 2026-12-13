@@ -23,6 +23,7 @@
 # include "me_balance.h"
 # include "me_binlog.h"
 # include "me_cli.h"
+# include "me_depth.h"
 # include "me_fee.h"
 # include "me_funds.h"
 # include "me_market.h"
@@ -129,6 +130,8 @@ int main(int argc, char *argv[])
         return fail("the readers can't be started");
     if (init_snapshot() < 0)
         return fail("the snapshots can't be started");
+    if (init_depth() < 0)
+        return fail("the depth can't be started");
     if (init_server() < 0)
         return fail("rpc can't listen");
     if (init_cli() < 0)
@@ -152,6 +155,7 @@ int main(int argc, char *argv[])
      * round written; then the output and the server */
     stop_server();              /* every request taken is in a queue: the final round comes after */
     fini_cli();
+    fini_depth();
     writer_flush_round(true);
     fini_reader();
     fini_writer();

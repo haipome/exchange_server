@@ -14,13 +14,19 @@
     "cli": {
         "bind": "tcp@127.0.0.1:7317"
     },
+    "depth_notify": {
+        "bind": "tcp@0.0.0.0:7318",
+        "max_pkg_size": 65536,
+        "buf_limit": 64,
+        "heartbeat_timeout": 10
+    },
     "writer_num": 4,
     "reader_num": 2,
     "writer_queue": 4194304,
     "lock_spin_us": 20,
     "worker_spin_us": 0,
     "rpc_checksum": false,
-    "depth_refresh_ms": 5,
+    "depth_interval_ms": 200,
     "depth_max_orders": 10000,
     "assets": "assets.json",
     "markets": "markets.json",

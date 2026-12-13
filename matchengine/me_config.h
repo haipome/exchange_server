@@ -18,6 +18,7 @@ typedef struct me_settings {
     log_cfg         log;
     rpc_svr_cfg     svr;
     nw_cli_cfg      cli;
+    rpc_svr_cfg     depth_notify;       /* tells of new depth snapshots, on the depth thread: no thread_count */
 
     int             writer_num;         /* writer threads, a user goes to user_id % writer_num */
     int             reader_num;
@@ -25,7 +26,7 @@ typedef struct me_settings {
     int             lock_spin_us;       /* a thread spins this long on a taken lock (market, balances, business ids), then sleeps */
     int             worker_spin_us;     /* a writer or reader looks at its empty queue this long, then sleeps */
     bool            rpc_checksum;       /* replies carry a crc32 (requests are checked when they carry one) */
-    int             depth_refresh_ms;   /* a depth snapshot is made again this often at most */
+    int             depth_interval_ms;  /* the depth of a market whose book changed is made again this often */
     int             depth_max_orders;   /* orders of a side a depth snapshot is made of, at most */
 
     /* the other files, relative to the directory of the main one */

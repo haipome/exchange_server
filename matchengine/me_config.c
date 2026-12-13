@@ -10,6 +10,7 @@
 # include <limits.h>
 
 # include "me_config.h"
+# include "me_depth.h"
 # include "ut_misc.h"
 
 me_settings settings;
@@ -44,13 +45,14 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(load_cfg_log(root, "log", &settings.log));
     ERR_RET_LN(load_cfg_rpc_svr(root, "svr", &settings.svr));
     ERR_RET_LN(load_cfg_cli(root, "cli", &settings.cli));
+    ERR_RET_LN(load_cfg_rpc_svr(root, "depth_notify", &settings.depth_notify));
     ERR_RET_LN(read_cfg_int(root, "writer_num", &settings.writer_num, false, 4));
     ERR_RET_LN(read_cfg_int(root, "reader_num", &settings.reader_num, false, 2));
     ERR_RET_LN(read_cfg_uint32(root, "writer_queue", &settings.writer_queue, false, 4 << 20));
     ERR_RET_LN(read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20));
     ERR_RET_LN(read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0));
     ERR_RET_LN(read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false));
-    ERR_RET_LN(read_cfg_int(root, "depth_refresh_ms", &settings.depth_refresh_ms, false, 5));
+    ERR_RET_LN(read_cfg_int(root, "depth_interval_ms", &settings.depth_interval_ms, false, 200));
     ERR_RET_LN(read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 10000));
     ERR_RET_LN(read_cfg_str(root, "assets", assets, false, "assets.json"));
     ERR_RET_LN(read_cfg_str(root, "markets", markets, false, "markets.json"));
@@ -94,9 +96,21 @@ int init_config(const char *path)
         fprintf(stderr, "config: lock_spin_us is 0 to 10000, worker_spin_us 0 to 1000000\n");
         goto out;
     }
-    if (settings.depth_refresh_ms < 0 || settings.depth_refresh_ms > 10000 ||
-            settings.depth_max_orders < 100 || settings.depth_max_orders > 1000000) {
-        fprintf(stderr, "config: depth_refresh_ms is 0 to 10000, depth_max_orders 100 to 1000000\n");
+    if (settings.depth_interval_ms < 20 || settings.depth_interval_ms > 10000 ||
+            settings.depth_interval_ms % DEPTH_TICK_MS != 0) {
+        fprintf(stderr, "config: depth_interval_ms is 20 to 10000, a multiple of %d\n", DEPTH_TICK_MS);
+        goto out;
+    }
+    if (settings.depth_max_orders < 100 || settings.depth_max_orders > 1000000) {
+        fprintf(stderr, "config: depth_max_orders is 100 to 1000000\n");
+        goto out;
+    }
+    if (settings.depth_notify.thread_count != 0) {
+        fprintf(stderr, "config: depth_notify.thread_count: 0, the server runs on the depth thread\n");
+        goto out;
+    }
+    if (settings.depth_notify.buf_limit == 0) {
+        fprintf(stderr, "config: depth_notify.buf_limit: at least 1, a connection that falls behind is closed\n");
         goto out;
     }
     if (settings.svr.thread_count == 0) {

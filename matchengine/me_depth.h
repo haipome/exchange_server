@@ -1,13 +1,23 @@
 /*
- * The depth of a market, served without its lock.
+ * The depth of a market, served without its lock, and the notification
+ * of its changes.
  *
  * A snapshot is the book in short: the price levels of each side, best
- * first, made of the first depth_max_orders orders of the side at most. It
- * is made by a reader, under the read lock of the market, when one is asked
- * for and the one there is older than the book (its version) and than
- * depth_refresh_ms; otherwise the one there is given. The busiest market
- * then takes its lock for the depth once in depth_refresh_ms at most, and a
- * market nobody asks about never.
+ * first, made of the first depth_max_orders orders of the side at most. The
+ * depth thread makes them, every depth_interval_ms for each market, and
+ * only for a market whose book changed (its version). The markets are
+ * spread over the interval: a tick every DEPTH_TICK_MS, and market i is
+ * looked at in the ticks of slot i % (depth_interval_ms / DEPTH_TICK_MS).
+ * So the depth of every market moves at the same pace, and whatever is
+ * asked of it in between (any interval, any limit) comes from the same
+ * snapshot.
+ *
+ * Every tick that made snapshots sends one CMD_DEPTH_NOTIFY push to all
+ * the connections of the depth_notify server: [[market_id, version,
+ * time], ...], the markets whose depth is new. Whoever wants the depth
+ * then asks for it (order.depth), with the version as told. A connection
+ * that can't take what is sent (buf_limit) is closed: after a connection,
+ * ask for the depth of all the markets, then follow the pushes.
  *
  * A snapshot is never changed once made, and is shared by counting its
  * references: depth_get gives one, depth_put gives it back.
@@ -26,6 +36,9 @@
 
 # include "me_market.h"
 
+/* the tick of the depth thread */
+# define DEPTH_TICK_MS  10
+
 /* a price level: the orders of a price added up */
 typedef struct depth_level {
     dec_t price;
@@ -35,15 +48,21 @@ typedef struct depth_level {
 typedef struct depth_snap {
     uint64_t    version;        /* of the book it was made of */
     double      time;           /* when it was made, seconds since 1970 */
-    double      made;           /* the same, on the monotonic clock (nw_loop_monotonic) */
     uint32_t    refs;
     uint32_t    nasks;
     uint32_t    nbids;
     depth_level levels[];       /* the asks, from the lowest, then the bids, from the highest */
 } depth_snap;
 
-/* a snapshot of the market, recent as said above, with a reference; NULL
- * if memory ran out. In a reader thread, holding no lock */
+/* a snapshot of every market, then the depth thread and its server. -1 on
+ * failure, said in the log */
+int init_depth(void);
+
+/* stop the depth thread and close its connections */
+void fini_depth(void);
+
+/* the snapshot of the market, with a reference. Never NULL after
+ * init_depth. Holding no lock */
 depth_snap *depth_get(market_t *m);
 void depth_put(depth_snap *s);
 
@@ -55,5 +74,8 @@ void depth_put(depth_snap *s);
  */
 size_t depth_merge(const depth_level *levels, size_t n, uint32_t side, dec_t interval,
         depth_level *out, size_t limit);
+
+/* for the status: snapshots made since the start, connections now */
+void depth_stats(uint64_t *made, uint32_t *connections);
 
 # endif

@@ -1,19 +1,45 @@
 /*
- * The depth of a market, see me_depth.h.
+ * The depth of a market, and the depth thread that makes it and tells of
+ * it: see me_depth.h.
  */
 
+# define _GNU_SOURCE
 # include <stdlib.h>
 # include <string.h>
+# include <pthread.h>
 
 # include "me_depth.h"
 # include "me_order.h"
 # include "me_config.h"
+# include "ut_define.h"
+# include "ut_json.h"
 # include "ut_misc.h"
+# include "ut_rpc_svr.h"
+# include "nw_exe.h"
 # include "nw_loop.h"
+# include "nw_timer.h"
 # include "ut_log.h"
 
-/* the snapshot there, with a reference */
-static depth_snap *current(market_t *m)
+/* the depth thread, and what lives on it */
+static nw_exe      *depth_exe;
+static rpc_svr     *notify_svr;
+static nw_timer     tick_timer;
+static double       tick_start;     /* monotonic: tick k is due at tick_start + k * DEPTH_TICK_MS */
+static uint64_t     tick_next;      /* the first tick not done yet */
+static uint32_t     slot_count;     /* depth_interval_ms / DEPTH_TICK_MS */
+static json_writer  notify_body;    /* [[market_id, version, time], ...] of a tick */
+static uint32_t     notify_count;   /* markets in notify_body */
+static depth_level *levels_buf;     /* room for 2 * depth_max_orders levels, for make() */
+
+/* for the status, read by other threads */
+static uint64_t     stat_made;
+static uint32_t     stat_connections;
+
+/*
+ * Snapshots.
+ */
+
+depth_snap *depth_get(market_t *m)
 {
     pthread_spin_lock(&m->depth_lock);
     depth_snap *s = m->depth;
@@ -60,19 +86,12 @@ static size_t levels_of(market_t *m, uint32_t side, depth_level *levels, size_t 
 }
 
 /* the levels of both sides, under the read lock, into a snapshot of their
- * size, with one reference for the caller */
+ * size, with one reference for the caller. On the depth thread, or in
+ * init_depth before it starts: levels_buf is theirs */
 static depth_snap *make(market_t *m)
 {
-    static __thread depth_level *buf;
-    static __thread size_t cap;
+    depth_level *buf = levels_buf;
     size_t max = (size_t)settings.depth_max_orders;
-    if (cap < 2 * max) {
-        depth_level *more = realloc(buf, 2 * max * sizeof(depth_level));
-        if (more == NULL)
-            return NULL;
-        buf = more;
-        cap = 2 * max;
-    }
 
     market_lock_read(m);
     uint64_t version = __atomic_load_n(&m->book_version, __ATOMIC_ACQUIRE);
@@ -85,7 +104,6 @@ static depth_snap *make(market_t *m)
         return NULL;
     s->version = version;
     s->time = current_timestamp();
-    s->made = nw_loop_monotonic();
     s->refs = 1;
     s->nasks = (uint32_t)na;
     s->nbids = (uint32_t)nb;
@@ -93,37 +111,204 @@ static depth_snap *make(market_t *m)
     return s;
 }
 
-/* put a new snapshot in place, unless one of a later book is there
- * already (another reader made one meanwhile) */
+/* put a new snapshot in place, with the reference the caller had: the
+ * depth thread is the only one that does, init_depth aside */
 static void publish(market_t *m, depth_snap *s)
 {
-    __atomic_add_fetch(&s->refs, 1, __ATOMIC_RELAXED);     /* the one of m->depth */
     pthread_spin_lock(&m->depth_lock);
     depth_snap *old = m->depth;
-    if (old && old->version >= s->version) {
-        pthread_spin_unlock(&m->depth_lock);
-        __atomic_sub_fetch(&s->refs, 1, __ATOMIC_RELAXED);
-        return;
-    }
     m->depth = s;
     pthread_spin_unlock(&m->depth_lock);
     depth_put(old);
+    __atomic_add_fetch(&stat_made, 1, __ATOMIC_RELAXED);
 }
 
-depth_snap *depth_get(market_t *m)
+/* a new snapshot of a market whose book changed since the last one, told
+ * in notify_body. Nothing if it did not change; if memory ran out, it is
+ * tried again in the next interval, the version still being older */
+static void refresh(market_t *m)
 {
-    depth_snap *s = current(m);
-    if (s) {
-        uint64_t version = __atomic_load_n(&m->book_version, __ATOMIC_ACQUIRE);
-        if (s->version == version || nw_loop_monotonic() - s->made < settings.depth_refresh_ms / 1000.0)
-            return s;
+    uint64_t version = __atomic_load_n(&m->book_version, __ATOMIC_ACQUIRE);
+    if (m->depth->version == version)
+        return;             /* m->depth is changed on this thread only */
+
+    depth_snap *s = make(m);
+    if (s == NULL) {
+        log_error("depth of %s: out of memory", m->name);
+        return;
     }
-    depth_snap *fresh = make(m);
-    if (fresh == NULL)
-        return s;           /* out of memory: the old one is better than none */
-    depth_put(s);
-    publish(m, fresh);
-    return fresh;
+    json_begin_arr(&notify_body);
+    json_put_uint(&notify_body, m->id);
+    json_put_uint(&notify_body, s->version);
+    json_put_real(&notify_body, s->time);
+    json_end_arr(&notify_body);
+    notify_count++;
+    publish(m, s);
+}
+
+/*
+ * The depth thread.
+ */
+
+static void broadcast(void)
+{
+    size_t size;
+    const char *body = json_writer_data(&notify_body, &size);
+    if (json_writer_error(&notify_body) != JSON_OK) {
+        log_error("depth notify: out of memory for %u markets", notify_count);
+        return;
+    }
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = CMD_DEPTH_NOTIFY;
+    pkg.pkg_type = RPC_PKG_TYPE_PUSH;
+    pkg.body = (void *)body;
+    pkg.body_size = (uint32_t)size;
+    if (rpc_svr_broadcast(notify_svr, &pkg) < 0)
+        log_error("depth notify: out of memory for %u markets", notify_count);
+}
+
+/* the ticks due since the last one: their markets, then one push. A tick
+ * that comes late does the ones it missed, each market once at most */
+static void on_tick(nw_timer *timer, void *privdata)
+{
+    double elapsed = nw_loop_monotonic() - tick_start;
+    uint64_t due = (uint64_t)(elapsed * 1000 / DEPTH_TICK_MS);
+    if (due < tick_next)
+        return;
+    uint64_t first = tick_next;
+    if (due - first >= slot_count)
+        first = due - slot_count + 1;
+
+    json_writer_reset(&notify_body);
+    json_begin_arr(&notify_body);
+    notify_count = 0;
+    size_t markets = market_count();
+    for (uint64_t k = first; k <= due; k++) {
+        uint32_t slot = (uint32_t)(k % slot_count);
+        for (size_t i = slot; i < markets; i += slot_count)
+            refresh(market_at(i));
+    }
+    json_end_arr(&notify_body);
+    tick_next = due + 1;
+
+    if (notify_count > 0)
+        broadcast();
+}
+
+/* the connections only listen: a request closes its connection */
+static void on_notify_recv(nw_ses *ses, rpc_pkg *pkg)
+{
+    log_warn("depth notify: command %u from %s: it takes no requests, closed", pkg->command, nw_sock_human_addr(&ses->peer_addr));
+    rpc_svr_close(notify_svr, ses->id);
+}
+
+static void on_notify_open(nw_ses *ses)
+{
+    __atomic_add_fetch(&stat_connections, 1, __ATOMIC_RELAXED);
+}
+
+static void on_notify_close(nw_ses *ses)
+{
+    __atomic_sub_fetch(&stat_connections, 1, __ATOMIC_RELAXED);
+}
+
+static void on_notify_error(nw_ses *ses, const char *msg)
+{
+    if (ses)
+        log_warn("depth notify: %s: %s", nw_sock_human_addr(&ses->peer_addr), msg);
+    else
+        log_error("depth notify: %s", msg);
+}
+
+static int on_thread_start(nw_exe *exe)
+{
+    pthread_setname_np(pthread_self(), "me_depth");
+    json_writer_init(&notify_body, 0);
+
+    rpc_svr_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_recv_pkg = on_notify_recv;
+    type.on_open = on_notify_open;
+    type.on_close = on_notify_close;
+    type.on_error_msg = on_notify_error;
+    notify_svr = rpc_svr_create(&settings.depth_notify, &type, NULL);
+    if (notify_svr == NULL) {
+        log_error("depth notify: the server can't be created");
+        return -1;
+    }
+    if (rpc_svr_start(notify_svr) < 0) {
+        log_error("depth notify: can't listen");
+        rpc_svr_release(notify_svr);
+        notify_svr = NULL;
+        return -1;
+    }
+
+    tick_start = nw_loop_monotonic();
+    tick_next = 1;
+    nw_timer_set(&tick_timer, DEPTH_TICK_MS / 1000.0, true, on_tick, NULL);
+    nw_timer_start(&tick_timer);
+    return 0;
+}
+
+/* the thread runs on its timer: no tasks are given to it */
+static void on_task(nw_exe *exe, void *data, size_t size)
+{
+}
+
+static void on_thread_stop(nw_exe *exe)
+{
+    nw_timer_stop(&tick_timer);
+    rpc_svr_release(notify_svr);
+    notify_svr = NULL;
+    json_writer_clear(&notify_body);
+}
+
+int init_depth(void)
+{
+    slot_count = (uint32_t)(settings.depth_interval_ms / DEPTH_TICK_MS);
+    levels_buf = malloc(2 * (size_t)settings.depth_max_orders * sizeof(depth_level));
+    if (levels_buf == NULL) {
+        log_error("depth: out of memory");
+        return -1;
+    }
+
+    /* the first snapshots, before any request: the depth is never missing */
+    for (size_t i = 0; i < market_count(); i++) {
+        market_t *m = market_at(i);
+        depth_snap *s = make(m);
+        if (s == NULL) {
+            log_error("depth of %s: out of memory", m->name);
+            return -1;
+        }
+        publish(m, s);
+    }
+
+    nw_exe_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_thread_start = on_thread_start;
+    type.on_task = on_task;
+    type.on_thread_stop = on_thread_stop;
+    depth_exe = nw_exe_create(NULL, &type, NULL);
+    if (depth_exe == NULL)
+        return -1;      /* said in the log, or out of memory */
+    return 0;
+}
+
+void fini_depth(void)
+{
+    if (depth_exe == NULL)
+        return;
+    nw_exe_release(depth_exe);
+    depth_exe = NULL;
+    free(levels_buf);
+    levels_buf = NULL;
+}
+
+void depth_stats(uint64_t *made, uint32_t *connections)
+{
+    *made = __atomic_load_n(&stat_made, __ATOMIC_RELAXED);
+    *connections = __atomic_load_n(&stat_connections, __ATOMIC_RELAXED);
 }
 
 size_t depth_merge(const depth_level *levels, size_t n, uint32_t side, dec_t interval,

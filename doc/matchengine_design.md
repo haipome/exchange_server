@@ -53,7 +53,7 @@ exchange_server/
 │   ├── me_funds.c/.h       充值、提现：业务 id 去重
 │   ├── me_market.c/.h      市场表：加载、按 id 和名字查找、市场锁、暂停与恢复
 │   ├── me_order.c/.h       订单和订单簿：下单、撤单、撮合、结算、查询
-│   ├── me_depth.c/.h       深度快照：按需生成、引用计数共享、按精度合并
+│   ├── me_depth.c/.h       深度线程：定时生成快照、通知下游；引用计数共享、按精度合并
 │   ├── me_server.c/.h      rpc 服务：收包、检查参数、分发、回包编码
 │   ├── me_writer.c/.h      写线程和写命令
 │   ├── me_reader.c/.h      读线程和读命令
@@ -93,13 +93,19 @@ exchange_server/
     "cli": {
         "bind": "tcp@127.0.0.1:7317"
     },
+    "depth_notify": {
+        "bind": "tcp@0.0.0.0:7318",
+        "max_pkg_size": 65536,
+        "buf_limit": 64,
+        "heartbeat_timeout": 10
+    },
     "writer_num": 4,
     "reader_num": 2,
     "writer_queue": 4194304,
     "lock_spin_us": 20,
     "worker_spin_us": 0,
     "rpc_checksum": false,
-    "depth_refresh_ms": 5,
+    "depth_interval_ms": 200,
     "depth_max_orders": 10000,
     "assets": "assets.json",
     "markets": "markets.json",
@@ -125,7 +131,9 @@ exchange_server/
 | `lock_spin_us` | 市场锁和 `ut_dict_mt` 的锁（用户资产、业务 id）被占用时，先自旋这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `worker_spin_us` | 写线程、读线程的队列空了以后，先空转这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `rpc_checksum` | 回包是否带 crc32。请求带了 crc32 的照样校验，没带的不校验 |
-| `depth_refresh_ms`、`depth_max_orders` | 深度快照最多每隔多少毫秒重新生成一次，每边最多由多少张订单生成（第 13 节） |
+| `depth_interval_ms` | 每个市场的深度快照周期，20 到 10000，必须是 10 的倍数（第 13 节） |
+| `depth_max_orders` | 每边最多由多少张订单生成快照 |
+| `depth_notify` | 深度通知服务：监听地址等，同 `svr`；不能设 `thread_count`，`buf_limit` 至少 1 |
 | `assets`、`markets`、`fee` | 其他配置文件，相对主配置所在的目录 |
 | `default_taker_fee`、`default_maker_fee` | 默认费率 |
 | `data_dir` | 数据目录：`binlog/`、`snapshot/`、`message/` |
@@ -200,6 +208,7 @@ IO 线程 × thread_count（rpc_svr + nw_hub）
 读线程 × reader_num（nw_exe）    读锁；锁内复制数据，锁外编码 JSON，自己发出回包
 binlog 线程 × 1（nw_exe）        归并各写线程的记录，写文件
 输出线程 × 1（nw_exe）           把事件编码成 JSON，写本地文件
+深度线程 × 1（nw_exe）           定时生成深度快照，运行深度通知服务（第 13 节）
 主线程                           cli；定时器：binlog 刷新、快照、业务 id 过期、旧费率表释放
 ```
 
@@ -394,6 +403,7 @@ typedef struct order_t {
 | `order.depth` | 205 | 读 |
 | `order.pending` | 206 | 读 |
 | `order.pending_detail` | 207 | 读 |
+| `depth.notify` | 208 | 推送：深度通知端口上，撮合引擎主动发出 |
 | `market.list` | 301 | IO 线程直接回答 |
 | `market.status` | 303 | 读 |
 
@@ -510,7 +520,7 @@ typedef struct order_t {
 
 | 命令 | 作用 |
 |---|---|
-| `status` | 用户数、挂单数、业务 id 数、订单号和成交号、binlog 序号（已分配和已写入）、最近的快照、队列长度、锁（市场、用户资产、业务 id）的等待和睡眠次数、丢弃的输出事件、特殊费率数 |
+| `status` | 用户数、挂单数、业务 id 数、订单号和成交号、binlog 序号（已分配和已写入）、最近的快照、队列长度、锁（市场、用户资产、业务 id）的等待和睡眠次数、生成的深度快照数和通知连接数、丢弃的输出事件、特殊费率数 |
 | `market` / `market suspend <id 或名字>` / `market resume <id 或名字>` | 查看、暂停、恢复市场（写 binlog） |
 | `fee reload` | 重新加载 fee.json |
 | `fee show <user_id>` | 查看用户当前的费率 |
@@ -521,20 +531,38 @@ typedef struct order_t {
 
 ## 13. 深度
 
-深度查询不每次拿市场锁，而是读一份只读的深度快照。
+深度由深度线程定时生成快照，查询只读快照，不拿市场锁。每个市场的深度按同一个固定周期更新，同一周期内不论按什么精度、取多少档，都来自同一份快照。
+
+**快照生成：**
 
 - 订单簿每变一次（挂单插入、移除、成交减少挂单剩余），`book_version` 在写锁内加 1。写线程只做这一次加法，不生成快照。
-- 读线程收到深度查询时，如果现有快照的版本不等于 `book_version`，并且生成至今已超过 `depth_refresh_ms`，就拿一次读锁重新生成；否则直接用现有快照。热门市场每个间隔最多拿一次读锁，没人查的市场从不生成。
+- 深度线程每 10 ms 一个 tick。周期 `depth_interval_ms`（默认 200）分成 `depth_interval_ms / 10` 个 slot，第 i 个市场属于 slot `i % slot 数`，第 k 个 tick 处理 slot `k % slot 数` 的市场。每个市场恰好每个周期处理一次，各市场的处理时刻均匀错开。
+- 处理一个市场：`book_version` 等于当前快照的版本就跳过；否则拿一次市场读锁生成新快照，换上。
+- tick 号按单调时钟计算。某次 tick 来晚了，补做落下的 slot，每个市场最多一次。
+- 启动时，恢复完成后、开始接收请求前，为所有市场各生成一份快照，所以查询时快照总是存在。
 - 快照按价格合并成档位，每边最多遍历 `depth_max_orders` 张订单；遍历到上限时，最后一档可能没加全，丢掉不给。
 - 快照生成后只读，靠引用计数共享。一把自旋锁只保护"读出指针并加引用"和"换上新快照"这两步，和市场锁无关。
-- 读线程按请求的 `interval` 再合并（卖盘向上取整到步长，买盘向下取整），截取请求的档数，在锁外生成 JSON。
-- 回包带快照的 `version`。请求带上次的版本而订单簿没有变化时，只回版本，不生成档位。版本号的初值是进程启动时的微秒数，重启后不会重复。
+
+**通知：**
+
+- 深度线程上运行一个 rpc 服务 `depth_notify`，下游（cachecenter）连上来，不需要订阅，只发心跳。
+- 一个 tick 生成了新快照，就向所有连接广播一个推送包：命令 208，类型 push，body 是 `[[market_id, version, time], ...]`，即本 tick 更新了深度的市场。订单簿没变的市场不通知。
+- 只通知、不推深度数据：不一定有人关心某个市场，一个市场又有多种精度，拉哪些由下游决定。
+- 连接发送缓冲超过 `buf_limit` 就断开，不排队。下游连上（包括重连）后，先拉一遍所有市场的深度，再按通知更新。
+- 连接上发来的请求（心跳以外）不处理，连接直接断开。
+
+**查询：**
+
+- 读线程读当前快照，按请求的 `interval` 再合并（卖盘向上取整到步长，买盘向下取整），截取请求的档数，在锁外生成 JSON。
+- 回包带快照的 `version` 和生成时间 `time`。下游收到通知后拉深度，回包的版本应该等于通知里的版本；更大说明下一份快照已经换上，丢弃这次结果，等下一条通知。
+- 请求带上次的版本而快照没有变化时，只回版本，不生成档位。版本号的初值是进程启动时的微秒数，重启后不会重复。
+- 查询看到的深度最多落后一个周期。
 
 ---
 
 ## 14. 停止与崩溃
 
-**停止**：`SIGTERM` → 拒绝新请求，等 IO 线程把已收到的请求交给写线程 → 写线程处理完队列 → 最后一轮 binlog（水位线取全部）→ 输出线程写完 → 关闭连接，退出。
+**停止**：`SIGTERM` → 拒绝新请求，等 IO 线程把已收到的请求交给写线程 → 停止深度线程，断开通知连接 → 写线程处理完队列 → 最后一轮 binlog（水位线取全部）→ 输出线程写完 → 关闭连接，退出。
 
 **崩溃**：`ut_signal` 接管 SIGSEGV、SIGBUS、SIGFPE、SIGILL、SIGABRT：
 

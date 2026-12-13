@@ -18,6 +18,7 @@ CMD_ORDER_CANCEL = 203
 CMD_ORDER_DEPTH = 205
 CMD_ORDER_PENDING = 206
 CMD_ORDER_PENDING_DETAIL = 207
+CMD_DEPTH_NOTIFY = 208          # pushed on the depth_notify port
 CMD_MARKET_LIST = 301
 CMD_MARKET_STATUS = 303
 
@@ -25,7 +26,7 @@ ASK, BID = 1, 2
 
 HEAD = struct.Struct("<IIHHIIIQII")   # 40 bytes, see utils/ut_rpc.h
 MAGIC = 0x6D637072
-REQUEST, REPLY = 0, 1
+REQUEST, REPLY, PUSH = 0, 1, 2
 
 
 class RpcError(Exception):
@@ -37,6 +38,7 @@ class RpcError(Exception):
 class Client:
     def __init__(self, host="127.0.0.1", port=7316, timeout=10):
         self.sock = socket.create_connection((host, port), timeout=timeout)
+        self.timeout = timeout
         self.seq = 0
         self.buf = b""
         self.last_heartbeat = time.monotonic()
@@ -94,3 +96,24 @@ class Client:
 
     def heartbeat(self):
         self._send(0, b"")
+
+    def push(self, timeout):
+        """the next push: (command, body as JSON), or None if none came
+        within timeout seconds. Heartbeats go out meanwhile"""
+        end = time.monotonic() + timeout
+        while True:
+            if time.monotonic() - self.last_heartbeat > 1:
+                self.heartbeat()
+                self.last_heartbeat = time.monotonic()
+            left = end - time.monotonic()
+            if left <= 0:
+                return None
+            self.sock.settimeout(min(left, 1))
+            try:
+                f, body = self._recv()
+            except socket.timeout:
+                continue
+            finally:
+                self.sock.settimeout(self.timeout)
+            if f[2] == PUSH:
+                return f[1], json.loads(body)

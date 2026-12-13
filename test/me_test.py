@@ -18,7 +18,8 @@ from decimal import Decimal as D
 
 from me_client import *
 
-PORT, CLI_PORT = 17316, 17317
+PORT, CLI_PORT, NOTIFY_PORT = 17316, 17317, 17318
+INTERVAL = 0.02         # depth_interval_ms of the tests
 failures = 0
 
 
@@ -43,7 +44,8 @@ class Engine:
         cfg["data_dir"] = os.path.join(workdir, "data")
         cfg["binlog_flush_interval"] = 0.02
         cfg["binlog_file_size"] = 4096          # small files: rotation is tested too
-        cfg["depth_refresh_ms"] = 0             # the depth is never older than the book
+        cfg["depth_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
+        cfg["depth_interval_ms"] = int(INTERVAL * 1000)
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
         json.dump(cfg, open(os.path.join(workdir, "config.json"), "w"))
 
@@ -72,6 +74,19 @@ class Engine:
         return out
 
 
+def settle(n):
+    """wait until the depth thread has told of every change: no push for
+    a few intervals. Returns the pushes that came, [[market_id, version,
+    time], ...]"""
+    told = []
+    while True:
+        p = n.push(5 * INTERVAL)
+        if p is None:
+            return told
+        check(p[0] == CMD_DEPTH_NOTIFY, f"push command {p[0]}")
+        told += p[1]
+
+
 # names to ids, from asset.list and market.list: requests name assets and
 # markets by id, replies give both
 A = {}
@@ -94,7 +109,12 @@ def avail(c, user, asset):
 
 
 def state(c, users, assets, markets):
-    """everything the tests can see: balances and pending orders"""
+    """everything the tests can see: balances, pending orders, the depth.
+    A connection of its own to the notify port: one left unread through
+    the requests before would have missed its heartbeats"""
+    n = Client("127.0.0.1", NOTIFY_PORT)
+    settle(n)
+    n.close()
     s = {}
     for u in users:
         s[("b", u)] = c.call(CMD_ASSET_QUERY, u, *[A[a] for a in assets])
@@ -106,7 +126,7 @@ def state(c, users, assets, markets):
     return s
 
 
-def test_basic(c, eng):
+def test_basic(c, n, eng):
     r = c.call(CMD_ASSET_LIST)
     check([(a["id"], a["name"]) for a in r] == list(enumerate(
           ["BTC", "ETH", "USDT", "USDC", "BNB", "XRP", "SOL", "TRX", "DOGE", "BCH", "LTC", "SHIB"], 1)), "asset.list")
@@ -152,6 +172,7 @@ def test_basic(c, eng):
     check(avail(c, 0, "USDT") == D("60"), "fees of the system user")
 
     # the book, a pending order, its detail, the market
+    settle(n)
     d = c.call(CMD_ORDER_DEPTH, M["BTCUSDT"], 10)
     check(d["bids"] == [["50000.00", "0.600000"]] and d["asks"] == [], f"depth {d}")
     p = c.call(CMD_ORDER_PENDING, 1, M["BTCUSDT"], 0, 10)
@@ -160,7 +181,8 @@ def test_basic(c, eng):
     s = c.call(CMD_MARKET_STATUS, M["BTCUSDT"])
     check(s["last"] == "50000.00" and s["bid"] == "50000.00" and s["ask"] is None, f"status {s}")
 
-    test_depth(c)
+    test_depth(c, n)
+    test_notify(c, n)
 
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
@@ -195,7 +217,7 @@ def test_basic(c, eng):
     c.call(CMD_ORDER_CANCEL, 2, M["ETHUSDT"], o["id"])
 
 
-def test_depth(c):
+def test_depth(c, n):
     """the version of the depth, levels merged by an interval, a side cut
     at depth_max_orders; the orders are cancelled after"""
     btc = M["BTCUSDT"]
@@ -210,6 +232,7 @@ def test_depth(c):
     for side, amount, price in ((ASK, "0.1", "50100.10"), (ASK, "0.2", "50100.90"), (ASK, "0.3", "50101.50"),
                                 (BID, "0.1", "49000.10"), (BID, "0.2", "49000.90"), (BID, "0.3", "48999.50")):
         ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, side, amount, price, "test")["id"])
+    settle(n)
     d2 = c.call(CMD_ORDER_DEPTH, btc, 10, None, d["version"])
     check(d2["version"] != d["version"] and "unchanged" not in d2, "the version moves with the book")
     m = c.call(CMD_ORDER_DEPTH, btc, 10, "1")
@@ -223,11 +246,30 @@ def test_depth(c):
     # cut is left out
     for i in range(120):
         ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, BID, "0.001", "40000", "test")["id"])
+    settle(n)
     b = c.call(CMD_ORDER_DEPTH, btc, 10)["bids"]
     check([p for p, _ in b] == ["50000.00", "49000.90", "49000.10", "48999.50"], f"the cut level is left out {b}")
     for oid in ids:
         c.call(CMD_ORDER_CANCEL, 9, btc, oid)
+    settle(n)
     check(c.call(CMD_ORDER_DEPTH, btc, 10)["bids"] == [["50000.00", "0.600000"]], "depth after the cancels")
+
+
+def test_notify(c, n):
+    """a change of a book is told once, in the next interval, with the
+    version the depth then has; nothing is told while nothing changes"""
+    eth = M["ETHUSDT"]
+    settle(n)
+    check(n.push(10 * INTERVAL) is None, "a push while no book changed")
+    o = c.call(CMD_ORDER_PUT_LIMIT, 9, eth, BID, "0.01", "2000", "test")
+    told = settle(n)
+    check(len(told) == 1 and told[0][0] == eth, f"one push for ETHUSDT {told}")
+    if len(told) == 1:
+        d = c.call(CMD_ORDER_DEPTH, eth, 10)
+        check(d["version"] == told[0][1] and d["time"] == told[0][2], f"the depth told {told[0]}, {d}")
+        check(len(d["bids"]) == 1 and d["bids"][0][0] == "2000.00", f"the bid in the depth told {d}")
+    c.call(CMD_ORDER_CANCEL, 9, eth, o["id"])
+    settle(n)
 
 
 def test_random(c, users, rounds):
@@ -310,7 +352,9 @@ def main():
     eng = Engine(binary, work)
     eng.start()
     c = Client("127.0.0.1", PORT)
-    test_basic(c, eng)
+    n = Client("127.0.0.1", NOTIFY_PORT)
+    test_basic(c, n, eng)
+    n.close()
 
     users = list(range(100, 110))
     test_random(c, users, 3000)
