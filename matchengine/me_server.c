@@ -5,12 +5,14 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <unistd.h>
 # include <stddef.h>
 # include <inttypes.h>
 
 # include "me_server.h"
 # include "me_config.h"
 # include "me_writer.h"
+# include "me_binlog.h"
 # include "me_reader.h"
 # include "me_asset.h"
 # include "ut_define.h"
@@ -465,7 +467,7 @@ static void reply_market_list(const me_task *t)
     reply_end(t, w);
 }
 
-static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
+static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
     if (pkg->pkg_type != RPC_PKG_TYPE_REQUEST)
         return;
@@ -479,7 +481,7 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     t->sequence = pkg->sequence;
     t->req_id = pkg->req_id;
 
-    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&stopping, __ATOMIC_SEQ_CST)) {
         reply_error(t, ERR_SERVICE_UNAVAILABLE);
         return;
     }
@@ -537,12 +539,32 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
         reply_error(t, ret);
         goto out;
     }
+    if (write && binlog_broken()) {
+        /* a change that could not be written: lost on a restart */
+        reply_error(t, ERR_SERVICE_UNAVAILABLE);
+        goto out;
+    }
     size_t size = sizeof(me_task) + t->tail_len;
     if ((write ? writer_post(t->user_id, t, size) : reader_post(t, size)) < 0)
         reply_error(t, ERR_SERVICE_BUSY);
 
 out:
     json_free(params);
+}
+
+/*
+ * The IO threads that are handing a request over. The stop sets stopping,
+ * then waits for this to be 0: a thread that comes in after sees stopping,
+ * one that was in has handed its request over. Both sequentially
+ * consistent: the stop sees the count, or the thread sees stopping.
+ */
+static int in_hand;
+
+static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
+{
+    __atomic_add_fetch(&in_hand, 1, __ATOMIC_SEQ_CST);
+    handle_pkg(ses, pkg);
+    __atomic_sub_fetch(&in_hand, 1, __ATOMIC_SEQ_CST);
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -565,7 +587,9 @@ int init_server(void)
 
 void stop_server(void)
 {
-    __atomic_store_n(&stopping, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&stopping, true, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&in_hand, __ATOMIC_SEQ_CST) > 0)
+        usleep(100);
     if (svr)
         rpc_svr_stop(svr);
 }

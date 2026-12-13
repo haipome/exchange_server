@@ -85,6 +85,10 @@ void fini_binlog(void);
  * snapshot kept. On the main thread */
 void binlog_clean(uint64_t index);
 
+/* the binlog could not write a record: nothing more is written, and the
+ * requests that change the state are to be refused. Any thread */
+bool binlog_broken(void);
+
 /* number of records written to files, and the last sequence number there */
 uint64_t binlog_written(void);
 

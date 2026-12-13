@@ -116,7 +116,8 @@ typedef struct me_task {
 
 int init_server(void);
 /* no more requests: new ones are refused (service unavailable), no new
- * connection is taken */
+ * connection is taken. Returns once no IO thread is handing a request
+ * over: what was taken is in the queues of the writers and readers */
 void stop_server(void);
 /* close the connections and free the server, once the writers and readers
  * are stopped: they send replies through it */

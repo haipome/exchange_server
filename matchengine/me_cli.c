@@ -34,6 +34,8 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
             __atomic_load_n(&deal_id_last, __ATOMIC_RELAXED));
     nw_cli_printf(ses, "binlog: %"PRIu64" given, %"PRIu64" written\n", __atomic_load_n(&binlog_index, __ATOMIC_RELAXED),
             binlog_written());
+    if (binlog_broken())
+        nw_cli_printf(ses, "binlog: BROKEN, nothing more is written and changes are refused: restart\n");
     nw_cli_printf(ses, "snapshot: %"PRIu64"\n", snapshot_last());
     nw_cli_printf(ses, "queues: writers %u, readers %u\n", writer_pending(), reader_pending());
     uint64_t waits, sleeps;
@@ -86,6 +88,7 @@ static void on_fee(nw_ses *ses, int argc, char *argv[])
     if (argc == 2 && strcmp(argv[1], "reload") == 0) {
         char err[512];
         if (fee_reload(err, sizeof(err)) < 0) {
+            log_error("cli: fee not reloaded: %s", err);
             nw_cli_printf(ses, "not reloaded: %s\n", err);
             return;
         }
@@ -116,10 +119,16 @@ static void on_log(nw_ses *ses, int argc, char *argv[])
         nw_cli_printf(ses, "usage: log <levels: fatal error warn info notice debug trace>\n");
         return;
     }
-    char levels[256] = "";
+    char levels[256];
+    size_t n = 0;
+    levels[0] = '\0';
     for (int i = 1; i < argc; i++) {
-        strncat(levels, argv[i], sizeof(levels) - strlen(levels) - 2);
-        strcat(levels, ",");
+        int w = snprintf(levels + n, sizeof(levels) - n, "%s,", argv[i]);
+        if (w < 0 || (size_t)w >= sizeof(levels) - n) {
+            nw_cli_printf(ses, "too long\n");
+            return;
+        }
+        n += (size_t)w;
     }
     int flag = dlog_read_flag(levels);
     __atomic_store_n(&dlog_default_flag, flag, __ATOMIC_RELAXED);

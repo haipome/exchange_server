@@ -150,9 +150,8 @@ int main(int argc, char *argv[])
 
     /* the stop: no new request; what is queued is done; the last binlog
      * round written; then the output and the server */
-    stop_server();
+    stop_server();              /* every request taken is in a queue: the final round comes after */
     fini_cli();
-    usleep(100 * 1000);         /* the IO threads finish what they were handing over */
     writer_flush_round(true);
     fini_reader();
     fini_writer();

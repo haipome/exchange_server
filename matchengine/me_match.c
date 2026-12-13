@@ -81,6 +81,13 @@ static void book_changed(market_t *m)
     __atomic_add_fetch(&m->book_version, 1, __ATOMIC_RELEASE);
 }
 
+/* the list of the orders of a user in the market, if it is empty: away */
+static void drop_empty_list(market_t *m, void *uid, dict_entry *e)
+{
+    if (skiplist_len((skiplist_t *)e->val) == 0)
+        dict_delete(m->user_orders, uid);
+}
+
 static int book_insert(market_t *m, order_t *o)
 {
     skiplist_t *side = o->side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids;
@@ -97,15 +104,19 @@ static int book_insert(market_t *m, order_t *o)
             return -1;
         }
     }
-    if (skiplist_insert(side, o) == NULL)
+    if (skiplist_insert(side, o) == NULL) {
+        drop_empty_list(m, uid, e);
         return -1;
+    }
     if (dict_add(m->orders, (void *)(uintptr_t)o->id, o) == NULL) {
         skiplist_remove(side, o);
+        drop_empty_list(m, uid, e);
         return -1;
     }
     if (skiplist_insert(e->val, o) == NULL) {
         skiplist_remove(side, o);
         dict_delete(m->orders, (void *)(uintptr_t)o->id);
+        drop_empty_list(m, uid, e);
         return -1;
     }
     book_changed(m);
@@ -193,7 +204,7 @@ static void finish_order(market_t *m, order_t *o, bool in_book)
  * One deal between the taker and the order at the top of the other side,
  * at the price of that one.
  */
-static void execute_deal(market_t *m, order_t *taker, order_t *maker, double now)
+static int execute_deal(market_t *m, order_t *taker, order_t *maker, double now)
 {
     order_t *ask = taker->side == MARKET_ORDER_SIDE_ASK ? taker : maker;
     order_t *bid = taker->side == MARKET_ORDER_SIDE_ASK ? maker : taker;
@@ -207,7 +218,7 @@ static void execute_deal(market_t *m, order_t *taker, order_t *maker, double now
     if (dec_mul(&deal, price, amount, money->prec, DEC_ROUND_DOWN) < 0 ||
             dec_rescale(&stock_amount, amount, stock->prec, DEC_ROUND_DOWN) < 0) {
         log_fatal("bug: overflow in a deal of %s: %s x %s", m->name, dec_str(price), dec_str(amount));
-        return;
+        return -1;
     }
 
     fee_rate ask_rates, bid_rates;
@@ -296,6 +307,7 @@ static void execute_deal(market_t *m, order_t *taker, order_t *maker, double now
 
     message_deal(now, deal_id, m, taker->side, ask, bid, price, amount, deal,
             ask_fee, money, bid_fee, bid_fee_asset);
+    return 0;
 }
 
 int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
@@ -352,13 +364,20 @@ int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     /* match against the other side, best price first */
     skiplist_t *other = side == MARKET_ORDER_SIDE_ASK ? m->bids : m->asks;
     bool dealt = false;
+    bool stuck = false;
     skiplist_node *node;
     while (!dec_is_zero(o->left) && (node = skiplist_first(other)) != NULL) {
         order_t *maker = node->value;
         int c = dec_cmp(maker->price, o->price);
         if ((side == MARKET_ORDER_SIDE_ASK && c < 0) || (side == MARKET_ORDER_SIDE_BID && c > 0))
             break;
-        execute_deal(m, o, maker, now);
+        if (execute_deal(m, o, maker, now) < 0) {
+            /* the deal can't be made (its value overflows): the taker
+             * stops here, and is done with what it dealt so far, rather
+             * than meet the same maker again for ever */
+            stuck = true;
+            break;
+        }
         dealt = true;
         if (dec_is_zero(maker->left))
             finish_order(m, maker, true);
@@ -368,8 +387,8 @@ int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     if (dealt)
         binlog_market(m);
 
-    if (dec_is_zero(o->left)) {
-        /* all done at once: never in the book */
+    if (dec_is_zero(o->left) || stuck) {
+        /* all done at once, or it can't go on: never in the book */
         *result = *o;
         dec_make(&result->frozen, 0, asset->prec);
         finish_order(m, o, false);
@@ -378,6 +397,7 @@ int match_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     if (book_insert(m, o) < 0) {
         log_fatal("out of memory: order %"PRIu64" can't be put in the book, it is cancelled", o->id);
         *result = *o;
+        dec_make(&result->frozen, 0, asset->prec);      /* given back by finish_order */
         finish_order(m, o, false);
         return 0;
     }

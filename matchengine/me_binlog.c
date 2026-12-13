@@ -563,6 +563,27 @@ static batch_node **queue_tail;
 static binlog_buf   carry;          /* records above the last watermark */
 static binlog_buf   out;
 static uint64_t     written_last;   /* the last sequence number in a file */
+
+/*
+ * A record that can't be written (the disk, memory) leaves the binlog
+ * broken: nothing more is written, so that the files stay a whole run of
+ * records, from which a restart gets the state as it was then; and the
+ * requests that change the state are refused (binlog_broken), as they
+ * would be lost. The process is to be restarted.
+ */
+static int broken;
+
+static void break_binlog(const char *why)
+{
+    if (__atomic_exchange_n(&broken, 1, __ATOMIC_SEQ_CST) == 0)
+        log_fatal("binlog: %s: no more is written, requests that change the state are refused, "
+                "restart the process", why);
+}
+
+bool binlog_broken(void)
+{
+    return __atomic_load_n(&broken, __ATOMIC_SEQ_CST);
+}
 static uint64_t     written_count;
 static int          fd = -1;
 static uint64_t     file_size;
@@ -584,10 +605,15 @@ static int open_file(uint64_t start)
     return 0;
 }
 
-static void write_out(void)
+/* what out holds to the file: 0, or -1 if it is not there */
+static int write_out(void)
 {
+    if (binlog_broken()) {
+        out.size = 0;
+        return -1;
+    }
     if (out.size == 0)
-        return;
+        return 0;
     if (file_size >= settings.binlog_file_size) {
         uint64_t first;
         void *p = out.data + RECORD_HEAD;
@@ -601,8 +627,14 @@ static void write_out(void)
         if (n < 0) {
             if (errno == EINTR)
                 continue;
-            log_fatal("binlog: write: %s, %zu bytes lost", strerror(errno), out.size - done);
-            break;
+            char why[300];
+            snprintf(why, sizeof(why), "write: %s", strerror(errno));
+            /* what went of this write would be a torn record: cut back */
+            if (done > 0 && ftruncate(fd, (off_t)file_size) < 0)
+                log_fatal("binlog: ftruncate: %s, the file ends with a torn record", strerror(errno));
+            break_binlog(why);
+            out.size = 0;
+            return -1;
         }
         done += (size_t)n;
     }
@@ -610,6 +642,7 @@ static void write_out(void)
         fdatasync(fd);
     file_size += out.size;
     out.size = 0;
+    return 0;
 }
 
 /* a buffer of records in order, read from the front */
@@ -636,14 +669,14 @@ static void reader_peek(rec_reader *r)
     r->len = RECORD_HEAD + body;
 }
 
-static void buf_append(binlog_buf *b, const char *data, size_t len)
+/* 0, or -1 if memory ran out */
+static int buf_append(binlog_buf *b, const char *data, size_t len)
 {
-    if (buf_reserve(b, len) < 0) {
-        log_fatal("out of memory: a binlog record is lost");
-        return;
-    }
+    if (buf_reserve(b, len) < 0)
+        return -1;
     memcpy(b->data + b->size, data, len);
     b->size += len;
+    return 0;
 }
 
 /*
@@ -677,6 +710,8 @@ static void write_round(void)
         reader_peek(&in[i]);
 
     binlog_buf rest = { NULL, 0, 0 };
+    uint64_t out_last = written_last;   /* the last record in out, counted written once in the file */
+    uint64_t out_count = 0;
     for (;;) {
         int k = -1;
         for (int i = 0; i < n_in; i++) {
@@ -686,25 +721,31 @@ static void write_round(void)
         if (k < 0)
             break;
         char *rec = (char *)in[k].data + in[k].pos;
-        if (in[k].index <= c) {
-            if (in[k].index != written_last + 1)
-                log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, in[k].index, written_last);
+        if (binlog_broken()) {
+            /* nothing more goes to the files */
+        } else if (in[k].index <= c) {
+            if (in[k].index != out_last + 1)
+                log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, in[k].index, out_last);
             size_t at = out.size;
-            buf_append(&out, rec, in[k].len);
-            if (out.size == at + in[k].len) {
+            if (buf_append(&out, rec, in[k].len) < 0) {
+                break_binlog("out of memory for the records of a round");
+            } else {
                 void *p = out.data + at + 4;
                 size_t left = 4;
                 pack_uint32_le(&p, &left, ut_crc32(out.data + at + RECORD_HEAD, in[k].len - RECORD_HEAD));
+                out_last = in[k].index;
+                out_count++;
             }
-            __atomic_store_n(&written_last, in[k].index, __ATOMIC_RELAXED);
-            written_count++;
-        } else {
-            buf_append(&rest, rec, in[k].len);
+        } else if (buf_append(&rest, rec, in[k].len) < 0) {
+            break_binlog("out of memory for the records carried to the next round");
         }
         in[k].pos += in[k].len;
         reader_peek(&in[k]);
     }
-    write_out();
+    if (write_out() == 0) {
+        __atomic_store_n(&written_last, out_last, __ATOMIC_RELAXED);
+        written_count += out_count;
+    }
 
     free(carry.data);
     carry = rest;
@@ -725,7 +766,10 @@ static void on_task(nw_exe *e, void *data, size_t size)
 {
     batch_node *node = malloc(sizeof(batch_node));
     if (node == NULL) {
-        log_fatal("out of memory: a binlog batch is lost");
+        batch_task *task = data;
+        break_binlog("out of memory for a batch");
+        free(task->buf->data);
+        free(task->buf);
         return;
     }
     node->task = *(batch_task *)data;
@@ -768,13 +812,14 @@ void binlog_flush_thread(uint64_t round, bool final)
     task.watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     task.buf = tl_buf;
 
+    /* a new buffer for what comes next; with none, the records wait for the
+     * next round, but the final round has no next: it goes without one */
     binlog_buf *fresh = calloc(1, sizeof(binlog_buf));
-    if (fresh == NULL) {
-        log_fatal("out of memory: the binlog of this round waits for the next");
-        return;
-    }
-    if (buf_reserve(fresh, BUF_INIT) < 0) {
+    if (fresh != NULL && buf_reserve(fresh, BUF_INIT) < 0) {
         free(fresh);
+        fresh = NULL;
+    }
+    if (fresh == NULL && !final) {
         log_fatal("out of memory: the binlog of this round waits for the next");
         return;
     }

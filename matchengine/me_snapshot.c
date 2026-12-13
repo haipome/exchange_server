@@ -13,6 +13,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <stdbool.h>
 # include <errno.h>
 # include <fcntl.h>
 # include <unistd.h>
@@ -57,6 +58,7 @@ typedef struct out_buf {
     char  *data;
     size_t size;
     size_t cap;
+    bool   lost;            /* an item could not be put: the snapshot is not to be used */
 } out_buf;
 
 static int out_reserve(out_buf *b, size_t need)
@@ -77,8 +79,10 @@ static int out_reserve(out_buf *b, size_t need)
 /* an item: type, size, then what fill packs */
 static void *item_begin(out_buf *b, size_t *left)
 {
-    if (out_reserve(b, BINLOG_RECORD_MAX + 5) < 0)
+    if (out_reserve(b, BINLOG_RECORD_MAX + 5) < 0) {
+        b->lost = true;
         return NULL;
+    }
     *left = BINLOG_RECORD_MAX;
     return b->data + b->size + 5;
 }
@@ -142,7 +146,7 @@ static int write_all(int fd, const char *data, size_t size)
 /* the whole snapshot of index into its file; 0 or -1 */
 static int write_snapshot(uint64_t index)
 {
-    out_buf b = { NULL, 0, 0 };
+    out_buf b = { NULL, 0, 0, false };
     if (out_reserve(&b, 64) < 0)
         return -1;
     memcpy(b.data, SNAP_MAGIC, 8);
@@ -163,6 +167,8 @@ static int write_snapshot(uint64_t index)
     balance_walk(put_balance, &b);
     match_walk(put_order, &b);
     funds_walk(put_funds, &b);
+    if (b.lost)
+        return -1;      /* a snapshot without some of the state would be taken for a whole one */
     size_t l;
     void *q = item_begin(&b, &l);
     if (q == NULL)
