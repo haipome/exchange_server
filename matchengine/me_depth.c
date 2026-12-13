@@ -289,7 +289,11 @@ int init_depth(void)
     type.on_thread_start = on_thread_start;
     type.on_task = on_task;
     type.on_thread_stop = on_thread_stop;
-    depth_exe = nw_exe_create(NULL, &type, NULL);
+    /* no tasks: the smallest queue, not the default of a megabyte (twice) */
+    nw_exe_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.queue_size = 64;
+    depth_exe = nw_exe_create(&cfg, &type, NULL);
     if (depth_exe == NULL)
         return -1;      /* said in the log, or out of memory */
     return 0;
