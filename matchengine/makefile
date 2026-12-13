@@ -17,6 +17,11 @@ LDFLAGS += -fsanitize=thread
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
 else
 CFLAGS  += -O2
+# jemalloc: orders, nodes of the book and entries of its dicts are made
+# under the lock of a market and often freed by another writer, which
+# glibc hands back to the arena of the first under its lock. The
+# sanitizers have their own malloc
+LDLIBS  += -ljemalloc
 endif
 
 SOURCE  := $(wildcard me_*.c)

@@ -61,11 +61,6 @@ size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit,
 int order_restore(const order_t *order);
 int order_restore_delete(market_t *m, uint64_t order_id);
 
-/* free the orders the calling thread keeps for its next ones: a thread
- * that makes no more orders (a writer that stops, the main thread after
- * the restore) */
-void order_cache_release(void);
-
 /* every order of every book, for the snapshot */
 void order_walk(void (*fn)(const order_t *order, void *arg), void *arg);
 size_t order_count(void);

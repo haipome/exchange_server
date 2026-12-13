@@ -28,7 +28,6 @@
 # include "me_funds.h"
 # include "me_market.h"
 # include "me_message.h"
-# include "me_order.h"
 # include "me_server.h"
 # include "me_snapshot.h"
 # include "me_writer.h"
@@ -121,7 +120,6 @@ int main(int argc, char *argv[])
 
     if (restore_state() < 0)
         return fail("the state can't be restored");
-    order_cache_release();      /* the orders the replay freed: the main thread makes none */
     if (init_message() < 0)
         return fail("the output can't be started");
     if (init_binlog() < 0)

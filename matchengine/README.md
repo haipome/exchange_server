@@ -4,7 +4,7 @@
 
 ## 编译
 
-依赖 libev 和 zlib（`apt-get install libev-dev zlib1g-dev`）。
+依赖 libev、zlib 和 jemalloc（`apt-get install libev-dev zlib1g-dev libjemalloc-dev`）。普通构建链接 jemalloc，`SAN=1`、`TSAN=1` 构建用 sanitizer 自己的 malloc。
 
 ```
 make            # 先编译 ../asnw 和 ../utils，再编译 matchengine
