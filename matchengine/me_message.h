@@ -29,15 +29,25 @@ void message_trade(double time, uint64_t trade_id, const market_t *m, uint32_t t
         const order_t *ask, const order_t *bid, dec_t price, dec_t amount, dec_t money,
         dec_t ask_fee, const asset_t *ask_fee_asset, dec_t bid_fee, const asset_t *bid_fee_asset);
 
-/* a change of the total of a balance: change < 0 for what went out;
- * balance is the available one after it. detail is JSON text or NULL */
-void message_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
-        dec_t change, dec_t balance, const char *detail);
+/* a line of the history of balances: a change of the total of a balance,
+ * by asset.update or by a trade */
+typedef struct balance_line {
+    double          time;
+    uint32_t        user_id;
+    const asset_t  *asset;
+    const char     *business;   /* asset.update: the name it was given; a trade: "trade" or "fee" */
+    dec_t           change;     /* < 0 for what went out */
+    dec_t           balance;    /* the available one after it */
+    const char     *detail;     /* asset.update: the detail it was given, JSON text; NULL for none */
+    const market_t *market;     /* a trade: its market, order and trade; NULL for none */
+    uint64_t        order_id;
+    uint64_t        trade_id;
+} balance_line;
 
-/* the same for a trade: the detail (market, order, trade) is put into text
- * by the thread of the output, not by the writer that holds the market */
-void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
-        dec_t change, dec_t balance, const market_t *m, uint64_t order_id, uint64_t trade_id);
+/* a line of the history of balances; none for the system user, who gets
+ * the fees of every trade. The detail of a trade is put into text by the
+ * thread of the output, not by the writer that holds the market */
+void message_balance(const balance_line *line);
 
 /* events dropped because the queue was full */
 uint64_t message_dropped(void);

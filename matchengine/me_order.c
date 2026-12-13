@@ -284,7 +284,18 @@ static void settle(balance_user *u, const trade_info *d, const order_t *o, settl
     }
     balance_t after;
     balance_get(u, asset, &after);
-    message_trade_balance(d->time, o->user_id, asset, business, change, after.available, d->market, o->id, d->id);
+    balance_line line;
+    line.time = d->time;
+    line.user_id = o->user_id;
+    line.asset = asset;
+    line.business = business;
+    line.change = change;
+    line.balance = after.available;
+    line.detail = NULL;
+    line.market = d->market;
+    line.order_id = o->id;
+    line.trade_id = d->id;
+    message_balance(&line);
 }
 
 /* the seller: gives the stock it froze, gets the money, pays its fee in

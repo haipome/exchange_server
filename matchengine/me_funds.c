@@ -109,7 +109,18 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
         return ret == -1 ? ERR_BALANCE_NOT_ENOUGH : ERR_INTERNAL;
     }
     dict_mt_restore(dict_funds, e);
-    message_balance(now, user_id, asset, business, change, after.available, detail);
+    balance_line line;
+    line.time = now;
+    line.user_id = user_id;
+    line.asset = asset;
+    line.business = business;
+    line.change = change;
+    line.balance = after.available;
+    line.detail = detail;
+    line.market = NULL;
+    line.order_id = 0;
+    line.trade_id = 0;
+    message_balance(&line);
     return 0;
 }
 

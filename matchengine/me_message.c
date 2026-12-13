@@ -17,6 +17,7 @@
 # include "ut_json.h"
 # include "ut_log.h"
 # include "ut_misc.h"
+# include "ut_define.h"
 
 enum {
     EVENT_ORDER = 1,
@@ -124,52 +125,34 @@ void message_trade(double time, uint64_t trade_id, const market_t *m, uint32_t t
     put(&ev, sizeof(ev));
 }
 
-/* the fields of every balance event; the market, order and trade are left
- * empty, and so is the detail */
-static void balance_fill(balance_event *ev, double time, uint32_t user_id, const asset_t *asset,
-        const char *business, dec_t change, dec_t balance)
-{
-    ev->type = EVENT_BALANCE;
-    ev->user_id = user_id;
-    ev->time = time;
-    ev->asset = asset;
-    sstrncpy(ev->business, business, sizeof(ev->business));
-    ev->change = change;
-    ev->balance = balance;
-    ev->market = NULL;
-    ev->order_id = 0;
-    ev->trade_id = 0;
-    ev->detail_len = 0;
-}
-
-void message_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
-        dec_t change, dec_t balance, const char *detail)
+void message_balance(const balance_line *line)
 {
     if (exe == NULL)
         return;
-    size_t len = detail ? strlen(detail) : 0;
+    if (line->user_id == SYSTEM_USER)
+        return;
+    size_t len = 0;
+    if (line->detail != NULL)
+        len = strlen(line->detail);
     if (len > BALANCE_DETAIL_MAX)
         len = 0;    /* checked at the entry: should not happen */
+
     char buf[sizeof(balance_event) + BALANCE_DETAIL_MAX];
     balance_event *ev = (balance_event *)buf;
-    balance_fill(ev, time, user_id, asset, business, change, balance);
+    ev->type = EVENT_BALANCE;
+    ev->user_id = line->user_id;
+    ev->time = line->time;
+    ev->asset = line->asset;
+    sstrncpy(ev->business, line->business, sizeof(ev->business));
+    ev->change = line->change;
+    ev->balance = line->balance;
+    ev->market = line->market;
+    ev->order_id = line->order_id;
+    ev->trade_id = line->trade_id;
     ev->detail_len = (uint32_t)len;
     if (len)
-        memcpy(ev->detail, detail, len);
+        memcpy(ev->detail, line->detail, len);
     put(ev, sizeof(balance_event) + len);
-}
-
-void message_trade_balance(double time, uint32_t user_id, const asset_t *asset, const char *business,
-        dec_t change, dec_t balance, const market_t *m, uint64_t order_id, uint64_t trade_id)
-{
-    if (exe == NULL)
-        return;
-    balance_event ev;
-    balance_fill(&ev, time, user_id, asset, business, change, balance);
-    ev.market = m;
-    ev.order_id = order_id;
-    ev.trade_id = trade_id;
-    put(&ev, sizeof(ev));
 }
 
 uint64_t message_dropped(void)
