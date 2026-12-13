@@ -650,7 +650,12 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
         goto out;
     }
     size_t size = sizeof(me_task) + t->tail_len;
-    if ((write ? writer_post(t->user_id, t, size) : reader_post(t, size)) < 0)
+    int posted;
+    if (write)
+        posted = writer_post(t->user_id, t, size);
+    else
+        posted = reader_post(t, size);
+    if (posted < 0)
         reply_error(t, ERR_SERVICE_BUSY);
 
 out:

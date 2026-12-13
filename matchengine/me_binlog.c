@@ -401,36 +401,53 @@ static int file_compare(const void *a, const void *b)
     return (x > y) - (x < y);
 }
 
-/* the files of the directory, by their first sequence number */
-static file_info *list_files(size_t *count)
+/* the files of the directory, by their first sequence number, into
+ * *files (to be freed) and *count. -1 if they can't all be listed: a list
+ * with some missing is not to be read */
+static int list_files(file_info **files, size_t *count)
 {
+    *files = NULL;
     *count = 0;
     DIR *dir = opendir(binlog_dir);
-    if (dir == NULL)
-        return NULL;
+    if (dir == NULL) {
+        log_error("binlog: opendir %s: %s", binlog_dir, strerror(errno));
+        return -1;
+    }
     size_t cap = 16;
-    file_info *files = malloc(cap * sizeof(file_info));
-    struct dirent *ent;
-    while (files && (ent = readdir(dir)) != NULL) {
+    file_info *list = malloc(cap * sizeof(file_info));
+    if (list == NULL) {
+        closedir(dir);
+        return -1;
+    }
+    for (;;) {
+        struct dirent *ent = readdir(dir);
+        if (ent == NULL)
+            break;
         uint64_t start;
         char tail[8];
-        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &start, tail) != 2 || strcmp(tail, ".bin") != 0)
+        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &start, tail) != 2)
+            continue;
+        if (strcmp(tail, ".bin") != 0)
             continue;
         if (*count == cap) {
             cap *= 2;
-            file_info *more = realloc(files, cap * sizeof(file_info));
-            if (more == NULL)
-                break;
-            files = more;
+            file_info *more = realloc(list, cap * sizeof(file_info));
+            if (more == NULL) {
+                free(list);
+                closedir(dir);
+                *count = 0;
+                return -1;
+            }
+            list = more;
         }
-        files[*count].start = start;
-        snprintf(files[*count].path, sizeof(files[*count].path), "%s/%s", binlog_dir, ent->d_name);
+        list[*count].start = start;
+        snprintf(list[*count].path, sizeof(list[*count].path), "%s/%s", binlog_dir, ent->d_name);
         (*count)++;
     }
     closedir(dir);
-    if (files)
-        qsort(files, *count, sizeof(file_info), file_compare);
-    return files;
+    qsort(list, *count, sizeof(file_info), file_compare);
+    *files = list;
+    return 0;
 }
 
 /*
@@ -538,7 +555,11 @@ int64_t binlog_replay(uint64_t from)
         return -1;
     }
     size_t count;
-    file_info *files = list_files(&count);
+    file_info *files;
+    if (list_files(&files, &count) < 0) {
+        log_fatal("binlog: the files of %s can't be listed", binlog_dir);
+        return -1;
+    }
     if (count == 0) {
         free(files);
         binlog_index = from;
@@ -915,9 +936,9 @@ uint64_t binlog_written(void)
 void binlog_clean(uint64_t index)
 {
     size_t count;
-    file_info *files = list_files(&count);
-    if (files == NULL)
-        return;
+    file_info *files;
+    if (list_files(&files, &count) < 0)
+        return;     /* none removed this time */
     /* file i holds the records from its start to the start of i + 1, minus
      * one; the last one is being written */
     for (size_t i = 0; i + 1 < count; i++) {

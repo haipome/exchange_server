@@ -272,44 +272,61 @@ static int snap_compare(const void *a, const void *b)
     return (x < y) - (x > y);   /* newest first */
 }
 
-static snap_file *list_snapshots(size_t *count)
+/* the snapshots of the directory, newest first, into *files (to be
+ * freed) and *count. -1 if they can't all be listed */
+static int list_snapshots(snap_file **files, size_t *count)
 {
+    *files = NULL;
     *count = 0;
     DIR *dir = opendir(snap_dir);
-    if (dir == NULL)
-        return NULL;
+    if (dir == NULL) {
+        log_error("snapshot: opendir %s: %s", snap_dir, strerror(errno));
+        return -1;
+    }
     size_t cap = 8;
-    snap_file *files = malloc(cap * sizeof(snap_file));
-    struct dirent *ent;
-    while (files && (ent = readdir(dir)) != NULL) {
+    snap_file *list = malloc(cap * sizeof(snap_file));
+    if (list == NULL) {
+        closedir(dir);
+        return -1;
+    }
+    for (;;) {
+        struct dirent *ent = readdir(dir);
+        if (ent == NULL)
+            break;
         uint64_t index;
         char tail[8];
-        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &index, tail) != 2 || strcmp(tail, ".snap") != 0)
+        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &index, tail) != 2)
+            continue;
+        if (strcmp(tail, ".snap") != 0)
             continue;
         if (*count == cap) {
             cap *= 2;
-            snap_file *more = realloc(files, cap * sizeof(snap_file));
-            if (more == NULL)
-                break;
-            files = more;
+            snap_file *more = realloc(list, cap * sizeof(snap_file));
+            if (more == NULL) {
+                free(list);
+                closedir(dir);
+                *count = 0;
+                return -1;
+            }
+            list = more;
         }
-        files[*count].index = index;
-        snprintf(files[*count].path, sizeof(files[*count].path), "%s/%s", snap_dir, ent->d_name);
+        list[*count].index = index;
+        snprintf(list[*count].path, sizeof(list[*count].path), "%s/%s", snap_dir, ent->d_name);
         (*count)++;
     }
     closedir(dir);
-    if (files)
-        qsort(files, *count, sizeof(snap_file), snap_compare);
-    return files;
+    qsort(list, *count, sizeof(snap_file), snap_compare);
+    *files = list;
+    return 0;
 }
 
 /* keep the newest snapshot_keep, and the binlog they need */
 static void clean(void)
 {
     size_t count;
-    snap_file *files = list_snapshots(&count);
-    if (files == NULL)
-        return;
+    snap_file *files;
+    if (list_snapshots(&files, &count) < 0)
+        return;     /* none removed this time */
     for (size_t i = (size_t)settings.snapshot_keep; i < count; i++) {
         if (unlink(files[i].path) == 0)
             log_info("snapshot: %s removed", files[i].path);
@@ -421,7 +438,12 @@ int restore_state(void)
     }
     double start = current_timestamp();
     size_t count;
-    snap_file *files = list_snapshots(&count);
+    snap_file *files;
+    if (list_snapshots(&files, &count) < 0) {
+        /* started from nothing, the state would be lost: better not start */
+        log_fatal("snapshot: the files of %s can't be listed", snap_dir);
+        return -1;
+    }
     uint64_t index = 0;
     for (size_t i = 0; i < count; i++) {
         if (load_file(&files[i], &index) == 0) {

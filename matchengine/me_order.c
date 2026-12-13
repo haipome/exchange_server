@@ -365,8 +365,10 @@ int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
     skiplist_t *other = side == MARKET_ORDER_SIDE_ASK ? m->bids : m->asks;
     bool dealt = false;
     bool stuck = false;
-    skiplist_node *node;
-    while (!dec_is_zero(o->left) && (node = skiplist_first(other)) != NULL) {
+    while (!dec_is_zero(o->left)) {
+        skiplist_node *node = skiplist_first(other);
+        if (node == NULL)
+            break;      /* the other side is empty */
         order_t *maker = node->value;
         int c = dec_cmp(maker->price, o->price);
         if ((side == MARKET_ORDER_SIDE_ASK && c < 0) || (side == MARKET_ORDER_SIDE_BID && c > 0))
@@ -434,13 +436,18 @@ size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit,
     if (e == NULL)
         return 0;
     skiplist_iter iter;
-    skiplist_node *node;
     size_t i = 0, n = 0;
     skiplist_iter_init(&iter, e->val);
-    while (n < limit && (node = skiplist_next(&iter)) != NULL) {
-        if (i++ < offset)
+    while (n < limit) {
+        skiplist_node *node = skiplist_next(&iter);
+        if (node == NULL)
+            break;
+        if (i < offset) {
+            i++;
             continue;
-        out[n++] = *(const order_t *)node->value;
+        }
+        out[n] = *(const order_t *)node->value;
+        n++;
     }
     return n;
 }

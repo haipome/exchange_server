@@ -5,6 +5,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <stdbool.h>
 # include <inttypes.h>
 
 # include "me_cli.h"
@@ -64,7 +65,12 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
     /* people type names more readily than ids: either will do */
     char *end;
     unsigned long id = strtoul(argv[2], &end, 10);
-    market_t *m = *end == '\0' && end != argv[2] ? market_get_id((uint32_t)id) : market_get(argv[2]);
+    bool is_id = end != argv[2] && *end == '\0';
+    market_t *m;
+    if (is_id)
+        m = market_get_id((uint32_t)id);
+    else
+        m = market_get(argv[2]);
     if (m == NULL) {
         nw_cli_printf(ses, "no market %s\n", argv[2]);
         return;
