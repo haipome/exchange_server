@@ -70,8 +70,6 @@ uint32_t dict_hash_bytes(const void *data, size_t len);
 uint32_t dict_hash_str(const char *s);
 uint32_t dict_hash_u32(uint32_t v);
 uint32_t dict_hash_u64(uint64_t v);
-/* replace the random key, for tests that need the same hashes every run */
-void dict_hash_set_seed(uint64_t k0, uint64_t k1);
 
 /* create a table. returns NULL if hash_function or key_compare is missing,
  * or memory runs out */

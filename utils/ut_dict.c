@@ -34,13 +34,6 @@ static void sip_seed(void)
     sip_k1 = k[1];
 }
 
-void dict_hash_set_seed(uint64_t k0, uint64_t k1)
-{
-    pthread_once(&sip_once, sip_seed);
-    sip_k0 = k0;
-    sip_k1 = k1;
-}
-
 # define ROTL(x, b) (uint64_t)(((x) << (b)) | ((x) >> (64 - (b))))
 
 # define SIPROUND do {                                                       \
@@ -62,7 +55,7 @@ static inline uint64_t load_le64(const uint8_t *p)
 
 /* SipHash with c compression and d finalization rounds; exposed to the
  * tests (as 2-4 it is checked against the vectors of the paper) */
-uint64_t ut_siphash(uint64_t k0, uint64_t k1, const void *data, size_t len, int c, int d)
+static uint64_t ut_siphash(uint64_t k0, uint64_t k1, const void *data, size_t len, int c, int d)
 {
     const uint8_t *p = data;
     uint64_t v0 = k0 ^ 0x736f6d6570736575ULL;

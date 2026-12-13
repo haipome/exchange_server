@@ -10,10 +10,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
-#include "ut_dict.h"
 #include "ut_dict_mt.h"
 
-uint64_t ut_siphash(uint64_t k0, uint64_t k1, const void *data, size_t len, int c, int d);
+/* ut_dict.c itself, for what is static in it: SipHash and its random key */
+#include "../ut_dict.c"
 
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
@@ -39,12 +39,18 @@ static void test_siphash(void)
     uint64_t k0 = 0x0706050403020100ULL, k1 = 0x0f0e0d0c0b0a0908ULL;
     CHECK(ut_siphash(k0, k1, msg, 0, 2, 4) == 0x726fdb47dd0e0e31ULL);
     CHECK(ut_siphash(k0, k1, msg, 15, 2, 4) == 0xa129ca6149be45e5ULL);
-    /* the same seed gives the same hash, another seed another one */
-    dict_hash_set_seed(1, 2);
+    /* a string hashes the same every time in a process */
     uint32_t a = dict_hash_str("BTCUSDT");
     CHECK(a == dict_hash_str("BTCUSDT"));
-    dict_hash_set_seed(3, 4);
-    CHECK(a != dict_hash_str("BTCUSDT"));
+    /* the hash depends on the key */
+    CHECK(ut_siphash(1, 2, "BTCUSDT", 7, 1, 3) != ut_siphash(3, 4, "BTCUSDT", 7, 1, 3));
+    /* and the key is drawn at random: drawn again, it is another one */
+    uint64_t k0_was = sip_k0;
+    uint64_t k1_was = sip_k1;
+    sip_seed();
+    CHECK(sip_k0 != k0_was || sip_k1 != k1_was);
+    sip_k0 = k0_was;
+    sip_k1 = k1_was;
 }
 
 #define NKEYS 512
