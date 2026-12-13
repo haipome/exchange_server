@@ -23,8 +23,8 @@ typedef struct order_t {
     dec_t       amount;         /* amount_prec */
     dec_t       left;           /* amount_prec */
     dec_t       frozen;         /* ask: of stock, bid: of money, in its prec */
-    dec_t       filled_stock;     /* amount_prec */
-    dec_t       filled_money;     /* money prec */
+    dec_t       filled_stock;   /* amount_prec */
+    dec_t       filled_money;   /* money prec */
     dec_t       money_fee;      /* money prec */
     dec_t       stock_fee;      /* stock prec */
     char        source[SOURCE_MAX_LEN + 1];
