@@ -218,7 +218,7 @@ static void result_success(json_writer *w, const hub_reply *r)
 
 static void result_order(json_writer *w, const hub_reply *r)
 {
-    write_order(w, &r->order, true);
+    write_order(w, &r->order);
 }
 
 static void on_hub_send(nw_ses *ses, const void *data, size_t size)
@@ -270,7 +270,7 @@ void reply_success(const me_task *task)
     send_reply_values(task, HUB_SUCCESS, 0, NULL);
 }
 
-void write_order(json_writer *json, const order_t *order, bool with_frozen)
+void write_order(json_writer *json, const order_t *order)
 {
     json_begin_obj(json);
     json_add_uint(json, "id", order->id);
@@ -284,8 +284,7 @@ void write_order(json_writer *json, const order_t *order, bool with_frozen)
     json_add_str(json, "price", dec_str(order->price, false));
     json_add_str(json, "amount", dec_str(order->amount, false));
     json_add_str(json, "left", dec_str(order->left, false));
-    if (with_frozen)
-        json_add_str(json, "frozen", dec_str(order->frozen, false));
+    json_add_str(json, "frozen", dec_str(order->frozen, false));
     json_add_str(json, "filled_stock", dec_str(order->filled_stock, false));
     json_add_str(json, "filled_money", dec_str(order->filled_money, false));
     json_add_str(json, "money_fee", dec_str(order->money_fee, false));

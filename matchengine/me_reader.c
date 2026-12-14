@@ -183,7 +183,7 @@ static void do_pending(const me_task *task)
     json_add_uint(json, "total", total);
     json_add_arr(json, "records");
     for (size_t i = 0; i < count; i++)
-        write_order(json, &orders[i], true);
+        write_order(json, &orders[i]);
     json_end_arr(json);
     json_end_obj(json);
     reply_end(task, json);
@@ -200,7 +200,7 @@ static void do_order_detail(const me_task *task)
 
     json_writer *w = reply_begin();
     if (o)
-        write_order(w, &order, true);
+        write_order(w, &order);
     else
         json_put_null(w);
     reply_end(task, w);

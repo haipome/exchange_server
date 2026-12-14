@@ -512,6 +512,34 @@ def totals(c, users):
     return t
 
 
+# the fields of each output file, short names (matchengine/README.md)
+MESSAGE_FIELDS = {
+    "orders": {"i", "mi", "m", "u", "tp", "s", "ct", "mt", "p", "q", "l", "fs", "fm", "mf", "sf", "src"},
+    "trades": {"i", "t", "mi", "m", "ts", "p", "q", "mn", "ao", "au", "af", "afi", "afa", "bo", "bu", "bf", "bfi", "bfa"},
+    "balances": {"t", "u", "ai", "a", "b", "c", "bl"},     # and d, of most
+}
+
+
+def check_messages(work):
+    """every line of the output files has the fields of its kind"""
+    folder = os.path.join(work, "data", "message")
+    lines = {kind: [] for kind in MESSAGE_FIELDS}
+    for f in os.listdir(folder):
+        kind = f.split(".")[0]
+        if kind in lines:
+            lines[kind] += [json.loads(l) for l in open(os.path.join(folder, f))]
+    for kind, fields in MESSAGE_FIELDS.items():
+        check(len(lines[kind]) > 0, f"no lines in {kind}")
+        for line in lines[kind]:
+            keys = set(line) - {"d"} if kind == "balances" else set(line)
+            if keys != fields:
+                check(False, f"fields of a line in {kind}: {sorted(line)}")
+                break
+    check(all(D(o["fs"]) > 0 for o in lines["orders"]), "an order in the output that was not filled")
+    trade_detail = [b["d"] for b in lines["balances"] if b["b"] in ("trade", "fee")]
+    check(trade_detail and all(set(d) == {"mi", "m", "o", "tr"} for d in trade_detail), "detail of a trade")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="me_test_")
@@ -576,8 +604,7 @@ def main():
     c.close()
     eng.stop()
 
-    orders = open(os.path.join(work, "data", "message", [f for f in os.listdir(os.path.join(work, "data", "message")) if f.startswith("orders")][0])).readline()
-    check(json.loads(orders)["filled_stock"] != "0", "an order in the output was filled")
+    check_messages(work)
     print(f"{failures} failures" if failures else "matchengine tests ok", f"({work})")
     if not failures:
         shutil.rmtree(work)

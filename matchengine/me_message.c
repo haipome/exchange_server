@@ -198,48 +198,79 @@ static int on_thread_start(nw_exe *e)
     return 0;
 }
 
+/*
+ * The text of the events: short field names, the files are big. The same
+ * letters mean the same thing in all three: i its own id, t time, u user,
+ * m / mi market name / id, p price, q amount. The full names are in
+ * matchengine/README.md.
+ */
+
+/* an order that is done: nothing frozen any more, so no frozen */
+static void text_order(json_writer *json, const order_event *ev)
+{
+    const order_t *order = &ev->order;
+    json_begin_obj(json);
+    json_add_uint(json, "i", order->id);                                /* id */
+    json_add_uint(json, "mi", order->market->id);                       /* market_id */
+    json_add_str(json, "m", order->market->name);                       /* market */
+    json_add_uint(json, "u", order->user_id);                           /* user */
+    json_add_int(json, "tp", order->type);                              /* type */
+    json_add_int(json, "s", order->side);                               /* side */
+    json_add_real(json, "ct", order->create_time);                      /* ctime */
+    json_add_real(json, "mt", order->update_time);                      /* mtime */
+    json_add_str(json, "p", dec_str(order->price, false));              /* price */
+    json_add_str(json, "q", dec_str(order->amount, false));             /* amount */
+    json_add_str(json, "l", dec_str(order->left, false));               /* left */
+    json_add_str(json, "fs", dec_str(order->filled_stock, false));      /* filled_stock */
+    json_add_str(json, "fm", dec_str(order->filled_money, false));      /* filled_money */
+    json_add_str(json, "mf", dec_str(order->money_fee, false));         /* money_fee */
+    json_add_str(json, "sf", dec_str(order->stock_fee, false));         /* stock_fee */
+    json_add_str(json, "src", order->source);                           /* source */
+    json_end_obj(json);
+}
+
 static void text_trade(json_writer *json, const trade_event *ev)
 {
     json_begin_obj(json);
-    json_add_uint(json, "id", ev->id);
-    json_add_real(json, "time", ev->time);
-    json_add_uint(json, "market_id", ev->market->id);
-    json_add_str(json, "market", ev->market->name);
-    json_add_int(json, "taker_side", ev->taker_side);
-    json_add_str(json, "price", dec_str(ev->price, false));
-    json_add_str(json, "amount", dec_str(ev->amount, false));
-    json_add_str(json, "money", dec_str(ev->money, false));
-    json_add_uint(json, "ask_id", ev->ask_id);
-    json_add_uint(json, "ask_user", ev->ask_user);
-    json_add_str(json, "ask_fee", dec_str(ev->ask_fee, false));
-    json_add_uint(json, "ask_fee_asset_id", ev->ask_fee_asset->id);
-    json_add_str(json, "ask_fee_asset", ev->ask_fee_asset->name);
-    json_add_uint(json, "bid_id", ev->bid_id);
-    json_add_uint(json, "bid_user", ev->bid_user);
-    json_add_str(json, "bid_fee", dec_str(ev->bid_fee, false));
-    json_add_uint(json, "bid_fee_asset_id", ev->bid_fee_asset->id);
-    json_add_str(json, "bid_fee_asset", ev->bid_fee_asset->name);
+    json_add_uint(json, "i", ev->id);                                   /* id */
+    json_add_real(json, "t", ev->time);                                 /* time */
+    json_add_uint(json, "mi", ev->market->id);                          /* market_id */
+    json_add_str(json, "m", ev->market->name);                          /* market */
+    json_add_int(json, "ts", ev->taker_side);                           /* taker_side */
+    json_add_str(json, "p", dec_str(ev->price, false));                 /* price */
+    json_add_str(json, "q", dec_str(ev->amount, false));                /* amount */
+    json_add_str(json, "mn", dec_str(ev->money, false));                /* money */
+    json_add_uint(json, "ao", ev->ask_id);                              /* ask order id */
+    json_add_uint(json, "au", ev->ask_user);                            /* ask user */
+    json_add_str(json, "af", dec_str(ev->ask_fee, false));              /* ask fee */
+    json_add_uint(json, "afi", ev->ask_fee_asset->id);                  /* ask fee asset id */
+    json_add_str(json, "afa", ev->ask_fee_asset->name);                 /* ask fee asset */
+    json_add_uint(json, "bo", ev->bid_id);                              /* bid order id */
+    json_add_uint(json, "bu", ev->bid_user);                            /* bid user */
+    json_add_str(json, "bf", dec_str(ev->bid_fee, false));              /* bid fee */
+    json_add_uint(json, "bfi", ev->bid_fee_asset->id);                  /* bid fee asset id */
+    json_add_str(json, "bfa", ev->bid_fee_asset->name);                 /* bid fee asset */
     json_end_obj(json);
 }
 
 static void text_balance(json_writer *json, const balance_event *ev)
 {
     json_begin_obj(json);
-    json_add_real(json, "time", ev->time);
-    json_add_uint(json, "user", ev->user_id);
-    json_add_uint(json, "asset_id", ev->asset->id);
-    json_add_str(json, "asset", ev->asset->name);
-    json_add_str(json, "business", ev->business);
-    json_add_str(json, "change", dec_str(ev->change, false));
-    json_add_str(json, "balance", dec_str(ev->balance, false));
+    json_add_real(json, "t", ev->time);                                 /* time */
+    json_add_uint(json, "u", ev->user_id);                              /* user */
+    json_add_uint(json, "ai", ev->asset->id);                           /* asset_id */
+    json_add_str(json, "a", ev->asset->name);                           /* asset */
+    json_add_str(json, "b", ev->business);                              /* business */
+    json_add_str(json, "c", dec_str(ev->change, false));                /* change */
+    json_add_str(json, "bl", dec_str(ev->balance, false));              /* balance */
     if (ev->detail_len) {
-        json_add_raw(json, "detail", ev->detail, ev->detail_len);
+        json_add_raw(json, "d", ev->detail, ev->detail_len);            /* detail: of the request */
     } else if (ev->market) {
-        json_add_obj(json, "detail");
-        json_add_uint(json, "mi", ev->market->id);
-        json_add_str(json, "m", ev->market->name);
-        json_add_uint(json, "i", ev->order_id);
-        json_add_uint(json, "t", ev->trade_id);
+        json_add_obj(json, "d");                                        /* detail: of the trade */
+        json_add_uint(json, "mi", ev->market->id);                      /* market_id */
+        json_add_str(json, "m", ev->market->name);                      /* market */
+        json_add_uint(json, "o", ev->order_id);                         /* order id */
+        json_add_uint(json, "tr", ev->trade_id);                        /* trade id */
         json_end_obj(json);
     }
     json_end_obj(json);
@@ -259,12 +290,10 @@ static void on_task(nw_exe *e, void *data, size_t size)
     memcpy(&type, data, sizeof(type));
     dlog_t *log;
     switch (type) {
-    case EVENT_ORDER: {
-        const order_event *ev = data;
+    case EVENT_ORDER:
         log = log_orders;
-        write_order(&json, &ev->order, false);   /* done: nothing frozen */
+        text_order(&json, data);
         break;
-    }
     case EVENT_TRADE:
         log = log_trades;
         text_trade(&json, data);

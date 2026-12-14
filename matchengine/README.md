@@ -52,7 +52,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `market.status` | 303 | `market_id` |
 
 - 请求里资产和市场一律用 id（整数），id 在 `assets.json`、`markets.json` 里配置，`asset.list`、`market.list` 可以查到。
-- 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。
+- 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。输出流水的字段名是缩写（见下文），回包是全名。
 - `order.depth` 读的是深度快照，每个市场每 `depth_interval_ms` 毫秒（默认 200）更新一次，订单簿变了才更新；`interval` 是合并的价格步长，比如 `"10"`；带上次回包里的 `version`，订单簿没变时只回 `{"version", "time", "unchanged": true}`。
 - 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
 - `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
@@ -74,50 +74,52 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 
 一笔**成交**（trade）是一个 taker 和一个 maker 之间的一次撮合，同时涉及买卖双方；订单的 **filled** 是从这张订单的角度看，它已经成交的部分。数值字段都是字符串，按资产或市场的精度写出全部小数位。
 
+输出文件量大，字段名用缩写，三类文件里同一个缩写意思相同：`i` 自己的 id，`t` 时间，`u` 用户，`m` / `mi` 市场名 / id，`p` 价格，`q` 数量。下面的表里两种名字都列出。
+
 **订单**：`order.put_limit`、`order.put_market`、`order.cancel` 的回包，`order.pending` 的 `records`，`order.pending_detail` 的回包（订单不存在时为 `null`），以及输出文件 `orders`。
 
-| 字段 | 含义 |
-|------|------|
-| `id` | 订单号 |
-| `market_id`、`market` | 市场 |
-| `user` | 用户 |
-| `type` | 1 限价单，2 市价单 |
-| `side` | 1 卖，2 买 |
-| `ctime`、`mtime` | 创建时间、最后更新时间（Unix 秒，带小数） |
-| `price`、`amount` | 下单价格、下单数量；市价单的价格是保护价（最差吃到的价格），市价买单的 `amount` 是要花的 money |
-| `left` | 还没成交的数量；市价买单是还没花的 money |
-| `frozen` | 还冻结着的资产：卖单是 stock，买单是 money。只在回包里有，`orders` 文件里没有（订单结束时冻结已全部退回） |
-| `filled_stock`、`filled_money` | 累计成交的数量（stock）和成交额（money） |
-| `money_fee`、`stock_fee` | 累计付的手续费，按付费资产分开：卖方总是付 money；买方可用 money 够时付 money，不够时从收到的 stock 里扣 |
-| `source` | 下单时带的来源 |
+| 回包 | `orders` 文件 | 含义 |
+|------|------|------|
+| `id` | `i` | 订单号 |
+| `market_id`、`market` | `mi`、`m` | 市场 |
+| `user` | `u` | 用户 |
+| `type` | `tp` | 1 限价单，2 市价单 |
+| `side` | `s` | 1 卖，2 买 |
+| `ctime`、`mtime` | `ct`、`mt` | 创建时间、最后更新时间（Unix 秒，带小数） |
+| `price`、`amount` | `p`、`q` | 下单价格、下单数量；市价单的价格是保护价（最差吃到的价格），市价买单的数量是要花的 money |
+| `left` | `l` | 还没成交的数量；市价买单是还没花的 money |
+| `frozen` | 无 | 还冻结着的资产：卖单是 stock，买单是 money。`orders` 文件里没有：订单结束时冻结已全部退回 |
+| `filled_stock`、`filled_money` | `fs`、`fm` | 累计成交的数量（stock）和成交额（money） |
+| `money_fee`、`stock_fee` | `mf`、`sf` | 累计付的手续费，按付费资产分开：卖方总是付 money；买方可用 money 够时付 money，不够时从收到的 stock 里扣 |
+| `source` | `src` | 下单时带的来源 |
 
 `orders` 文件只记录有过成交的订单，在它结束时（全部成交，或部分成交后撤单）记一次。
 
 **成交**：输出文件 `trades`，每笔成交一行。
 
-| 字段 | 含义 |
-|------|------|
-| `id` | 成交号 |
-| `time` | 成交时间 |
-| `market_id`、`market` | 市场 |
-| `taker_side` | taker 的方向：1 卖，2 买 |
-| `price` | 成交价，即 maker 的价格 |
-| `amount` | 成交数量（stock） |
-| `money` | 成交额，`price × amount` 向下截断到 money 的精度；买方付出和卖方收到的都是这个数 |
-| `ask_id`、`ask_user` | 卖方的订单号和用户 |
-| `ask_fee`、`ask_fee_asset_id`、`ask_fee_asset` | 卖方这笔成交的手续费，和付费资产 |
-| `bid_id`、`bid_user`、`bid_fee`、`bid_fee_asset_id`、`bid_fee_asset` | 买方的，同上 |
+| 字段 | 全名 | 含义 |
+|------|------|------|
+| `i` | id | 成交号 |
+| `t` | time | 成交时间 |
+| `mi`、`m` | market_id、market | 市场 |
+| `ts` | taker_side | taker 的方向：1 卖，2 买 |
+| `p` | price | 成交价，即 maker 的价格 |
+| `q` | amount | 成交数量（stock） |
+| `mn` | money | 成交额，价格 × 数量向下截断到 money 的精度；买方付出和卖方收到的都是这个数 |
+| `ao`、`au` | ask order、ask user | 卖方的订单号和用户 |
+| `af`、`afi`、`afa` | ask fee、ask fee asset id、ask fee asset | 卖方这笔成交的手续费，和付费资产 |
+| `bo`、`bu`、`bf`、`bfi`、`bfa` | bid … | 买方的，同上 |
 
 **余额流水**：输出文件 `balances`，只在用户某个资产的总额（可用 + 冻结）变化时记录：充值、提现、成交的收付、手续费。冻结和解冻不改变总额，不记录。
 
-| 字段 | 含义 |
-|------|------|
-| `time`、`user` | 时间、用户 |
-| `asset_id`、`asset` | 资产 |
-| `business` | 业务：`asset.update` 带来的业务名（如 `deposit`），或成交产生的 `trade`、`fee` |
-| `change` | 变化量，有正负 |
-| `balance` | 变化后的可用余额 |
-| `detail` | `asset.update` 时是请求里的 `detail`；成交时是 `{"mi": 市场 id, "m": 市场名, "i": 订单号, "t": 成交号}` |
+| 字段 | 全名 | 含义 |
+|------|------|------|
+| `t`、`u` | time、user | 时间、用户 |
+| `ai`、`a` | asset_id、asset | 资产 |
+| `b` | business | 业务：`asset.update` 带来的业务名（如 `deposit`），或成交产生的 `trade`、`fee` |
+| `c` | change | 变化量，有正负 |
+| `bl` | balance | 变化后的可用余额 |
+| `d` | detail | `asset.update` 时是请求里的 `detail`，原样写出，没有时不写；成交时是 `{"mi": 市场 id, "m": 市场名, "o": 订单号, "tr": 成交号}` |
 
 系统用户（0）的余额变化都不写流水：每笔成交的手续费都进它的账户，写下来流水量会和成交一样多，也没有下游需要；对它的 `asset.update` 同样不写。
 

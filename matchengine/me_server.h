@@ -159,8 +159,8 @@ void reply_thread_fini(void);
 void reply_success(const me_task *task);
 void reply_order(const me_task *task, const order_t *order);
 
-/* an order as JSON: in a reply with what it still holds frozen, in the
- * output (done, nothing frozen) without */
-void write_order(json_writer *w, const order_t *order, bool with_frozen);
+/* an order as JSON, in a reply (the output has text_order in me_message.c,
+ * with short names) */
+void write_order(json_writer *json, const order_t *order);
 
 # endif
