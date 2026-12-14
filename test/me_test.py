@@ -204,6 +204,7 @@ def test_basic(c, n, eng):
     test_depth(c, n)
     test_notify(c, n)
     test_market(c)
+    test_max(c)
 
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
@@ -353,6 +354,24 @@ def test_market(c):
     c.call(CMD_ORDER_CANCEL, 21, eth, bids[2])
 
 
+def test_max(c):
+    """a taker adds up no more than 10^18 either: an ask that trades at the
+    prices of bids above its own takes in more money than it was checked
+    for, and stops once the next trade would pass the bound"""
+    btc = M["BTCUSDT"]
+    for i in range(2):
+        c.call(CMD_ASSET_UPDATE, 41, A["USDT"], "deposit", 4100 + i, "10000000000", None)
+    c.call(CMD_ASSET_UPDATE, 40, A["BTC"], "deposit", 4000, "200000", None)
+    bids = [c.call(CMD_ORDER_PUT_LIMIT, 41, btc, BID, "100000", "100000", "test")["id"] for _ in range(2)]
+    o = c.call(CMD_ORDER_PUT_LIMIT, 40, btc, ASK, "200000", "1", "test")
+    check(D(o["filled_money"]) == D("10000000000") and D(o["left"]) == D("100000"), f"one trade, then the bound {o}")
+    check(D(o["frozen"]) == 0 and c.call(CMD_ORDER_PENDING, 40, btc, 0, 10)["total"] == 0,
+          f"stopped: not in the book, the rest given back {o}")
+    check(balances(c, 40, "BTC")["BTC"]["available"] == D("100000"), "the BTC it did not sell")
+    check(c.call(CMD_ORDER_PENDING_DETAIL, btc, bids[1])["left"] == "100000.000000", "the second bid is there")
+    c.call(CMD_ORDER_CANCEL, 41, btc, bids[1])
+
+
 def test_notify(c, n):
     """a change of a book is told once, in the next interval, with the
     version the depth then has; nothing is told while nothing changes"""
@@ -456,12 +475,13 @@ def main():
 
     users = list(range(100, 110))
     test_random(c, users, 3000)
-    t = totals(c, [1, 2, 3, 20, 21, 22] + users)       # 20 to 22: test_market
-    want = {"BTC": D(100) * len(users) + D(10), "USDT": D(1000000) * len(users) + D(105000) + D(100000),
+    t = totals(c, [1, 2, 3, 20, 21, 22, 40, 41] + users)       # 20 to 22: test_market; 40, 41: test_max
+    want = {"BTC": D(100) * len(users) + D(10) + D(200000),
+            "USDT": D(1000000) * len(users) + D(105000) + D(100000) + D(20000000000),
             "SHIB": D(100000000000) * len(users)}
     for a in want:
         check(t[a] == want[a], f"total of {a}: {t[a]}, {want[a]} expected")
-    all_users = [0, 1, 2, 3, 20, 21, 22] + users
+    all_users = [0, 1, 2, 3, 20, 21, 22, 40, 41] + users
     markets = ["BTCUSDT", "ETHUSDT", "SHIBUSDT"]
     before = state(c, all_users, ["BTC", "USDT", "SHIB"], markets)
     c.close()

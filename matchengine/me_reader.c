@@ -49,6 +49,7 @@ typedef struct balance_list {
     asset_balance *items;
     size_t         count;
     size_t         cap;
+    bool           lost;        /* memory ran out: the list is not whole */
 } balance_list;
 
 static void collect_balance(const asset_t *asset, const balance_t *b, void *arg)
@@ -57,22 +58,27 @@ static void collect_balance(const asset_t *asset, const balance_t *b, void *arg)
     if (l->count == l->cap) {
         size_t cap = l->cap ? l->cap * 2 : 16;
         asset_balance *more = realloc(l->items, cap * sizeof(asset_balance));
-        if (more == NULL)
+        if (more == NULL) {
+            l->lost = true;
             return;
+        }
         l->items = more;
         l->cap = cap;
     }
-    l->items[l->count++] = (asset_balance){ asset, *b };
+    l->items[l->count] = (asset_balance){ asset, *b };
+    l->count++;
 }
 
 static void do_asset_query(const me_task *t)
 {
-    balance_list list = { NULL, 0, 0 };
+    balance_list list = { NULL, 0, 0, false };
     const uint32_t *ids = (const uint32_t *)t->tail;
     balance_user u;
     bool found = balance_lock_read(&u, t->user_id) == 0;
     if (t->query.count) {
         list.items = calloc(t->query.count, sizeof(asset_balance));
+        if (list.items == NULL)
+            list.lost = true;
         for (uint32_t i = 0; list.items && i < t->query.count; i++) {
             const asset_t *a = asset_get_id(ids[i]);
             list.items[list.count].asset = a;
@@ -88,6 +94,12 @@ static void do_asset_query(const me_task *t)
     if (found)
         balance_unlock(&u);
 
+    /* some balances only would look like all of them */
+    if (list.lost) {
+        free(list.items);
+        reply_error(t, ERR_INTERNAL);
+        return;
+    }
     json_writer *w = reply_begin();
     json_begin_obj(w);
     for (size_t i = 0; i < list.count; i++) {

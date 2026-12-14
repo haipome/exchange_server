@@ -285,12 +285,18 @@ int balance_sub_frozen(balance_user *u, const asset_t *asset, dec_t amount)
 
 int balance_set(balance_user *u, const asset_t *asset, const balance_t *src)
 {
+    /* both or neither */
+    dec_t available;
+    if (dec_rescale(&available, src->available, asset->prec, DEC_ROUND_DOWN) < 0)
+        return -1;
+    dec_t frozen;
+    if (dec_rescale(&frozen, src->frozen, asset->prec, DEC_ROUND_DOWN) < 0)
+        return -1;
     balance_t *b = touch(u, asset);
     if (b == NULL)
         return -1;
-    if (dec_rescale(&b->available, src->available, asset->prec, DEC_ROUND_DOWN) < 0 ||
-            dec_rescale(&b->frozen, src->frozen, asset->prec, DEC_ROUND_DOWN) < 0)
-        return -1;
+    b->available = available;
+    b->frozen = frozen;
     if (is_empty(b))
         dict_delete(u->entry->val, (void *)(uintptr_t)asset->id);
     return 0;

@@ -919,8 +919,14 @@ static int open_file(uint64_t start)
         log_fatal("binlog: open %s: %s", path, strerror(errno));
         return -1;
     }
+    /* its size: a torn write is cut back to it, so it must be right */
     struct stat st;
-    file_size = fstat(f, &st) == 0 ? (uint64_t)st.st_size : 0;
+    if (fstat(f, &st) < 0) {
+        log_fatal("binlog: stat %s: %s", path, strerror(errno));
+        close(f);
+        return -1;
+    }
+    file_size = (uint64_t)st.st_size;
     if (fd >= 0)
         close(fd);
     fd = f;
@@ -938,12 +944,16 @@ static int write_out(void)
         return 0;
     if (file_size >= settings.binlog_file_size || new_file) {
         /* a new file, named by the first record of this segment */
-        new_file = false;
         uint64_t first;
         void *p = out.data + 8;
         size_t left = 8;
         unpack_uint64_le(&p, &left, &first);
-        open_file(first);
+        if (open_file(first) < 0) {
+            break_binlog("a new file can't be opened");
+            out.size = 0;
+            return -1;
+        }
+        new_file = false;
     }
     size_t done = 0;
     while (done < out.size) {
@@ -953,19 +963,30 @@ static int write_out(void)
                 continue;
             char why[300];
             snprintf(why, sizeof(why), "write: %s", strerror(errno));
-            /* what went of this write would be a torn segment: cut back */
-            if (done > 0 && ftruncate(fd, (off_t)file_size) < 0)
-                log_fatal("binlog: ftruncate: %s, the file ends with a torn segment", strerror(errno));
+            /* part of the segment is in the file: cut it off, a torn
+             * segment there would stop the next start */
+            if (done > 0) {
+                if (ftruncate(fd, (off_t)file_size) < 0)
+                    log_fatal("binlog: ftruncate: %s, the file ends with a torn segment", strerror(errno));
+            }
             break_binlog(why);
             out.size = 0;
             return -1;
         }
         done += (size_t)n;
     }
-    if (settings.binlog_fsync)
-        fdatasync(fd);
     file_size += out.size;
     out.size = 0;
+    /* replies go once this returns 0: with binlog_fsync, only once the
+     * disk has it */
+    if (settings.binlog_fsync) {
+        if (fdatasync(fd) < 0) {
+            char why[300];
+            snprintf(why, sizeof(why), "fdatasync: %s", strerror(errno));
+            break_binlog(why);
+            return -1;
+        }
+    }
     return 0;
 }
 
@@ -1254,39 +1275,33 @@ static uint64_t absorb_round(void)
 }
 
 /*
- * A round: a batch of every writer. What each writer handed over is in
- * order, whole requests. The cut is the lowest watermark, gone back so
- * that it cuts no request; the records up to it are merged into one
- * segment and written, the rest waits for the next write.
- *
- * What the rounds that are ready hold, as one segment: one write (and one
- * fdatasync) for all of them. While a write takes its time, the rounds
- * that come meanwhile wait in the queues, and go together the next time:
- * the slower the disk, the more a write carries (group commit).
+ * One segment: the records of the writers up to the cut, merged and
+ * written. The cut is the watermark, gone back so that it cuts no request,
+ * and no further than a snapshot. true if it ended at a snapshot: there
+ * may be more to write past it, into the new file.
  */
-static void write_rounds(void)
+static bool write_segment(uint64_t watermark)
 {
-    uint64_t watermark = 0;
-    while (round_ready())
-        watermark = absorb_round();
-
     if (binlog_broken()) {
         /* nothing more goes to the files */
         for (int i = 0; i < writer_count(); i++)
             buf_free(&pending[i]);
-        return;
+        return false;
     }
     for (int i = 0; i < writer_count(); i++) {
         if (list_requests(&pending[i], &requests[i]) < 0) {
             break_binlog("out of memory for the requests of a round");
-            return;
+            return false;
         }
     }
     uint64_t cut = request_cut(watermark);
     /* a snapshot: no segment goes past its sequence number, a cut of no
      * request (every writer was between two requests at the barrier) */
-    if (split_at > written_last && cut > split_at)
+    bool at_snapshot = false;
+    if (split_at > written_last && cut > split_at) {
         cut = split_at;
+        at_snapshot = true;
+    }
     size_t prefix[MAX_WRITERS];
     for (int i = 0; i < writer_count(); i++)
         prefix[i] = prefix_upto(&requests[i], cut);
@@ -1294,7 +1309,7 @@ static void write_rounds(void)
     out.size = 0;
     if (buf_reserve(&out, SEGMENT_HEAD) < 0) {
         break_binlog("out of memory for the segment of a round");
-        return;
+        return false;
     }
     out.size = SEGMENT_HEAD;
     /* the last record in out is counted written once it is in the file */
@@ -1315,6 +1330,32 @@ static void write_rounds(void)
     }
     out.size = 0;
     split_after_snapshot(last);
+    /* again only after a write that moved on: never round in circles */
+    return at_snapshot && count > 0 && !binlog_broken();
+}
+
+/*
+ * A round: a batch of every writer. What each writer handed over is in
+ * order, whole requests. The cut is the lowest watermark, gone back so
+ * that it cuts no request; the records up to it are merged into one
+ * segment and written, the rest waits for the next write.
+ *
+ * What the rounds that are ready hold, as one segment: one write (and one
+ * fdatasync) for all of them. While a write takes its time, the rounds
+ * that come meanwhile wait in the queues, and go together the next time:
+ * the slower the disk, the more a write carries (group commit).
+ */
+static void write_rounds(void)
+{
+    uint64_t watermark = 0;
+    while (round_ready())
+        watermark = absorb_round();
+
+    /* a segment ends at a snapshot: what is ready past it goes at once,
+     * into the new file, not with the next rounds, of which the final one
+     * has none */
+    while (write_segment(watermark))
+        ;
 }
 
 static int on_thread_start(nw_exe *e)
@@ -1329,8 +1370,10 @@ static void on_task(nw_exe *e, void *data, size_t size)
     if (node == NULL) {
         batch_task *task = data;
         break_binlog("out of memory for a batch");
-        buf_free(task->buf);
-        free(task->buf);
+        if (task->buf) {
+            buf_free(task->buf);
+            free(task->buf);
+        }
         return;
     }
     node->task = *(batch_task *)data;

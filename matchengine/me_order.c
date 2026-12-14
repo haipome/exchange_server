@@ -220,6 +220,15 @@ static dec_t trade_fee_rate(const order_t *o, const order_t *taker)
     return rates.maker;
 }
 
+/* whether sum + more goes past ME_MAX_COEF, in the scale of sum */
+static bool beyond_max(dec_t sum, dec_t more)
+{
+    dec_t total;
+    if (dec_add(&total, sum, more) < 0)
+        return true;
+    return total.coef > ME_MAX_COEF;
+}
+
 /* the trade between the taker and the maker, at the price of the maker,
  * of want of the stock at most (amount_prec); -1 if its value overflows (a
  * bug, logged) */
@@ -248,6 +257,15 @@ static int trade_init(trade_info *d, market_t *m, order_t *taker, order_t *maker
     }
     if (dec_rescale(&d->stock, d->amount, m->stock->prec, DEC_ROUND_DOWN) < 0) {
         log_fatal("bug: overflow in a trade of %s: amount %s", m->name, dec_str(d->amount, false));
+        return -1;
+    }
+    /* what the taker adds up stays within ME_MAX_COEF: trading at the
+     * prices of others, an ask may take in more money than it asked for,
+     * and a market bid more stock. A maker trades at its own price, within
+     * what it was checked for */
+    if (beyond_max(taker->filled_money, d->money) || beyond_max(taker->filled_stock, d->amount)) {
+        log_warn("order %"PRIu64" of %s stops: what it filled reaches the most an order may add up",
+                taker->id, m->name);
         return -1;
     }
     d->id = __atomic_add_fetch(&trade_id_last, 1, __ATOMIC_RELAXED);
