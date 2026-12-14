@@ -41,7 +41,7 @@ typedef struct me_settings {
     dec_t           default_maker_fee;
 
     char           *data_dir;           /* binlog/ and snapshot/ below it */
-    double          binlog_flush_interval;
+    int             binlog_flush_interval;  /* ms: replies wait for the binlog, half of it on average */
     bool            binlog_fsync;
     uint64_t        binlog_file_size;   /* a new file from this size on */
     int             snapshot_interval;  /* seconds */

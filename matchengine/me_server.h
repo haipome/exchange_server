@@ -19,6 +19,7 @@ enum {
     TASK_FLUSH,             /* hand the binlog over: writers */
     TASK_SNAPSHOT,          /* wait at the barrier of a snapshot: writers and readers */
     TASK_MARKET_STATUS,     /* suspend or resume a market (cli): a writer */
+    TASK_DURABLE,           /* the binlog was written further: let go of what waits for it, writers */
 };
 
 /*
@@ -122,6 +123,11 @@ void stop_server(void);
 /* close the connections and free the server, once the writers and readers
  * are stopped: they send replies through it */
 void fini_server(void);
+
+/* a reply a writer kept until the binlog held its request (me_writer.h):
+ * as it is, or as "service unavailable" when the binlog broke first */
+void reply_release(const void *data, size_t size);
+void reply_release_failed(const void *data, size_t size);
 
 /*
  * Replies, from any thread. A result is written with the writer that

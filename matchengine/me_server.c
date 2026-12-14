@@ -131,20 +131,49 @@ typedef struct hub_reply {
     order_t  order;
 } hub_reply;
 
+/* a reply of a writer while it waits for the binlog (me_writer.h) */
+typedef struct deferred_reply {
+    uint64_t  ses_id;
+    hub_reply reply;
+} deferred_reply;
+
 static int hub_send(const me_task *task, uint32_t kind, int code, const order_t *order)
 {
-    hub_reply r;
+    deferred_reply d;
+    hub_reply *r = &d.reply;
     size_t size = offsetof(hub_reply, order);
-    r.kind = kind;
-    r.command = task->command;
-    r.sequence = task->sequence;
-    r.code = code;
-    r.req_id = task->req_id;
+    d.ses_id = task->ses_id;
+    r->kind = kind;
+    r->command = task->command;
+    r->sequence = task->sequence;
+    r->code = code;
+    r->req_id = task->req_id;
     if (order) {
-        r.order = *order;
-        size = sizeof(r);
+        r->order = *order;
+        size = sizeof(hub_reply);
     }
-    return rpc_hub_send(svr, task->ses_id, &r, size);
+    /* on a writer, once the binlog holds the request */
+    if (writer_defer(WRITER_DEFER_REPLY, &d, offsetof(deferred_reply, reply) + size))
+        return 0;
+    return rpc_hub_send(svr, task->ses_id, r, size);
+}
+
+void reply_release(const void *data, size_t size)
+{
+    const deferred_reply *d = data;
+    size_t reply_size = size - offsetof(deferred_reply, reply);
+    if (rpc_hub_send(svr, d->ses_id, &d->reply, reply_size) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", d->ses_id);
+}
+
+void reply_release_failed(const void *data, size_t size)
+{
+    const deferred_reply *d = data;
+    hub_reply r = d->reply;
+    r.kind = HUB_ERROR;
+    r.code = ERR_SERVICE_UNAVAILABLE;
+    if (rpc_hub_send(svr, d->ses_id, &r, offsetof(hub_reply, order)) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", d->ses_id);
 }
 
 /* a reply without error: its result written by `result` */

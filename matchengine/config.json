@@ -34,7 +34,7 @@
     "default_taker_fee": "0.002",
     "default_maker_fee": "0.001",
     "data_dir": "/var/lib/matchengine",
-    "binlog_flush_interval": 0.05,
+    "binlog_flush_interval": 1,
     "binlog_fsync": false,
     "binlog_file_size": 1073741824,
     "snapshot_interval": 3600,

@@ -1,8 +1,8 @@
 /*
  * The binlog, see me_binlog.h and doc/matchengine_design.md, 9.
  *
- * A file is a run of segments, one for each round the thread of the
- * binlog writes (write_round):
+ * A file is a run of segments, one for each write of the thread of the
+ * binlog, which takes every round that is ready (write_rounds):
  *
  *   | size u32 | crc32 u32 | first u64 | last u64 | count u32 | records |
  *
@@ -20,6 +20,10 @@
  * whole or not at all: after a crash the state is the one of a moment
  * between requests, never half of one (a frozen amount without its order,
  * one side of a trade).
+ *
+ * The replies of the writers and their output wait for the binlog: once a
+ * segment is in the file (fdatasync'ed, with binlog_fsync), written_last
+ * says how far, and the writers are told (writer_notify), see me_writer.h.
  */
 
 # define _GNU_SOURCE
@@ -893,9 +897,11 @@ int64_t binlog_replay(uint64_t from)
 /* a record can't be written: the binlog is broken, see `broken` */
 static void break_binlog(const char *why)
 {
-    if (__atomic_exchange_n(&broken, 1, __ATOMIC_SEQ_CST) == 0)
-        log_fatal("binlog: %s: no more is written, requests that change the state are refused, "
-                "restart the process", why);
+    if (__atomic_exchange_n(&broken, 1, __ATOMIC_SEQ_CST) != 0)
+        return;
+    log_fatal("binlog: %s: no more is written, requests that change the state are refused, "
+            "restart the process", why);
+    writer_notify();        /* what waits for the binlog is failed */
 }
 
 bool binlog_broken(void)
@@ -1026,8 +1032,10 @@ static void take_batches(batch_node **nodes, uint64_t *watermark)
 static void free_batches(batch_node **nodes)
 {
     for (int i = 0; i < writer_count(); i++) {
-        buf_free(nodes[i]->task.buf);
-        free(nodes[i]->task.buf);
+        if (nodes[i]->task.buf) {
+            buf_free(nodes[i]->task.buf);
+            free(nodes[i]->task.buf);
+        }
         free(nodes[i]);
     }
 }
@@ -1036,6 +1044,8 @@ static void free_batches(batch_node **nodes)
  * memory ran out */
 static int absorb_batch(binlog_buf *rest, binlog_buf *batch)
 {
+    if (batch == NULL)
+        return 0;           /* the writer had nothing: its watermark alone */
     /* a writer hands its batch over between two requests: the records
      * after the last end are a request too */
     if (buf_end_request(batch) < 0)
@@ -1225,7 +1235,18 @@ static void split_after_snapshot(uint64_t last)
  * are merged into one segment and written, the rest waits for the next
  * round.
  */
-static void write_round(void)
+/* every writer has handed over a batch of the next round */
+static bool round_ready(void)
+{
+    for (int i = 0; i < writer_count(); i++) {
+        if (queue_head[i] == NULL)
+            return false;
+    }
+    return true;
+}
+
+/* the batches of the next round into pending; its watermark */
+static uint64_t absorb_round(void)
 {
     batch_node *nodes[MAX_WRITERS];
     uint64_t watermark;
@@ -1235,6 +1256,20 @@ static void write_round(void)
             break_binlog("out of memory for the records of a round");
     }
     free_batches(nodes);
+    return watermark;
+}
+
+/*
+ * What the rounds that are ready hold, as one segment: one write (and one
+ * fdatasync) for all of them. While a write takes its time, the rounds
+ * that come meanwhile wait in the queues, and go together the next time:
+ * the slower the disk, the more a write carries (group commit).
+ */
+static void write_rounds(void)
+{
+    uint64_t watermark = 0;
+    while (round_ready())
+        watermark = absorb_round();
 
     if (binlog_broken()) {
         /* nothing more goes to the files */
@@ -1273,8 +1308,10 @@ static void write_round(void)
     if (count > 0) {
         segment_close(first, last, count);
         if (write_out() == 0) {
-            __atomic_store_n(&written_last, last, __ATOMIC_RELAXED);
+            /* the replies and the output of the requests up to last may go */
+            __atomic_store_n(&written_last, last, __ATOMIC_RELEASE);
             written_count += count;
+            writer_notify();
         }
     }
     out.size = 0;
@@ -1306,13 +1343,8 @@ static void on_task(nw_exe *e, void *data, size_t size)
         queue_head[w] = node;
     queue_tail[w] = node;
 
-    for (;;) {
-        for (int i = 0; i < writer_count(); i++) {
-            if (queue_head[i] == NULL)
-                return;
-        }
-        write_round();
-    }
+    if (round_ready())
+        write_rounds();
 }
 
 /* hand the buffer of this writer to the binlog thread, and take a new one */
@@ -1325,6 +1357,15 @@ static void hand_over(uint64_t round, bool final, bool snapshot, uint64_t waterm
     task.round = round;
     task.watermark = watermark;
     task.buf = tl_buf;
+
+    /* nothing in it: the watermark alone goes, the buffer stays. A round
+     * comes every millisecond, mostly empty on an idle writer */
+    if (tl_buf->size == 0) {
+        task.buf = NULL;
+        while (nw_exe_add(exe, &task, sizeof(task)) < 0)
+            usleep(100);
+        return;
+    }
 
     /* a new buffer for what comes next; with none, the records wait for the
      * next round, but the final round has no next: it goes without one */
@@ -1423,7 +1464,7 @@ void fini_binlog(void)
 
 uint64_t binlog_written(void)
 {
-    return __atomic_load_n(&written_last, __ATOMIC_RELAXED);
+    return __atomic_load_n(&written_last, __ATOMIC_ACQUIRE);
 }
 
 void binlog_clean(uint64_t index)

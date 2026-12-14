@@ -18,6 +18,7 @@
 # include "ut_log.h"
 # include "ut_misc.h"
 # include "ut_define.h"
+# include "me_writer.h"
 
 enum {
     EVENT_ORDER = 1,
@@ -78,7 +79,7 @@ static uint64_t dropped;
  * is dropped (and counted): the output must not stop the matching */
 # define MESSAGE_WAIT_SPINS 1000
 
-static void put(const void *ev, size_t size)
+void message_release(const void *ev, size_t size)
 {
     for (int i = 0; i < MESSAGE_WAIT_SPINS; i++) {
         if (nw_exe_add(exe, ev, size) == 0)
@@ -87,6 +88,19 @@ static void put(const void *ev, size_t size)
     }
     if (__atomic_add_fetch(&dropped, 1, __ATOMIC_RELAXED) % 1000 == 1)
         log_error("message queue full: %"PRIu64" events dropped so far", dropped);
+}
+
+void message_discard(void)
+{
+    __atomic_add_fetch(&dropped, 1, __ATOMIC_RELAXED);
+}
+
+/* on a writer, the event waits for the binlog to hold its request */
+static void put(const void *ev, size_t size)
+{
+    if (writer_defer(WRITER_DEFER_EVENT, ev, size))
+        return;
+    message_release(ev, size);
 }
 
 void message_order(const order_t *order)

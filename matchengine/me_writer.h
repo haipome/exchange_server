@@ -24,6 +24,25 @@ int init_writer(void);
  * the markets are read */
 int writer_count(void);
 
+/*
+ * The replies of the writers and their output wait for the binlog to hold
+ * their requests: a reply that says done is kept, a crash or not. On a
+ * writer thread, writer_defer keeps a copy of data, to go with
+ * reply_release (me_server.h) or message_release (me_message.h) once the
+ * binlog is written up to the sequence number of the end of its request;
+ * if the binlog breaks first, the reply goes as failed and the event is
+ * dropped. false on any other thread: it is to go at once.
+ */
+enum {
+    WRITER_DEFER_REPLY = 1,
+    WRITER_DEFER_EVENT,
+};
+bool writer_defer(uint32_t kind, const void *data, size_t size);
+
+/* the binlog was written further, or broke: the writers let go of what
+ * waits. From the thread of the binlog */
+void writer_notify(void);
+
 /* queue a task on the writer of a market, or on the shared writer of a
  * user; -1 if the queue is full */
 int writer_post_market(const market_t *m, const me_task *task, size_t size);

@@ -8,7 +8,12 @@ one of a moment between requests:
 
 - the total of every asset is what the users were given (fees go to the
   system user, so trades move assets, they never make or lose any);
-- the frozen amount of every user and asset is that of its orders.
+- the frozen amount of every user and asset is that of its orders;
+- what was replied to is there: a client of its own puts orders far from
+  the market and cancels some during the load, and every order and cancel
+  it had a reply for is found so after the restart. Not in the trials that
+  cut the binlog: cutting takes away what was written and replied to,
+  which a crash of the process does not do.
 
     python3 me_crash_test.py ../matchengine/matchengine ./me_bench [trials]
 """
@@ -19,6 +24,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 from decimal import Decimal as D
 
 import me_test as T
@@ -86,6 +92,49 @@ def orders_frozen(c):
     return frozen
 
 
+ACK_USER = 900000         # not one of the users of me_bench
+
+
+def put_and_cancel(stop, done):
+    """bids far below the market, a third of them cancelled, until the
+    engine is gone: the ids of the orders and cancels that had a reply"""
+    try:
+        c = Client("127.0.0.1", T.PORT)
+        T.load_ids(c)
+        c.call(CMD_ASSET_UPDATE, ACK_USER, T.A["USDT"], "deposit", random.getrandbits(48), "1000000", None)
+        while not stop.is_set():
+            o = c.call(CMD_ORDER_PUT_LIMIT, ACK_USER, T.M["BTCUSDT"], T.BID, "0.001", "100", "ack")
+            done["put"].append(o["id"])
+            if len(done["put"]) % 3 == 0:
+                oid = done["put"][-2]
+                # sent: done or not, unknown until its reply comes
+                done["cancel_sent"].append(oid)
+                c.call(CMD_ORDER_CANCEL, ACK_USER, T.M["BTCUSDT"], oid)
+                done["cancel"].append(oid)
+    except (OSError, ConnectionError, RpcError):
+        pass            # the engine was killed: what had no reply is not known
+
+
+def check_replied(what, done):
+    c = Client("127.0.0.1", T.PORT)
+    pending = set()
+    offset = 0
+    while True:
+        r = c.call(CMD_ORDER_PENDING, ACK_USER, T.M["BTCUSDT"], offset, 100)
+        pending.update(o["id"] for o in r["records"])
+        offset += 100
+        if offset >= r["total"]:
+            break
+    c.close()
+    cancelled = set(done["cancel"])
+    asked = set(done["cancel_sent"])
+    lost = [oid for oid in done["put"] if oid not in asked and oid not in pending]
+    back = [oid for oid in cancelled if oid in pending]
+    T.check(not lost, f"{what}: {len(lost)} of {len(done['put'])} orders replied to are gone: {lost[:5]}")
+    T.check(not back, f"{what}: {len(back)} of {len(cancelled)} cancels replied to are undone: {back[:5]}")
+    return len(done["put"]), len(cancelled)
+
+
 def check_state(what):
     c = Client("127.0.0.1", T.PORT)
     T.load_ids(c)
@@ -111,17 +160,27 @@ def main():
         eng = T.Engine(binary, work)
         eng.start()
         proc = run_bench(bench)
+        stop = threading.Event()
+        done = {"put": [], "cancel": [], "cancel_sent": []}
+        acker = threading.Thread(target=put_and_cancel, args=(stop, done))
+        acker.start()
         # some seconds of load, then kill
         T.time.sleep(rnd.uniform(1.0, 3.0))
         eng.stop(signal.SIGKILL)
+        stop.set()
+        acker.join()
         proc.kill()
         proc.wait()
         what = f"trial {trial}: killed under load"
-        if trial % 2 == 1:
+        cut = trial % 2 == 1
+        if cut:
             n = cut_binlog(work, rnd)
             what += f", {n} bytes cut off the binlog"
         eng.start()
         check_state(what)
+        if not cut:
+            puts, cancels = check_replied(what, done)
+            what += f", {puts} orders and {cancels} cancels replied to are there"
         print(what + ": checked")
         eng.stop()
         if T.failures == 0:

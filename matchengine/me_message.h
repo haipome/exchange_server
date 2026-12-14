@@ -49,7 +49,13 @@ typedef struct balance_line {
  * thread of the output, not by the writer that holds the market */
 void message_balance(const balance_line *line);
 
-/* events dropped because the queue was full */
+/* an event a writer kept until the binlog held its request (me_writer.h),
+ * to the queue of the output now */
+void message_release(const void *ev, size_t size);
+/* one the binlog broke before: dropped, and counted */
+void message_discard(void);
+
+/* events dropped: the queue was full, or the binlog broke before them */
 uint64_t message_dropped(void);
 
 # endif

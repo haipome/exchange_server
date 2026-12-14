@@ -42,7 +42,7 @@ class Engine:
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{PORT}"
         cfg["cli"]["bind"] = f"tcp@127.0.0.1:{CLI_PORT}"
         cfg["data_dir"] = os.path.join(workdir, "data")
-        cfg["binlog_flush_interval"] = 0.02
+        cfg["binlog_flush_interval"] = 2        # ms: a reply waits for the binlog, a round or two
         cfg["binlog_file_size"] = 4096          # small files: rotation is tested too
         cfg["depth_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
         cfg["depth_interval_ms"] = int(INTERVAL * 1000)

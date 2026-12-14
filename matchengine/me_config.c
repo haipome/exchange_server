@@ -60,7 +60,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_dec(root, "default_taker_fee", &settings.default_taker_fee, FEE_PREC, true, NULL));
     ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, FEE_PREC, true, NULL));
     ERR_RET_LN(read_cfg_str(root, "data_dir", data_dir, true, NULL));
-    ERR_RET_LN(read_cfg_real(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 0.05));
+    ERR_RET_LN(read_cfg_int(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 1));
     ERR_RET_LN(read_cfg_bool(root, "binlog_fsync", &settings.binlog_fsync, false, false));
     ERR_RET_LN(read_cfg_uint64(root, "binlog_file_size", &settings.binlog_file_size, false, 1ULL << 30));
     ERR_RET_LN(read_cfg_int(root, "snapshot_interval", &settings.snapshot_interval, false, 3600));
@@ -118,10 +118,14 @@ int init_config(const char *path)
         fprintf(stderr, "config: svr.thread_count: at least 1, the IO threads\n");
         goto out;
     }
-    if (settings.binlog_flush_interval <= 0 || settings.snapshot_interval < 10 || settings.snapshot_keep < 1 ||
-            settings.update_keep_days < 1 || settings.message_keep_days < 1) {
-        fprintf(stderr, "config: binlog_flush_interval, snapshot_interval (>= 10), snapshot_keep, "
-                "update_keep_days and message_keep_days must be positive\n");
+    if (settings.binlog_flush_interval < 1 || settings.binlog_flush_interval > 1000) {
+        fprintf(stderr, "config: binlog_flush_interval is 1 to 1000 (ms)\n");
+        goto out;
+    }
+    if (settings.snapshot_interval < 10 || settings.snapshot_keep < 1 || settings.update_keep_days < 1 ||
+            settings.message_keep_days < 1) {
+        fprintf(stderr, "config: snapshot_interval (>= 10), snapshot_keep, update_keep_days and "
+                "message_keep_days must be positive\n");
         goto out;
     }
     if (check_fee("default_taker_fee", settings.default_taker_fee) < 0)

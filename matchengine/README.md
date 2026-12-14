@@ -56,6 +56,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 - 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
 - `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
 - 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
+- 写请求（下单、撤单、`asset.update`）的回包，在 binlog 写下这个请求之后才发出：收到成功回包的，进程崩溃后一定还在（`binlog_fsync` 打开时断电也在）。binlog 每 `binlog_flush_interval` 毫秒（默认 1）刷新一次，回包平均多等半个周期。没有收到回包的请求结果不确定：`asset.update` 可以用同一个 `business_id` 重试，下单重试可能重复下单。查询不等 binlog，可能看到还没写下的状态。
 - 顺序：同一个市场的下单、撤单按到达顺序执行。不同市场的订单、充值和下单可能由不同的写线程处理，不保证顺序；后一个请求依赖前一个的结果时（比如先卖 A、再用得到的钱买 B，或者先充值、再下单），要等前一个的回包再发。
 
 ## 深度通知
@@ -146,7 +147,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 cd ../test
 python3 me_test.py ../matchengine/matchengine         # 功能测试：结算、手续费、重启恢复、kill -9 恢复
 make                                                  # 编译压测程序 me_bench（基于 asnw）
-python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # 崩溃测试：压测中 kill -9、截断 binlog，检查守恒和冻结
+python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # 崩溃测试：压测中 kill -9、截断 binlog，检查守恒、冻结，以及收到回包的下单和撤单都还在
 ./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000   # 压测：闭环，测吞吐上限
 ./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 10 -d 5000   # 压测：固定速率，测这个负载下的延迟
 ./me_bench --help                                     # 全部参数

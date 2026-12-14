@@ -137,7 +137,7 @@ int main(int argc, char *argv[])
     if (init_cli() < 0)
         return fail("cli can't listen");
 
-    nw_timer_set(&flush_timer, settings.binlog_flush_interval, true, on_flush, NULL);
+    nw_timer_set(&flush_timer, settings.binlog_flush_interval / 1000.0, true, on_flush, NULL);
     nw_timer_start(&flush_timer);
     nw_timer_set(&expire_timer, 3600, true, on_expire, NULL);
     nw_timer_start(&expire_timer);

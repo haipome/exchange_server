@@ -104,7 +104,9 @@ void binlog_clean(uint64_t index);
  * requests that change the state are to be refused. Any thread */
 bool binlog_broken(void);
 
-/* number of records written to files, and the last sequence number there */
+/* the last sequence number in the files (and fdatasync'ed, with
+ * binlog_fsync): a request whose records are all up to it is kept. Any
+ * thread */
 uint64_t binlog_written(void);
 
 # endif
