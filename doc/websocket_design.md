@@ -1,85 +1,85 @@
-# WebSocket 推送服务设计（草案）
+# WebSocket push service design (draft)
 
-把行情和用户自己的订单、成交、余额实时推给客户端（浏览器、App、API 程序）。由两个服务组成：
+Push market data, and each user's own orders, trades and balances, to clients (browsers, apps, API programs) in real time. It consists of two services:
 
-- **ws 服务：** 基于 asnw 的 `nw_ws`，多线程，可以部署多个实例。
-- **cachecenter：** 收撮合引擎的深度通知，统一拉取深度，广播给所有 ws 实例。
+- **ws service:** based on asnw's `nw_ws`, multithreaded, can be deployed as multiple instances.
+- **cachecenter:** receives depth notifications from the matching engine, fetches depth in one place, and broadcasts it to all ws instances.
 
-状态：**设计中，未实现**。标"估算"的数字没有实测，实现后要压测确认。
-
----
-
-## 1. 范围
-
-**要做的**
-
-- 公共频道：深度、最新成交。
-- 私有频道（要先鉴权）：自己的订单、成交、余额。
-- 深度按用户等级分两档：VIP 连接收到即推，普通连接延迟 `delay_time` 推送（第 5.3 节）。
-
-**不做的**
-
-- 下单、撤单：走网关和撮合引擎的 rpc，不经过 ws 服务。
-- 历史数据查询：走历史库。
+Status: **in design, not implemented**. Numbers marked "estimate" have not been measured. Benchmark them to confirm after implementation.
 
 ---
 
-## 2. 整体结构
+## 1. Scope
+
+**In scope**
+
+- Public channels: depth, latest trades.
+- Private channels (authentication required first): your own orders, trades, balances.
+- Depth has two tiers by user level: VIP connections get it pushed as soon as it arrives, regular connections get it after a delay of `delay_time` (section 5.3).
+
+**Out of scope**
+
+- Place an order, cancel an order: these go through the gateway and the matching engine's rpc, not through the ws service.
+- History queries: these go to the history database.
+
+---
+
+## 2. Overall structure
 
 ```
-            输出                  ┌────────── ws 服务（每个实例） ─────────────────────┐
-撮合引擎 ────────▶ Kafka ───────▶ │ Kafka 线程：读一批，压缩，nw_hub_post                │
-   │  ▲                           │ 主线程：收 cachecenter 的深度，nw_hub_post；          │
-   │  │ 深度通知 → order.depth    │         每秒查在线用户的余额                         │
-   │  └──── cachecenter ── 广播 ─▶ │        ▼                                            │
-   │        （一份结果发给所有实例）│ 工作线程 0 … N-1（on_hub_post）                      │
-   │                              │   各自的连接、各自的订阅表，发给本线程的订阅者       │──▶ 客户端
-   └──── asset.query ◀────────────│                                                     │
-                                  └─────────────────────────────────────────────────────┘
+                 output                   ┌───────────── ws service (each instance) ──────────────────────────────────────┐
+matching engine ───────▶ Kafka ──────────▶│ Kafka thread: read a batch, compress, nw_hub_post                             │
+   │  ▲                                   │ main thread: receive depth from cachecenter, nw_hub_post;                     │
+   │  │ depth notification → order.depth  │              query online users' balances every second                        │
+   │  └──── cachecenter ── broadcast ────▶│        ▼                                                                      │
+   │        (one result for all instances)│ worker threads 0 … N-1 (on_hub_post)                                          │
+   │                                      │   own connections, own subscription table, send to this thread's subscribers  │──▶ clients
+   └──── asset.query ◀────────────────────│                                                                               │
+                                          └───────────────────────────────────────────────────────────────────────────────┘
 ```
 
-三种输入：
+Three inputs:
 
-| 输入 | 内容 | 来源 |
+| Input | Content | Source |
 |---|---|---|
-| 事件 | 成交、结束的订单、余额流水 | 撮合引擎的输出，经 Kafka |
-| 深度 | 每个市场、每种合并精度的前 N 档 | cachecenter 广播（第 5 节） |
-| 余额 | 在线用户每种资产的可用和冻结 | ws 服务每秒向撮合引擎查询（第 6 节） |
+| Events | Trades, finished orders, balance history | Matching engine output, via Kafka |
+| Depth | Top N levels for each market and each merge precision | cachecenter broadcast (section 5) |
+| Balances | Available and frozen for each asset of online users | The ws service queries the matching engine every second (section 6) |
 
-撮合引擎现在的输出是本地文件（`orders`、`trades`、`balances`），要先加 Kafka 输出，或者写一个把文件转发到 Kafka 的桥接程序。
+The matching engine's output is currently local files (`orders`, `trades`, `balances`). First add Kafka output, or write a bridge program that forwards the files to Kafka.
 
 ---
 
-## 3. ws 服务的线程模型
+## 3. Thread model of the ws service
 
-### 3.1 线程
+### 3.1 Threads
 
-| 线程 | 做什么 |
+| Thread | What it does |
 |---|---|
-| 工作线程 0 … N-1 | `nw_ws_svr_cfg` 的 `thread_count` 个。连接分布在这些线程上，一个连接的所有回调都在它所属的线程执行。每个线程维护自己那些连接的订阅表，只有本线程读写，不加锁 |
-| Kafka 线程 | 读 Kafka，每读到一批，编码、压缩一次，用 `nw_hub_post` 交给所有工作线程 |
-| 主线程 | 创建 ws 服务器；连接 cachecenter，收到深度后用 `nw_hub_post` 交给所有工作线程；每秒收集在线用户、查询余额（第 6 节） |
+| Worker threads 0 … N-1 | There are `thread_count` of them, from `nw_ws_svr_cfg`. Connections are spread across these threads, and all callbacks of a connection run in the thread it belongs to. Each thread maintains the subscription table of its own connections. Only that thread reads and writes it, with no locks |
+| Kafka thread | Reads Kafka. For each batch it reads, it encodes and compresses once, and hands the batch to all worker threads with `nw_hub_post` |
+| Main thread | Creates the ws server. Connects to cachecenter and, on receiving depth, hands it to all worker threads with `nw_hub_post`. Every second, collects online users and queries balances (section 6) |
 
-### 3.2 用到的 asnw 接口
+### 3.2 asnw interfaces used
 
-| 要做的事 | 接口（`nw_ws.h`、`nw_hub.h`） | 运行在哪个线程 |
+| Task | Interface (`nw_ws.h`, `nw_hub.h`) | Runs in which thread |
 |---|---|---|
-| 每个线程建自己的订阅表 | `on_thread_start(svr, index)`，`on_thread_stop` 释放 | 工作线程 |
-| 每个连接记住用户、等级、订阅了什么 | `on_privdata_alloc`、`on_privdata_free`，用 `nw_ws_privdata(ses)` 取 | 连接所在线程 |
-| 鉴权、订阅、退订 | `on_message` | 连接所在线程 |
-| 断开时清掉它的订阅 | `on_close`，这时 privdata 还有效 | 连接所在线程 |
-| 一份数据交给所有工作线程 | `nw_hub_post(svr->hub, data, size)`：复制一次，各线程共享 | 任何线程调用 |
-| 工作线程收到这份数据 | `on_hub_post(svr, index, data, size)`：每个工作线程各调用一次；`data` 只在回调期间有效 | 工作线程 |
-| 发给本线程的订阅者 | `nw_ws_send_deflated(ses, ...)`，带原文和压缩后的数据，按连接是否协商了压缩选择 | 工作线程 |
-| 收集各线程的数据 | `nw_hub_run(svr->hub, on_job, on_finish, on_cleanup, privdata)`：`on_job` 在每个工作线程各跑一次，全部完成后 `on_finish` 在主线程调用 | 主线程调用 |
+| Each thread builds its own subscription table | `on_thread_start(svr, index)`, freed in `on_thread_stop` | Worker thread |
+| Each connection remembers its user, level, and what it subscribed to | `on_privdata_alloc`, `on_privdata_free`, read with `nw_ws_privdata(ses)` | The connection's thread |
+| Authenticate, subscribe, unsubscribe | `on_message` | The connection's thread |
+| On disconnect, clear its subscriptions | `on_close`; privdata is still valid at this point | The connection's thread |
+| Hand one piece of data to all worker threads | `nw_hub_post(svr->hub, data, size)`: copied once, shared by all threads | Called from any thread |
+| A worker thread receives this data | `on_hub_post(svr, index, data, size)`: called once in each worker thread; `data` is valid only during the callback | Worker thread |
+| Send to this thread's subscribers | `nw_ws_send_deflated(ses, ...)`, with both the original and the compressed data; it picks one based on whether the connection negotiated compression | Worker thread |
+| Collect data from all threads | `nw_hub_run(svr->hub, on_job, on_finish, on_cleanup, privdata)`: `on_job` runs once in each worker thread; after all are done, `on_finish` is called in the main thread | Called from the main thread |
 
-### 3.3 推送的流程
+### 3.3 Push flow
 
-1. 发布方（Kafka 线程或主线程）把一批消息编码成 JSON，用 `nw_ws_deflate` 压缩一次，原文和压缩后的数据放进一个缓冲区，调用一次 `nw_hub_post`。一批消息一次调用，不逐条调用。
-2. 每个工作线程的 `on_hub_post` 在本线程的订阅表里查订阅者，逐个 `nw_ws_send_deflated`。
-3. `nw_hub_post` 返回 -1，表示有工作线程没收到（队列超过 `queue_limit`，或者内存不足），其他线程已经收到了。这时记日志、计数，不重发，否则收到的线程会收到两次。
+1. The publisher (the Kafka thread or the main thread) encodes a batch of messages as JSON, compresses it once with `nw_ws_deflate`, puts the original and the compressed data into one buffer, and calls `nw_hub_post` once. One call per batch, not one call per message.
+2. In each worker thread, `on_hub_post` looks up the subscribers in this thread's subscription table and calls `nw_ws_send_deflated` for each one.
+3. If `nw_hub_post` returns -1, some worker thread did not receive the data (its queue is over `queue_limit`, or memory ran out). The other threads have already received it. In this case, log it and count it, and do not resend. Otherwise the threads that did receive it would receive it twice.
 
-骨架：
+Skeleton:
 
 ```c
 /* one per worker: only its own thread touches it */
@@ -97,92 +97,92 @@ static void on_hub_post(nw_ws_svr *worker, uint32_t index, const void *data, siz
 
 ---
 
-## 4. 频道
+## 4. Channels
 
-| 频道 | 是否鉴权 | 订阅键 | 数据来源 |
+| Channel | Authentication | Subscription key | Data source |
 |---|---|---|---|
-| 深度 | 否 | 市场 id、合并精度、档数 | cachecenter 广播（第 5 节） |
-| 最新成交 | 否 | 市场 id | Kafka `trades` |
-| 我的订单 | 是 | user_id | Kafka：`trades` 里的 `ask_user`、`bid_user`，`orders` 里结束的订单 |
-| 我的成交 | 是 | user_id | Kafka `trades` |
-| 我的余额 | 是 | user_id | 每秒向撮合引擎查询（第 6 节） |
+| Depth | No | Market id, merge precision, number of levels | cachecenter broadcast (section 5) |
+| Latest trades | No | Market id | Kafka `trades` |
+| My orders | Yes | user_id | Kafka: `ask_user` and `bid_user` in `trades`, finished orders in `orders` |
+| My trades | Yes | user_id | Kafka `trades` |
+| My balances | Yes | user_id | Queried from the matching engine every second (section 6) |
 
-- 私有频道要先鉴权。连接的 privdata 里记下它的 user_id 和等级（VIP 或普通），订阅表按 user_id 索引。
-- 撮合引擎的 `orders` 只记录结束的订单（全部成交，或部分成交后撤单）。部分成交后仍在挂单的订单，进度用 `trades` 累加，或者查 `order.pending_detail`。
+- Private channels require authentication first. The connection's privdata records its user_id and level (VIP or regular). The subscription table is indexed by user_id.
+- The matching engine's `orders` records only finished orders (fully filled, or canceled after a partial fill). For an order that is partially filled and still rests in the book, track its progress by accumulating `trades`, or query `order.pending_detail`.
 
 ---
 
-## 5. 深度：撮合引擎通知，cachecenter 拉取、广播
+## 5. Depth: the matching engine notifies, cachecenter fetches and broadcasts
 
-撮合引擎每个市场每 `depth_interval_ms`（默认 200 ms）生成一次深度快照，订单簿变了才生成，并在深度通知端口上告诉下游（`matchengine_design.md` 第 13 节）。cachecenter 收到通知后拉取深度，同一份结果同时广播给所有 ws 实例。所有 ws 实例在同一时间推同一份深度；撮合引擎的查询量和 ws 实例数无关。
+For each market, the matching engine generates a depth snapshot every `depth_interval_ms` (default 200 ms), only if the order book has changed, and tells downstream on the depth notification port (`matchengine_design.md` section 13). On a notification, cachecenter fetches the depth and broadcasts the same result to all ws instances at once. All ws instances push the same depth at the same time. The query load on the matching engine does not depend on the number of ws instances.
 
 ### 5.1 cachecenter
 
-- **独立服务：** 基于 asnw 和 ut_rpc。rpc 服务端接受 ws 实例的订阅，rpc 客户端连撮合引擎。
-- **订阅：** ws 实例用 rpc 长连接，按（市场、合并精度）订阅。cachecenter 记下每个订阅键有哪些 ws 实例。
-- **收通知、拉取：** 连着撮合引擎的深度通知端口。收到一个市场的通知后，对这个市场每个有订阅的合并精度调用一次 `order.depth`。各市场的通知在周期内错开，拉取也随之错开。
-- **版本：** 回包的 `version` 应该等于通知里的版本，同一市场各精度的结果版本一致才广播。版本更大说明撮合引擎已经换上下一份快照，丢弃这批结果，等下一条通知。
-- **连接和重连：** 连上深度通知端口后，先对所有有订阅的键拉一次，再按通知更新。通知连接断了，重连后同样先全量拉一次。
-- **广播：** 把结果编码一次，同一份字节发给所有订阅了这个键的 ws 实例；没有新通知时，每隔 `depth_resend_timeout` 也重发一次最新的一份，让刚连上或者丢过消息的实例对齐。
-- **缓存：** 每个键保留最新一份。ws 实例订阅时立即发一份。
+- **Standalone service:** based on asnw and ut_rpc. The rpc server accepts subscriptions from ws instances. The rpc client connects to the matching engine.
+- **Subscription:** ws instances use long-lived rpc connections and subscribe by (market, merge precision). cachecenter records which ws instances are on each subscription key.
+- **Receive notifications, fetch:** It stays connected to the matching engine's depth notification port. On a notification for a market, it calls `order.depth` once for each merge precision of that market that has subscribers. The notifications of different markets are spread across the interval, so the fetches are spread too.
+- **Version:** The `version` in the reply should equal the version in the notification. Broadcast only if the results for all precisions of the same market have the same version. A larger version means the matching engine has already switched to the next snapshot. Discard this batch of results and wait for the next notification.
+- **Connect and reconnect:** After connecting to the depth notification port, first fetch once for every subscribed key, then update on notifications. If the notification connection drops, after reconnecting, likewise fetch everything once first.
+- **Broadcast:** Encode the result once, and send the same bytes to all ws instances subscribed to this key. When there is no new notification, also resend the latest copy every `depth_resend_timeout`, so that instances that just connected or lost messages can catch up.
+- **Cache:** Keep the latest copy for each key. When a ws instance subscribes, send it one copy immediately.
 
-### 5.2 ws 实例
+### 5.2 ws instance
 
-- 主线程收到 cachecenter 的深度后，用 `nw_hub_post` 交给所有工作线程（第 3.3 节）。
-- 每个工作线程保留每个订阅键的最新一份。客户端订阅时，立即推这一份。
-- 给客户端推完整的前 N 档，客户端直接替换。
+- When the main thread receives depth from cachecenter, it hands it to all worker threads with `nw_hub_post` (section 3.3).
+- Each worker thread keeps the latest copy for each subscription key. When a client subscribes, push this copy to it immediately.
+- Push the complete top N levels to the client. The client replaces its copy directly.
 
-### 5.3 VIP 和普通连接
+### 5.3 VIP and regular connections
 
-- **VIP 连接：** 工作线程收到深度后立即推送。
-- **普通连接：** 延迟 `delay_time`（默认 10 毫秒）再推。`on_hub_post` 的数据只在回调期间有效，工作线程把这份深度复制进本线程的延迟队列，到时间后推给本线程的普通订阅者。同一个订阅键在延迟期间又来了新的一份，只推最新的一份。
-- 连接的等级在鉴权时确定，记在 privdata 里；未鉴权的连接按普通处理。
-
----
-
-## 6. 余额：每秒刷新在线用户
-
-ws 服务每秒把所有在线用户的余额查一遍，只推有变化的。
-
-1. **收集在线用户：** 主线程每秒调用一次 `nw_hub_run`。`on_job` 里每个工作线程把本线程已鉴权的用户 id 和连接 id 写进自己那一格（按 `index` 分开），`on_finish` 里主线程汇总。
-2. **查询：** 主线程对每个在线用户调用一次 `asset.query`，不带资产 id，返回这个用户所有有余额的资产。查询分散到这一秒里，不集中在同一时刻发出。
-3. **只推有变化的：** 主线程记下每个用户上次推送的余额，查到的结果和上次一样就不推。
-4. **发送：** 有变化的，用 `nw_ws_send_text_id` 按连接 id 发给这个用户的每个连接。
-5. **立即刷新（可选）：** 主线程从 Kafka 的 `trades`、`balances` 里看到某个在线用户有变化，立即查一次，不等下一秒。
-
-量级（估算）：在线 5 万人，每秒约 5 万次 `asset.query`。`asset.query` 由撮合引擎的读线程处理，不加市场锁。
-
-客户端下单后，可以先用下单回包里的 `frozen` 在本地扣减可用余额，以推送为准。
+- **VIP connections:** The worker thread pushes depth as soon as it receives it.
+- **Regular connections:** Push after a delay of `delay_time` (default 10 ms). The data in `on_hub_post` is valid only during the callback, so the worker thread copies this depth into its own delay queue, and when the time is up, pushes it to this thread's regular subscribers. If a new copy for the same subscription key arrives during the delay, push only the latest one.
+- A connection's level is set at authentication and recorded in privdata. Unauthenticated connections are treated as regular.
 
 ---
 
-## 7. 慢客户端
+## 6. Balances: refresh online users every second
 
-- `nw_ws_svr_cfg` 的 `buf_limit` 限制每个连接的发送缓冲，`queue_limit` 限制交给每个工作线程的队列。
-- 超过上限的连接直接断开，客户端重连后重新订阅。
+Every second, the ws service queries the balances of all online users, and pushes only the ones that changed.
+
+1. **Collect online users:** The main thread calls `nw_hub_run` once per second. In `on_job`, each worker thread writes the user ids and connection ids of its authenticated users into its own slot (separated by `index`). In `on_finish`, the main thread merges them.
+2. **Query:** The main thread calls `asset.query` once for each online user, without asset ids. It returns all assets for which this user has a balance. The queries are spread over the second, not sent all at the same moment.
+3. **Push only changes:** The main thread records the balances last pushed to each user. If the query result is the same as last time, it does not push.
+4. **Send:** For changes, send to each of this user's connections by connection id with `nw_ws_send_text_id`.
+5. **Immediate refresh (optional):** When the main thread sees in Kafka `trades` or `balances` that an online user has a change, it queries once immediately, without waiting for the next second.
+
+Scale (estimate): 50,000 users online, about 50,000 `asset.query` calls per second. `asset.query` is handled by the matching engine's reader threads and does not take the market lock.
+
+After placing an order, the client can first deduct the available balance locally with the `frozen` in the place-order reply. The push is authoritative.
 
 ---
 
-## 8. 压缩
+## 7. Slow clients
 
-开了 permessage-deflate 时，每条消息只在发布方压缩一次（Kafka 线程或主线程，用 `nw_ws_deflate`），原文和压缩后的数据一起交给工作线程；工作线程用 `nw_ws_send_deflated` 发送，协商了压缩的连接发压缩后的，其他连接发原文。
+- In `nw_ws_svr_cfg`, `buf_limit` limits the send buffer of each connection, and `queue_limit` limits the queue handed to each worker thread.
+- A connection over the limit is disconnected right away. The client reconnects and subscribes again.
+
+---
+
+## 8. Compression
+
+With permessage-deflate enabled, each message is compressed only once, by the publisher (the Kafka thread or the main thread, with `nw_ws_deflate`). The original and the compressed data are handed to the worker threads together. Worker threads send with `nw_ws_send_deflated`: connections that negotiated compression get the compressed data, other connections get the original.
 
 ---
 
 ## 9. Kafka
 
-- 每个 ws 实例都要全量消息：每个实例用自己的消费组，或者手动分配全部分区；启动时从最新位置开始读。
-- Kafka 线程是单独的线程，阻塞读取不影响事件循环。
-- 撮合引擎不等 binlog 落盘就输出，崩溃时最后一个刷盘周期（默认 50 毫秒）内已经推出的事件，可能在恢复后的状态里不存在。余额以第 6 节的定时查询为准。
+- Every ws instance needs all messages: each instance uses its own consumer group, or manually assigns all partitions. On startup, it reads from the latest offset.
+- The Kafka thread is a separate thread, so its blocking reads do not affect the event loop.
+- The matching engine outputs without waiting for the binlog to reach disk. On a crash, events already pushed within the last flush interval (default 50 ms) may not exist in the state after recovery. For balances, the periodic query in section 6 is authoritative.
 
 ---
 
-## 10. 待定
+## 10. To be decided
 
-- 消息格式：鉴权、订阅、退订、推送的 JSON 结构。
-- 深度：cachecenter 的重发间隔、档数上限、可选的合并精度；是否按市场分成多个进程。
-- 用户等级从哪里来；`delay_time` 是否按等级分多档。
-- 最新成交、市场状态是否也走 cachecenter。
-- cachecenter 是单点，是否做主备。
-- 撮合引擎输出到 Kafka：直接加 Kafka 输出，还是写文件桥接程序。
-- 压测：每批 `nw_hub_post` 的开销、单个工作线程能推多少连接、慢客户端的内存上限。
+- Message format: the JSON structure of authentication, subscribe, unsubscribe and push messages.
+- Depth: cachecenter's resend interval, the maximum number of levels, the allowed merge precisions; whether to split it into multiple processes by market.
+- Where the user level comes from; whether `delay_time` has multiple tiers by level.
+- Whether latest trades and market status also go through cachecenter.
+- cachecenter is a single point of failure; whether to add a primary and a standby.
+- Matching engine output to Kafka: add Kafka output directly, or write a file bridge program.
+- Benchmark: the cost of each batch `nw_hub_post`, how many connections a single worker thread can push to, the memory limit for slow clients.
