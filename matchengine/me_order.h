@@ -20,7 +20,7 @@ typedef struct order_t {
     uint32_t    option;         /* not used yet */
     double      create_time;
     double      update_time;
-    dec_t       price;          /* price_prec; 0 for a market order */
+    dec_t       price;          /* price_prec; of a market order: the worst it takes */
     dec_t       amount;         /* amount_prec; of a market bid: the money to spend, money prec */
     dec_t       left;           /* as amount */
     dec_t       frozen;         /* ask: of stock, bid: of money, in its prec */
@@ -47,8 +47,10 @@ int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, 
         const char *source, uint32_t option, order_t *result);
 /* a market order: an ask sells amount of the stock (amount_prec), a bid
  * spends amount of the money (its prec), at the prices of the other side,
- * best first, as far as that side goes; what is left is given back. It is
- * never in the book. ERR_NO_LIQUIDITY if the other side is empty */
+ * best first, as far as that side goes and no further than m->protect from
+ * its best price (the order's price says how far); what is left is given
+ * back. It is never in the book. ERR_NO_LIQUIDITY if the other side is
+ * empty */
 int order_put_market(market_t *m, uint32_t user_id, uint32_t side, dec_t amount,
         const char *source, uint32_t option, order_t *result);
 int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result);

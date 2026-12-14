@@ -33,6 +33,7 @@
     "fee": "fee.json",
     "default_taker_fee": "0.002",
     "default_maker_fee": "0.001",
+    "market_order_protect": "0.05",
     "data_dir": "/var/lib/matchengine",
     "binlog_flush_interval": 1,
     "binlog_max_lag": 1000000,

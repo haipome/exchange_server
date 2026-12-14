@@ -51,6 +51,9 @@ static int read_market(const json_val *node, market_t *m, char **name, char **st
     ERR_RET_LN(read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0));
     ERR_RET_LN(read_cfg_dec(node, "min_amount", &m->min_amount, m->amount_prec, true, NULL));
     ERR_RET_LN(read_cfg_bool(node, "dedicated", &m->dedicated, false, false));
+    char def[64];
+    snprintf(def, sizeof(def), "%s", dec_str(settings.market_order_protect, false));
+    ERR_RET_LN(read_cfg_dec(node, "market_order_protect", &m->protect, PROTECT_PREC, false, def));
     return 0;
 }
 
@@ -92,6 +95,10 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: %s: price_prec %d is not in [0, %d]\n", m->name, m->price_prec, DEC_MAX_SCALE);
         goto out;
     }
+    char where[MARKET_NAME_MAX_LEN + 64];
+    snprintf(where, sizeof(where), "markets: %s.market_order_protect", m->name);
+    if (check_protect(where, m->protect) < 0)
+        goto out;
     if (dec_sign(m->min_amount) <= 0) {
         fprintf(stderr, "markets: %s: min_amount must be > 0\n", m->name);
         goto out;

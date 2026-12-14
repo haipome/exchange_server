@@ -27,6 +27,16 @@ static char *resolve(const char *dir, const char *path)
     return full;
 }
 
+int check_protect(const char *where, dec_t protect)
+{
+    dec_t one = DEC_INIT(1, 0);
+    if (dec_sign(protect) <= 0 || dec_cmp(protect, one) >= 0) {
+        fprintf(stderr, "%s: %s is not in (0, 1)\n", where, dec_str(protect, true));
+        return -1;
+    }
+    return 0;
+}
+
 static int check_fee(const char *key, dec_t fee)
 {
     dec_t one = DEC_INIT(1, 0);
@@ -59,6 +69,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_str(root, "fee", fee, false, "fee.json"));
     ERR_RET_LN(read_cfg_dec(root, "default_taker_fee", &settings.default_taker_fee, FEE_PREC, true, NULL));
     ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, FEE_PREC, true, NULL));
+    ERR_RET_LN(read_cfg_dec(root, "market_order_protect", &settings.market_order_protect, PROTECT_PREC, false, "0.05"));
     ERR_RET_LN(read_cfg_str(root, "data_dir", data_dir, true, NULL));
     ERR_RET_LN(read_cfg_int(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 1));
     ERR_RET_LN(read_cfg_uint64(root, "binlog_max_lag", &settings.binlog_max_lag, false, 1000000));
@@ -138,6 +149,8 @@ int init_config(const char *path)
                 "message_keep_days must be positive\n");
         goto out;
     }
+    if (check_protect("config: market_order_protect", settings.market_order_protect) < 0)
+        goto out;
     if (check_fee("default_taker_fee", settings.default_taker_fee) < 0)
         goto out;
     if (check_fee("default_maker_fee", settings.default_maker_fee) < 0)

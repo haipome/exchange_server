@@ -24,9 +24,9 @@ make TSAN=1     # ThreadSanitizer
 
 | 文件 | 内容 |
 |------|------|
-| `config.json` | 日志、rpc 服务、cli、深度通知服务（`depth_notify`）和深度周期（`depth_interval_ms`）、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、数据目录、binlog 和快照参数 |
+| `config.json` | 日志、rpc 服务、cli、深度通知服务（`depth_notify`）和深度周期（`depth_interval_ms`）、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、市价单的价格保护（`market_order_protect`）、数据目录、binlog 和快照参数 |
 | `assets.json` | 资产：`id`、`name`、`prec`（0 到 18） |
-| `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数）；可选的 `dedicated`：为 true 时这个市场独占一个写线程，否则和其他市场共用 `writer_num` 个写线程 |
+| `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数）；可选的 `dedicated`：为 true 时这个市场独占一个写线程，否则和其他市场共用 `writer_num` 个写线程；可选的 `market_order_protect`：这个市场的市价单价格保护，默认取 `config.json` 的值 |
 | `fee.json` | 特殊费率：`user_id`、`taker`、`maker`；不在表里的用户用默认费率 |
 
 费率都在 [0, 1) 之间，最多 8 位小数。带小数的值写成字符串（`"0.001"`），不写成 JSON 数字，避免中途变成浮点数；整数可以直接写。
@@ -57,7 +57,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 - 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
 - `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
 - 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
-- 市价单按对手方的价格逐档成交，吃完对手方或者花完钱为止，不挂进订单簿，剩余的冻结额退回；对手方为空时回错误码 16。没有价格保护：对手方很薄时，大单会吃到很差的价格。
+- 市价单按对手方的价格逐档成交，吃完对手方或者花完钱为止，不挂进订单簿，剩余的冻结额退回；对手方为空时回错误码 16。价格保护：最多吃到离对手方最优价 `market_order_protect`（默认 5%，市场可以单独设置）的价格，买单向上、卖单向下，超过就停止，剩余退回，不报错；订单的 `price` 就是这个保护价。
 - binlog 落后超过 `binlog_max_lag` 条、或者输出队列用到 `message_queue` 的 80% 时，写请求直接回"服务忙"（错误码 8），稍后重试即可；查询不受影响。
 - 写请求（下单、撤单、`asset.update`）的回包，在 binlog 写下这个请求之后才发出：收到成功回包的，进程崩溃后一定还在（`binlog_fsync` 打开时断电也在）。binlog 每 `binlog_flush_interval` 毫秒（默认 1）刷新一次，回包平均多等半个周期。没有收到回包的请求结果不确定：`asset.update` 可以用同一个 `business_id` 重试，下单重试可能重复下单。查询不等 binlog，可能看到还没写下的状态。
 - 顺序：同一个市场的下单、撤单按到达顺序执行。不同市场的订单、充值和下单可能由不同的写线程处理，不保证顺序；后一个请求依赖前一个的结果时（比如先卖 A、再用得到的钱买 B，或者先充值、再下单），要等前一个的回包再发。
@@ -84,7 +84,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `type` | 1 限价单，2 市价单 |
 | `side` | 1 卖，2 买 |
 | `ctime`、`mtime` | 创建时间、最后更新时间（Unix 秒，带小数） |
-| `price`、`amount` | 下单价格、下单数量；市价单的价格为 0，市价买单的 `amount` 是要花的 money |
+| `price`、`amount` | 下单价格、下单数量；市价单的价格是保护价（最差吃到的价格），市价买单的 `amount` 是要花的 money |
 | `left` | 还没成交的数量；市价买单是还没花的 money |
 | `frozen` | 还冻结着的资产：卖单是 stock，买单是 money。只在回包里有，`orders` 文件里没有（订单结束时冻结已全部退回） |
 | `filled_stock`、`filled_money` | 累计成交的数量（stock）和成交额（money） |

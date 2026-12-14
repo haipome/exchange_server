@@ -40,6 +40,7 @@ typedef struct market_t {
     int             price_prec;
     int             amount_prec;
     dec_t           min_amount;
+    dec_t           protect;        /* a market order goes this far from the best price (market_order_protect) */
     bool            dedicated;      /* has a writer thread of its own */
     int             writer;         /* the writer thread of its orders (me_writer.h) */
 

@@ -14,6 +14,9 @@
 /* the decimals of a fee rate: config.json and fee.json give at most so many */
 # define FEE_PREC   8
 
+/* the decimals of market_order_protect */
+# define PROTECT_PREC   4
+
 /* writer threads in all: the dedicated ones and writer_num shared ones */
 # define ME_WRITER_MAX  256
 
@@ -39,6 +42,7 @@ typedef struct me_settings {
 
     dec_t           default_taker_fee;
     dec_t           default_maker_fee;
+    dec_t           market_order_protect;   /* how far from the best price a market order goes, 0.05 for 5% */
 
     char           *data_dir;           /* binlog/ and snapshot/ below it */
     int             binlog_flush_interval;  /* ms: replies wait for the binlog, half of it on average */
@@ -59,5 +63,9 @@ extern me_settings settings;
 /* read the main file and resolve the paths of the others. -1 on failure,
  * with the reason on stderr */
 int init_config(const char *path);
+
+/* a market_order_protect in (0, 1); -1 if not, said on stderr after where
+ * ("config: market_order_protect") */
+int check_protect(const char *where, dec_t protect);
 
 # endif

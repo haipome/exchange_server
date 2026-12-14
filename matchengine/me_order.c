@@ -535,14 +535,36 @@ static int market_want(const market_t *m, const order_t *o, const order_t *maker
     return dec_div(want, o->left, maker->price, m->amount_prec, DEC_ROUND_DOWN);
 }
 
+/* the worst price a market order takes: the best of the other side, less
+ * protect for an ask (rounded up) or plus it for a bid (rounded down), at
+ * the price_prec of the market */
+static int protect_price(const market_t *m, uint32_t side, dec_t best, dec_t *bound)
+{
+    dec_t one = DEC_INIT(1, 0);
+    dec_t factor;
+    if (side == MARKET_ORDER_SIDE_ASK) {
+        if (dec_sub(&factor, one, m->protect) < 0)
+            return -1;
+        return dec_mul(bound, best, factor, m->price_prec, DEC_ROUND_UP);
+    }
+    if (dec_add(&factor, one, m->protect) < 0)
+        return -1;
+    return dec_mul(bound, best, factor, m->price_prec, DEC_ROUND_DOWN);
+}
+
 int order_put_market(market_t *m, uint32_t user_id, uint32_t side, dec_t amount,
         const char *source, uint32_t option, order_t *result)
 {
     if (m->status != MARKET_STATUS_NORMAL)
         return ERR_MARKET_SUSPENDED;
     skiplist_t *other = side == MARKET_ORDER_SIDE_ASK ? m->bids : m->asks;
-    if (skiplist_first(other) == NULL)
+    skiplist_node *top = skiplist_first(other);
+    if (top == NULL)
         return ERR_NO_LIQUIDITY;
+    /* the protection: no trade past protect from the best price now */
+    dec_t bound;
+    if (protect_price(m, side, ((const order_t *)top->value)->price, &bound) < 0)
+        return ERR_INVALID_ARGUMENT;
 
     /* freeze: the stock to sell, or all the money to spend */
     const asset_t *asset = side == MARKET_ORDER_SIDE_ASK ? m->stock : m->money;
@@ -575,7 +597,7 @@ int order_put_market(market_t *m, uint32_t user_id, uint32_t side, dec_t amount,
     o->side = side;
     o->option = option;
     o->create_time = o->update_time = now;
-    dec_make(&o->price, 0, m->price_prec);
+    o->price = bound;           /* of a market order: the worst it takes */
     o->amount = amount;
     o->left = amount;
     o->frozen = frozen;
@@ -592,6 +614,9 @@ int order_put_market(market_t *m, uint32_t user_id, uint32_t side, dec_t amount,
         if (node == NULL)
             break;      /* the other side is used up */
         order_t *maker = node->value;
+        int c = dec_cmp(maker->price, bound);
+        if ((side == MARKET_ORDER_SIDE_ASK && c < 0) || (side == MARKET_ORDER_SIDE_BID && c > 0))
+            break;      /* past the protection */
         dec_t want;
         if (market_want(m, o, maker, &want) < 0)
             break;

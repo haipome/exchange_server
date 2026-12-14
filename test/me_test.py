@@ -304,7 +304,8 @@ def test_market(c):
     a1 = c.call(CMD_ORDER_PUT_LIMIT, 20, eth, ASK, "1", "3000", "test")
     a2 = c.call(CMD_ORDER_PUT_LIMIT, 20, eth, ASK, "1", "3010", "test")
     o = c.call(CMD_ORDER_PUT_MARKET, 21, eth, BID, "4500", "test")
-    check(o["type"] == 2 and D(o["price"]) == 0 and D(o["amount"]) == D("4500"), f"a market bid {o}")
+    check(o["type"] == 2 and D(o["amount"]) == D("4500"), f"a market bid {o}")
+    check(D(o["price"]) == D("3150"), f"its price is the protection: 3000 + 5% {o}")
     check(D(o["filled_stock"]) == D("1.49833") and D(o["filled_money"]) == D("4499.9733"), f"what it took {o}")
     check(D(o["left"]) == D("0.0267") and D(o["frozen"]) == 0, f"the money it did not spend {o}")
     b = settled(21, o)
@@ -325,11 +326,31 @@ def test_market(c):
     c.call(CMD_ORDER_PUT_LIMIT, 21, eth, BID, "0.3", "2980", "test")
     s = c.call(CMD_ORDER_PUT_MARKET, 22, eth, ASK, "5", "test")
     check(D(s["filled_stock"]) == D("0.8") and D(s["filled_money"]) == D("2389"), f"a market ask {s}")
+    check(D(s["price"]) == D("2840.5"), f"its protection: 2990 - 5% {s}")
     check(D(s["left"]) == D("4.2"), f"what it did not sell {s}")
     b = settled(22, s)
     check(b["ETH"]["available"] == D("4.2"), f"ETH of the seller {b}")
     check(b["USDT"]["available"] == D(s["filled_money"]) - D(s["money_fee"]), f"USDT of the seller {b}")
     check(c.call(CMD_ORDER_PENDING, 21, eth, 0, 10)["total"] == 0, "the bids are taken")
+
+    # the protection, 5% by default: a bid takes 3000 and 3100, not 3200
+    asks = [c.call(CMD_ORDER_PUT_LIMIT, 20, eth, ASK, "1", p, "test")["id"] for p in ("3000", "3100", "3200")]
+    o = c.call(CMD_ORDER_PUT_MARKET, 21, eth, BID, "10000", "test")
+    check(D(o["price"]) == D("3150") and D(o["filled_stock"]) == D("2") and D(o["filled_money"]) == D("6100"),
+          f"a bid stops at the protection {o}")
+    check(D(o["left"]) == D("3900"), f"the money past it is given back {o}")
+    settled(21, o)
+    check(c.call(CMD_ORDER_PENDING_DETAIL, eth, asks[2])["left"] == "1.00000", "the ask past it is still there")
+    c.call(CMD_ORDER_CANCEL, 20, eth, asks[2])
+
+    # and an ask takes 3000 and 2900, not 2800
+    bids = [c.call(CMD_ORDER_PUT_LIMIT, 21, eth, BID, "0.1", p, "test")["id"] for p in ("3000", "2900", "2800")]
+    s = c.call(CMD_ORDER_PUT_MARKET, 22, eth, ASK, "1", "test")
+    check(D(s["price"]) == D("2850") and D(s["filled_stock"]) == D("0.2") and D(s["left"]) == D("0.8"),
+          f"an ask stops at the protection {s}")
+    settled(22, s)
+    check(c.call(CMD_ORDER_PENDING_DETAIL, eth, bids[2])["left"] == "0.10000", "the bid past it is still there")
+    c.call(CMD_ORDER_CANCEL, 21, eth, bids[2])
 
 
 def test_notify(c, n):

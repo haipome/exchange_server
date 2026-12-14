@@ -112,6 +112,7 @@ exchange_server/
     "fee": "fee.json",
     "default_taker_fee": "0.002",
     "default_maker_fee": "0.001",
+    "market_order_protect": "0.05",
     "data_dir": "/var/lib/matchengine",
     "binlog_flush_interval": 1,
     "binlog_max_lag": 1000000,
@@ -138,6 +139,7 @@ exchange_server/
 | `depth_notify` | 深度通知服务：监听地址等，同 `svr`；不能设 `thread_count`，`buf_limit` 至少 1 |
 | `assets`、`markets`、`fee` | 其他配置文件，相对主配置所在的目录 |
 | `default_taker_fee`、`default_maker_fee` | 默认费率 |
+| `market_order_protect` | 市价单最多吃到离对手方最优价多远，默认 0.05（5%），0 到 1 之间，不含两端；市场可以在 `markets.json` 里单独设置（第 7.1.1 节） |
 | `data_dir` | 数据目录：`binlog/`、`snapshot/`、`message/` |
 | `binlog_flush_interval` | binlog 每隔多少毫秒刷一次，1 到 1000，默认 1。写请求的回包等 binlog 写入后才发出，平均多等半个周期（第 9 节） |
 | `binlog_fsync` | binlog 每次写入后是否 `fdatasync` |
@@ -160,7 +162,7 @@ exchange_server/
 ]
 ```
 
-**markets.json**：市场的 `id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`、`min_amount`，可选的 `dedicated`（默认 false：是否独占一个写线程，第 4 节）。
+**markets.json**：市场的 `id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`、`min_amount`，可选的 `dedicated`（默认 false：是否独占一个写线程，第 4 节）和 `market_order_protect`（默认取 `config.json` 的值）。
 
 ```json
 [
@@ -374,11 +376,11 @@ typedef struct order_t {
 
 市价单按对手方的价格从最优开始逐档成交，对手方吃完或者钱花完为止，**从不挂进订单簿**，剩余的冻结额退回。
 
-- **数量的含义**：卖单的 `amount` 是要卖的 stock，按 `amount_prec` 读，不小于 `min_amount`；买单的 `amount` 是要花的 money，按 money 的精度读，大于 0。订单的 `left` 也照此：买单剩下的是还能花的 money。`price` 为 0，`type` 为 2（限价单为 1）。
+- **数量的含义**：卖单的 `amount` 是要卖的 stock，按 `amount_prec` 读，不小于 `min_amount`；买单的 `amount` 是要花的 money，按 money 的精度读，大于 0。订单的 `left` 也照此：买单剩下的是还能花的 money。`type` 为 2（限价单为 1），`price` 是保护价。
 - **对手方为空**时直接拒绝（错误码 16），不冻结。
 - **冻结**：卖单冻结要卖的 stock；买单冻结全部要花的 money。
 - **每一档**：卖单的成交量是剩余数量和这一档的较小值；买单先算剩下的 money 在这一档的价格能买多少，向下取整到 `amount_prec`，再和这一档取较小值；一个最小单位都买不起时停止，剩下的零头退回。成交额、手续费和限价单相同（第 7.2、7.3 节）。
-- **没有价格保护**：对手方很薄时，一张大的市价单会一直吃到很差的价格。
+- **价格保护**：开始撮合时，以对手方的最优价为准，买单最多吃到 `最优卖价 × (1 + market_order_protect)`（向下取整到 `price_prec`），卖单最多吃到 `最优买价 × (1 - market_order_protect)`（向上取整）。下一档超过这个价就停止，剩余的退回，不报错。以对手方的最优价而不是最新成交价为准：后者可能已经过时，和此刻的订单簿差得很远。
 - binlog 只记成交带来的变化（双方余额、挂单方订单、市场最新价），市价单自己不进订单簿，没有订单记录；有成交时在输出文件 `orders` 里记一次。
 
 ### 7.2 每笔成交
