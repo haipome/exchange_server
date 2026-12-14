@@ -1,27 +1,27 @@
-# exchange_server：给编码 agent 的说明
+# exchange_server: notes for coding agents
 
-一个现货撮合引擎的示例实现（`matchengine/`），以及它用到的通用库：网络框架 `asnw/`、工具库 `utils/`。设计见 `doc/matchengine_design.md`（WebSocket 推送服务的草案见 `doc/websocket_design.md`），用法见 `matchengine/README.md`。asnw 有自己的说明 `asnw/AGENTS.md`。
+A demo implementation of a spot matching engine (`matchengine/`), and the general-purpose libraries it uses: the network framework `asnw/` and the utility library `utils/`. The design is in `doc/matchengine_design.md` (a draft of the WebSocket push service is in `doc/websocket_design.md`), and usage is in `matchengine/README.md`. asnw has its own notes in `asnw/AGENTS.md`.
 
-这个仓库是示例：只保留核心功能，非核心的不要加。
+This repository is a demo: it keeps only the core features. Do not add anything that is not core.
 
-## 代码风格
+## Code style
 
-最重要的一条：**清晰比简短重要。行数多一点没关系，读的人一眼看懂才重要。**
+The most important rule: **clarity matters more than brevity. A few more lines are fine; what matters is that the reader understands the code at a glance.**
 
-### 1. 一行只做一件事，控制流不要隐含
+### 1. One thing per line, no hidden control flow
 
-- 不要在一个条件里串起多个有副作用的调用（`a() < 0 || b() < 0 || ...`）。每一步单独一个判断，各自报错、各自清理。
-- 不要用三元运算符在两个函数调用之间选择，改用 if/else。
-- 不要在复合条件里赋值。比如不要写 `while (x && (node = next()) != NULL)`，把取值放进循环体，取不到时 break。
-- `i++`、`n++` 不要埋在别的表达式里。
-- 例外：单纯的迭代器循环 `while ((e = dict_next(&iter)) != NULL)` 可以保留，这是标准写法，条件里只做"取下一个"一件事。
+- Do not chain several calls with side effects in one condition (`a() < 0 || b() < 0 || ...`). Give each step its own check, with its own error and its own cleanup.
+- Do not use the ternary operator to choose between two function calls. Use if/else instead.
+- Do not assign inside a compound condition. For example, do not write `while (x && (node = next()) != NULL)`; move the fetch into the loop body, and break when there is nothing to fetch.
+- Do not bury `i++` or `n++` inside another expression.
+- Exception: a plain iterator loop `while ((e = dict_next(&iter)) != NULL)` can stay. It is the standard idiom, and the condition does only one thing: "get the next one".
 
 ```c
-/* 不要 */
+/* don't */
 if ((write ? writer_post(task->user_id, task, size) : reader_post(task, size)) < 0)
     reply_error(task, ERR_SERVICE_BUSY);
 
-/* 要 */
+/* do */
 int posted;
 if (write)
     posted = writer_post(task->user_id, task, size);
@@ -31,9 +31,9 @@ if (posted < 0)
     reply_error(task, ERR_SERVICE_BUSY);
 ```
 
-### 2. 按顺序执行的步骤，每步单独判断
+### 2. Steps that run in order: check each step on its own
 
-初始化、创建、登记、写入这类"前一步成功才做下一步"的操作，每步一个 if，各自有错误信息。比如 `me_main.c` 的启动：
+For operations such as init, create, register and write, where each step runs only if the previous one succeeded, use one if per step, each with its own error message. For example, the startup in `me_main.c`:
 
 ```c
 if (init_asset(settings.assets_path) < 0)
@@ -42,12 +42,12 @@ if (init_market(settings.markets_path) < 0)
     return fail("markets: see stderr");
 ```
 
-### 3. 逐项读取，用 ut_misc.h 的错误宏
+### 3. Read item by item, with the error macros of ut_misc.h
 
-- 读配置、解码 binlog 记录，都是一行读一个字段。
-- 读取函数失败时直接返回的，用 `ERR_RET_LN(x)`，失败返回负的行号，能看出是哪一项。
-- 失败时还要清理的，用 `ERR_GOTO(x, label)` 跳到函数末尾唯一的出口。
-- 一个对象的字段读取放进一个小函数（`read_market`、`read_asset`、`read_rate`、`read_settings`），调用方只判断一次。
+- Reading config and decoding binlog records both read one field per line.
+- When a read function just returns on failure, use `ERR_RET_LN(x)`. On failure it returns the negative line number, which shows which item failed.
+- When a failure also needs cleanup, use `ERR_GOTO(x, label)` to jump to the single exit at the end of the function.
+- Put the field reads of one object in a small function (`read_market`, `read_asset`, `read_rate`, `read_settings`), so the caller checks only once.
 
 ```c
 static int read_asset(const json_val *node, asset_t *a, char **name)
@@ -59,9 +59,9 @@ static int read_asset(const json_val *node, asset_t *a, char **name)
 }
 ```
 
-### 4. 请求参数逐个检查
+### 4. Check request parameters one by one
 
-每个参数前一行注释说明它是什么、有什么限制，下面跟它自己的读取和检查。可选参数用 `has_param` 判断。见 `me_server.c` 的 `check_*` 函数：
+Before each parameter, a one-line comment says what it is and what its limits are, followed by its own read and checks. Use `has_param` for optional parameters. See the `check_*` functions in `me_server.c`:
 
 ```c
 /* side: 1 ask, 2 bid */
@@ -71,58 +71,58 @@ if (task->put.side != MARKET_ORDER_SIDE_ASK && task->put.side != MARKET_ORDER_SI
     return ERR_INVALID_ARGUMENT;
 ```
 
-### 5. 按命令或类型分支：switch 加每种一个函数
+### 5. Branch by command or type: a switch, and one function per case
 
-请求命令、任务类型、binlog 记录类型、输出事件类型、回包种类，都用 switch 分发到每种一个函数（`do_put_limit`、`apply_balance`、`text_trade`……），不用 if 链，也不把处理逻辑直接写在 case 里。
+Request commands, task types, binlog record types, output event types and reply kinds all use a switch that dispatches to one function per kind (`do_put_limit`, `apply_balance`, `text_trade`, ...). Do not use an if chain, and do not write the handling logic directly in the case.
 
-### 6. 结构体不嵌套定义
+### 6. No nested struct definitions
 
-- 每个结构体在顶层单独定义。
-- 需要 union 时，union 的成员用已经定义好的结构体类型，不在 union 里面现写 struct。见 `me_server.h` 的 `me_task` 和 `task_funds`、`task_put` 等。
-- 不同类型的事件、记录可以各自一个结构体，第一个字段是类型，按类型 switch，见 `me_message.c`。
+- Define each struct on its own at the top level.
+- When you need a union, its members use struct types that are already defined; do not write a struct inline inside the union. See `me_task` and `task_funds`, `task_put`, etc. in `me_server.h`.
+- Different kinds of events and records can each have their own struct, with the type as the first field, and a switch on the type. See `me_message.c`.
 
-### 7. 文件布局
+### 7. File layout
 
-一个 .c 文件依次是：头部说明注释、include、宏、类型定义、**全部全局变量**（包括 static 的）、函数。全局变量不要散落在函数之间。只在一个函数里用的 static 变量（比如线程局部缓冲区）可以留在函数里。
+A .c file contains, in order: a header comment, includes, macros, type definitions, **all global variables** (static ones included), functions. Do not scatter global variables between functions. A static variable used in only one function (for example a thread-local buffer) can stay in that function.
 
-### 8. 命名
+### 8. Naming
 
-- utils 下的文件以 `ut_` 开头，matchengine 下的以 `me_` 开头。
-- 模块对外的函数以模块名做前缀：`order_put_limit`、`market_get_id`、`depth_get`、`binlog_order`。
-- 变量名单字母只用在十行以内的小作用域，以及循环下标 `i`、`j`、`k`。用得更久的变量取有含义的名字，一般就是类型名：`market`、`order`、`task`、`user`、`json`、`buf`。
-- 请求里资产和市场一律用 id；名字保留在配置、回包、输出流水和日志里，给人看和查询用。
+- Files under utils start with `ut_`; files under matchengine start with `me_`.
+- The public functions of a module take the module name as a prefix: `order_put_limit`, `market_get_id`, `depth_get`, `binlog_order`.
+- Use single-letter variable names only in small scopes of ten lines or fewer, and for the loop indexes `i`, `j`, `k`. Variables that live longer get meaningful names, usually the type name: `market`, `order`, `task`, `user`, `json`, `buf`.
+- Requests always use ids for assets and markets. Names stay in the config, replies, output and logs, for people to read and to query.
 
-### 9. 出错时不要假装成功
+### 9. Do not pretend to succeed on errors
 
-- 不能部分成功后照常继续，然后返回看似完整的结果。比如只读到一部分文件列表、快照缺了几项、binlog 写了一半。
-- 持久化出错时，宁可拒绝服务或拒绝启动，也不要写出重启不了的数据，或者从错误的状态启动。见 `me_binlog.c` 的 broken 状态、`list_files` 返回 -1。
-- 例外：下架的资产或市场，重启恢复时丢弃它们的数据，只记一条日志，这是预期行为。
-- 配置错误由 ut_config 直接打印到 stderr，格式是 `config: 段.字段: 原因`。调用方只需停止，能补充位置时再加一行，比如 `markets: item 2 is wrong`。
+- Do not carry on as usual after a partial success and then return a result that looks complete. For example: only part of a file list read, a snapshot missing some items, a binlog half written.
+- When persistence fails, refuse service or refuse to start rather than write data that cannot be restarted from, or start from a wrong state. See the broken state in `me_binlog.c`, and `list_files` returning -1.
+- Exception: for delisted assets or markets, recovery at restart drops their data and writes only one log line. This is expected behavior.
+- ut_config prints config errors directly to stderr, in the format `config: section.field: reason`. The caller only needs to stop, and adds one more line when it can tell where the error is, for example `markets: item 2 is wrong`.
 
-### 10. 其他约定
+### 10. Other conventions
 
-- 代码注释用英文。文档（`doc/`、README）用中文。
-- 命令号、错误码放在 `utils/ut_define.h`。
-- 配置文件（`*.json`）每行一个字段，缩进 4 格。
-- 提交说明用英文，说清楚改了什么、为什么。
+- Code comments are in English. Documents (`doc/`, README) are in English too.
+- Command numbers and error codes go in `utils/ut_define.h`.
+- Config files (`*.json`) have one field per line, indented by 4 spaces.
+- Commit messages are in English and say clearly what changed and why.
 
-## 构建和测试
+## Build and test
 
 ```
-cd matchengine && make                 # 同时编译 asnw 和 utils
-cd test && make                        # 压测程序 me_bench
-python3 test/me_test.py matchengine/matchengine    # 功能测试，含重启恢复
-cd test && python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # 崩溃测试：压测中 kill -9、截断 binlog
-cd utils/test && make test             # utils 的测试，约 6 分钟
+cd matchengine && make                 # also builds asnw and utils
+cd test && make                        # the benchmark tool me_bench
+python3 test/me_test.py matchengine/matchengine    # functional test, including restart recovery
+cd test && python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # crash test: kill -9 during the benchmark, truncate the binlog
+cd utils/test && make test             # utils tests, about 6 minutes
 ```
 
-- 撮合引擎可以用 `make SAN=1`（ASan/UBSan）或 `make TSAN=1` 编译。**切换编译方式前先清掉两个库**，`make clean` 不会清它们，否则会链接到没插桩的旧库，TSan 会误报：
+- The matching engine can be built with `make SAN=1` (ASan/UBSan) or `make TSAN=1`. **Before switching the build type, clean the two libraries first.** `make clean` does not clean them; otherwise the build links against the old, uninstrumented libraries and TSan reports false positives:
 
   ```
   make -C asnw clean; make -C utils clean; make -C matchengine clean
   ```
-- 改了并发、锁、线程交接，要在普通、ASan、TSan 三种构建下都跑功能测试；必要时跑压测加并发查询，在 TSan 下确认 0 警告。
-- 改了 binlog、快照或恢复，要跑崩溃测试。
-- 改 asnw 或 utils 时，它们也是独立的上游仓库，要说明改了什么，方便同步过去。
-- `utils/ut_dec.c`、`ut_dec.h` 和 `utils/test` 里的 dec 测试是 [sdec](https://github.com/haipome/sdec) 的副本，只改了文件名和 include。要改先改 sdec，再复制过来。
-- `asnw/` 是 [asnw](https://github.com/haipome/asnw) 仓库 `asnw/` 目录的副本；`utils/ut_rpc*`、`ut_crc32*` 是同一个仓库 `rpc/` 目录的副本。要改先改上游，再复制过来。
+- If you change concurrency, locks or thread handoff, run the functional test under all three builds: normal, ASan and TSan. When needed, run the benchmark with concurrent queries, and confirm 0 warnings under TSan.
+- If you change the binlog, snapshots or recovery, run the crash test.
+- asnw and utils are also separate upstream repositories. When you change them, say what you changed, so it is easy to sync upstream.
+- `utils/ut_dec.c`, `ut_dec.h` and the dec tests in `utils/test` are a copy of [sdec](https://github.com/haipome/sdec), with only the file names and includes changed. To change them, change sdec first, then copy the files over.
+- `asnw/` is a copy of the `asnw/` directory of the [asnw](https://github.com/haipome/asnw) repository; `utils/ut_rpc*` and `ut_crc32*` are copies of the `rpc/` directory of the same repository. To change them, change upstream first, then copy the files over.
