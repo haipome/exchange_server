@@ -1228,13 +1228,6 @@ static void split_after_snapshot(uint64_t last)
     split_at = 0;
 }
 
-/*
- * A round: the first batch of every writer is there. What each writer
- * handed over is in order, whole requests. The cut is the lowest
- * watermark, gone back so that it cuts no request; the records up to it
- * are merged into one segment and written, the rest waits for the next
- * round.
- */
 /* every writer has handed over a batch of the next round */
 static bool round_ready(void)
 {
@@ -1260,6 +1253,11 @@ static uint64_t absorb_round(void)
 }
 
 /*
+ * A round: a batch of every writer. What each writer handed over is in
+ * order, whole requests. The cut is the lowest watermark, gone back so
+ * that it cuts no request; the records up to it are merged into one
+ * segment and written, the rest waits for the next write.
+ *
  * What the rounds that are ready hold, as one segment: one write (and one
  * fdatasync) for all of them. While a write takes its time, the rounds
  * that come meanwhile wait in the queues, and go together the next time:
