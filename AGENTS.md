@@ -121,6 +121,7 @@ cd utils/test && make test             # utils tests, about 6 minutes
   ```
   make -C asnw clean; make -C utils clean; make -C matchengine clean
   ```
+- On ARM (aarch64), build TSan with clang: `make CC=clang TSAN=1` (`apt-get install clang`). With gcc 15 and glibc 2.43, the TSan build dies with SIGILL at startup: libtsan's `pthread_cond_wait` interceptor jumps to glibc's `sigsetjmp`, which begins with a BTI instruction. This is a toolchain problem, not ours. `CC=clang` on the command line also applies to asnw and utils. ASan and the normal build work with gcc.
 - If you change concurrency, locks or thread handoff, run the functional test under all three builds: normal, ASan and TSan. When needed, run the benchmark with concurrent queries, and confirm 0 warnings under TSan.
 - If you change the binlog, snapshots or recovery, run the crash test.
 - asnw and utils are also separate upstream repositories. When you change them, say what you changed, so it is easy to sync upstream.
