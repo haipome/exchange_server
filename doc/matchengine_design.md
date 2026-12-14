@@ -1,78 +1,78 @@
-# matchengine 设计
+# matchengine design
 
-现货撮合引擎 demo 的设计。用法、rpc 参数和回包字段见 [`matchengine/README.md`](../matchengine/README.md)。
+Design of the spot matching engine demo. For usage, rpc parameters and reply fields, see [`matchengine/README.md`](../matchengine/README.md).
 
-状态：**已实现**。
-
----
-
-## 1. 范围
-
-**做的**
-
-- 多 IO 线程、多写线程、多读线程，共享内存加锁。
-- 现货限价单、市价单：下单、撤单、查询。允许自成交，不做防护。
-- 用户资产：可用、冻结两个字段；充值、提现，按业务 id 去重。
-- 费率跟随用户：默认费率在主配置，特殊费率在独立文件，可以通过 cli 重新加载。
-- 持久化：状态变化写 binlog，定期做本地快照，重启后恢复。
-- 输出：订单、成交、余额流水写本地文件，每行一条 JSON。
-- 一个压测程序（`test/me_bench.c`）和功能测试（`test/me_test.py`）。
-
-**不做的**
-
-- 子账户；资产的显示精度和存储精度分开。
-- 止损单、集合竞价、改单、client_id、批量撤单，以及 IOC、FOK、只挂单等订单选项。下单命令预留了 `option` 参数。
-- 平台币抵扣手续费、返佣（费率不能为负）。
-- 运行中增删资产和市场（需要重启）。运行中只能暂停、恢复市场。
-- MySQL、Kafka、Redis、监控上报。
+Status: **implemented**.
 
 ---
 
-## 2. 目录与文件
+## 1. Scope
+
+**In scope**
+
+- Multiple IO threads, multiple writer threads, multiple reader threads; shared memory with locks.
+- Spot limit orders and market orders: place, cancel, query. Self-trading is allowed; there is no protection against it.
+- User balances: two fields, available and frozen; deposit and withdrawal, deduplicated by business id.
+- Fee rates follow the user: the default fee rate is in the main config, special fee rates are in a separate file and can be reloaded via cli.
+- Persistence: state changes are written to the binlog, local snapshots are taken periodically, and state is restored after a restart.
+- Output: orders, trades and balance history are written to local files, one JSON object per line.
+- A benchmark tool (`test/me_bench.c`) and a functional test (`test/me_test.py`).
+
+**Out of scope**
+
+- Sub-accounts; separate display precision and storage precision for assets.
+- Stop orders, call auctions, order amendment, client_id, batch cancel, and order options such as IOC, FOK and post-only. The place-order command reserves an `option` parameter.
+- Paying fees with a platform token, rebates (fee rates cannot be negative).
+- Adding or removing assets and markets at runtime (requires a restart). At runtime, markets can only be suspended and resumed.
+- MySQL, Kafka, Redis, metrics reporting.
+
+---
+
+## 2. Directories and files
 
 ```
 exchange_server/
-├── asnw/                   网络库（haipome/asnw 的 asnw/ 目录）
-├── utils/                  通用组件
-│   ├── ut_define.h         各服务共用：rpc 命令号、错误码、公共常量
-│   ├── ut_dec.c/.h         int64 定点数（sdec 的副本）
-│   ├── ut_skiplist.c/.h    跳表，订单簿用
-│   ├── ut_rwlock.c/.h      读写锁：先自旋再 futex 睡眠，写优先；市场锁和 ut_dict_mt 的表锁、条目锁用
-│   ├── ut_rpc*.c/.h        rpc 协议、服务端、客户端（haipome/asnw 的 rpc/ 目录）
-│   └── ...                 字典、链表、JSON、日志、配置、打包、crc32、崩溃信号处理
+├── asnw/                   network library (the asnw/ directory of haipome/asnw)
+├── utils/                  common components
+│   ├── ut_define.h         shared by all services: rpc command numbers, error codes, common constants
+│   ├── ut_dec.c/.h         int64 fixed-point number (a copy of sdec)
+│   ├── ut_skiplist.c/.h    skip list, used by the order book
+│   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
+│   ├── ut_rpc*.c/.h        rpc protocol, server, client (the rpc/ directory of haipome/asnw)
+│   └── ...                 dict, list, JSON, log, config, pack, crc32, crash signal handling
 ├── matchengine/
-│   ├── config.json         主配置
-│   ├── assets.json         资产
-│   ├── markets.json        市场
-│   ├── fee.json            特殊费率表
-│   ├── me_main.c           入口：加载配置、按顺序初始化、退出
-│   ├── me_config.c/.h      主配置（settings）
-│   ├── me_asset.c/.h       资产表：id、名字、精度
-│   ├── me_fee.c/.h         费率：默认费率、特殊费率表、重新加载
-│   ├── me_balance.c/.h     用户资产：按用户加锁，可用和冻结
-│   ├── me_funds.c/.h       充值、提现：业务 id 去重
-│   ├── me_market.c/.h      市场表：加载、按 id 和名字查找、市场锁、暂停与恢复
-│   ├── me_order.c/.h       订单和订单簿：下单、撤单、撮合、结算、查询
-│   ├── me_depth.c/.h       深度线程：定时生成快照、通知下游；引用计数共享、按精度合并
-│   ├── me_server.c/.h      rpc 服务：收包、检查参数、分发、回包编码
-│   ├── me_writer.c/.h      写线程和写命令
-│   ├── me_reader.c/.h      读线程和读命令
-│   ├── me_binlog.c/.h      binlog：记录、刷新、归并、写文件、重放
-│   ├── me_snapshot.c/.h    快照：屏障、fork、写入、加载、清理
-│   ├── me_message.c/.h     输出：订单、成交、余额流水写本地文件
-│   └── me_cli.c/.h         命令行：状态、暂停市场、重载费率等
+│   ├── config.json         main config
+│   ├── assets.json         assets
+│   ├── markets.json        markets
+│   ├── fee.json            special fee table
+│   ├── me_main.c           entry: load config, initialize in order, exit
+│   ├── me_config.c/.h      main config (settings)
+│   ├── me_asset.c/.h       asset table: id, name, precision
+│   ├── me_fee.c/.h         fee rates: default fee rate, special fee table, reload
+│   ├── me_balance.c/.h     user balances: per-user locks, available and frozen
+│   ├── me_funds.c/.h       deposit, withdrawal: business id deduplication
+│   ├── me_market.c/.h      market table: load, look up by id and by name, market lock, suspend and resume
+│   ├── me_order.c/.h       orders and order book: place, cancel, match, settle, query
+│   ├── me_depth.c/.h       depth thread: build snapshots periodically, notify downstream; shared by reference count, merged by precision
+│   ├── me_server.c/.h      rpc service: receive packets, check parameters, dispatch, encode replies
+│   ├── me_writer.c/.h      writer threads and write commands
+│   ├── me_reader.c/.h      reader threads and read commands
+│   ├── me_binlog.c/.h      binlog: record, flush, merge, write files, replay
+│   ├── me_snapshot.c/.h    snapshot: barrier, fork, write, load, clean up
+│   ├── me_message.c/.h     output: write orders, trades and balance history to local files
+│   └── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
 ├── test/
-│   ├── me_test.py          功能测试，含重启恢复、kill -9 恢复
-│   ├── me_crash_test.py    崩溃测试：压测中 kill -9、截断 binlog，检查资产守恒和冻结
-│   └── me_bench.c          压测程序
+│   ├── me_test.py          functional test, including restart recovery and kill -9 recovery
+│   ├── me_crash_test.py    crash test: kill -9 during the benchmark, truncate the binlog, check asset conservation and frozen amounts
+│   └── me_bench.c          benchmark tool
 └── doc/
 ```
 
 ---
 
-## 3. 配置
+## 3. Configuration
 
-所有配置来自本地文件，用 `ut_config` 读取，只在启动时加载（特殊费率表可以用 cli 重新加载）。配置有错时拒绝启动，在标准错误输出写 `config: 段.字段: 原因`。
+All configuration comes from local files, is read with `ut_config`, and is loaded only at startup (the special fee table can be reloaded via cli). On a configuration error, the process refuses to start and writes `config: section.field: reason` to standard error.
 
 **config.json**
 
@@ -126,31 +126,31 @@ exchange_server/
 }
 ```
 
-| 字段 | 含义 |
+| Field | Meaning |
 |---|---|
-| `svr.thread_count` | IO 线程数 |
-| `writer_num`、`reader_num` | 共享写线程数、读线程数，各 1 到 256。写线程总数是独占市场数加 `writer_num`，不超过 256（第 4 节） |
-| `worker_queue` | 每个写线程、读线程的任务队列字节数（和 `worker_spin_us` 一样，写线程和读线程共用） |
-| `lock_spin_us` | 市场锁和 `ut_dict_mt` 的锁（用户资产、业务 id）被占用时，先自旋这么久（微秒）再睡眠；0 表示直接睡眠 |
-| `worker_spin_us` | 写线程、读线程的队列空了以后，先空转这么久（微秒）再睡眠；0 表示直接睡眠 |
-| `rpc_checksum` | 回包是否带 crc32。请求带了 crc32 的照样校验，没带的不校验 |
-| `depth_interval_ms` | 每个市场的深度快照周期，20 到 10000，必须是 10 的倍数（第 13 节） |
-| `depth_max_orders` | 每边最多由多少张订单生成快照，默认 1000，100 到 1000000。生成快照要在市场读锁下遍历这些订单，越大越拖慢撮合 |
-| `depth_notify` | 深度通知服务：监听地址等，同 `svr`；不能设 `thread_count`，`buf_limit` 至少 1 |
-| `assets`、`markets`、`fee` | 其他配置文件，相对主配置所在的目录 |
-| `default_taker_fee`、`default_maker_fee` | 默认费率 |
-| `market_order_protect` | 市价单最多吃到离对手方最优价多远，默认 0.05（5%），0 到 1 之间，不含两端；市场可以在 `markets.json` 里单独设置（第 7.1.1 节） |
-| `data_dir` | 数据目录：`binlog/`、`snapshot/`、`message/` |
-| `binlog_flush_interval_ms` | binlog 每隔多少毫秒刷一次，1 到 1000，默认 1。写请求的回包等 binlog 写入后才发出，平均多等半个周期（第 9 节） |
-| `binlog_fsync` | binlog 每次写入后是否 `fdatasync` |
-| `binlog_file_size` | binlog 文件到这个大小后换新文件 |
-| `snapshot_interval`、`snapshot_keep` | 每隔多少秒做一次快照，保留最近几个（第 10 节） |
-| `update_keep_days` | 业务 id 记住多少天 |
-| `message_keep_days` | 输出文件保留多少天 |
-| `binlog_max_lag` | 已分配、还没写进 binlog 文件的记录超过这么多条时，拒绝写请求（服务忙），默认 100 万，至少 100 |
-| `message_queue` | 输出线程队列的字节数，默认 64 MB，64 KB 到 1 GB；用到 80% 时拒绝写请求（服务忙） |
+| `svr.thread_count` | Number of IO threads |
+| `writer_num`, `reader_num` | Number of shared writers and number of readers, each 1 to 256. The total number of writer threads is the number of dedicated markets plus `writer_num`, at most 256 (section 4) |
+| `worker_queue` | Task queue size in bytes for each writer thread and reader thread (like `worker_spin_us`, shared by writers and readers) |
+| `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately |
+| `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately |
+| `rpc_checksum` | Whether replies carry a crc32. Requests that carry a crc32 are still verified; requests without one are not |
+| `depth_interval_ms` | Depth snapshot interval for each market, 20 to 10000, must be a multiple of 10 (section 13) |
+| `depth_max_orders` | Maximum number of orders per side used to build a snapshot, default 1000, 100 to 1000000. Building a snapshot walks these orders under the market read lock; the larger the value, the more it slows matching |
+| `depth_notify` | Depth notification service: listen address and so on, same as `svr`; `thread_count` cannot be set, `buf_limit` is at least 1 |
+| `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config |
+| `default_taker_fee`, `default_maker_fee` | Default fee rates |
+| `market_order_protect` | How far from the best opposite price a market order may fill at most, default 0.05 (5%), between 0 and 1, exclusive; a market can set its own value in `markets.json` (section 7.1.1) |
+| `data_dir` | Data directory: `binlog/`, `snapshot/`, `message/` |
+| `binlog_flush_interval_ms` | How often the binlog is flushed, in milliseconds, 1 to 1000, default 1. The reply to a write request is sent only after the binlog is written, which adds half an interval of waiting on average (section 9) |
+| `binlog_fsync` | Whether to `fdatasync` after each binlog write |
+| `binlog_file_size` | When a binlog file reaches this size, start a new file |
+| `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds; keep the latest this many (section 10) |
+| `update_keep_days` | How many days to remember business ids |
+| `message_keep_days` | How many days to keep output files |
+| `binlog_max_lag` | When more than this many records are allocated but not yet written to the binlog file, refuse write requests (busy); default 1 million, at least 100 |
+| `message_queue` | Size of the output thread queue in bytes, default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
 
-**assets.json**：资产的 `id`、`name`、`prec`。
+**assets.json**: the `id`, `name` and `prec` of each asset.
 
 ```json
 [
@@ -162,7 +162,7 @@ exchange_server/
 ]
 ```
 
-**markets.json**：市场的 `id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`、`min_amount`，可选的 `dedicated`（默认 false：是否独占一个写线程，第 4 节）和 `market_order_protect`（默认取 `config.json` 的值）。
+**markets.json**: the `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` and `min_amount` of each market, the optional `dedicated` (default false: whether the market has a dedicated writer, section 4) and `market_order_protect` (defaults to the value in `config.json`).
 
 ```json
 [
@@ -178,7 +178,7 @@ exchange_server/
 ]
 ```
 
-**fee.json**：特殊费率表，不在表里的用户用默认费率。
+**fee.json**: the special fee table. Users not in the table use the default fee rates.
 
 ```json
 [
@@ -190,57 +190,57 @@ exchange_server/
 ]
 ```
 
-**启动时的校验**
+**Validation at startup**
 
-- 资产：id 大于 0，id 和名字都不重复；`0 ≤ prec ≤ 18`。
-- 市场：id 大于 0，id 和名字都不重复；stock、money 是两个不同的已配置资产；`0 ≤ amount_prec ≤ stock 的精度`；`0 ≤ price_prec ≤ 18`；`min_amount > 0`，按 `amount_prec` 读。
-- 费率：`0 ≤ 费率 < 1`，按 8 位小数读（`FEE_PREC`）。
-- 带小数的值写成字符串（`"0.001"`），整数可以直接写。
+- Assets: id greater than 0, ids and names are unique; `0 ≤ prec ≤ 18`.
+- Markets: id greater than 0, ids and names are unique; stock and money are two different configured assets; `0 ≤ amount_prec ≤ stock precision`; `0 ≤ price_prec ≤ 18`; `min_amount > 0`, read with `amount_prec`.
+- Fee rates: `0 ≤ fee rate < 1`, read with 8 decimal places (`FEE_PREC`).
+- Values with decimals are written as strings (`"0.001"`); integers can be written directly.
 
 ---
 
-## 4. 线程与请求流
+## 4. Threads and request flow
 
 ```
-IO 线程 × thread_count（rpc_svr + nw_hub）
-   收包 → 解析 JSON 参数 → 逐个检查参数 → 按命令分发
+IO thread × thread_count (rpc_svr + nw_hub)
+   receive packet → parse JSON parameters → check parameters one by one → dispatch by command
    │
-   ├─ 下单、撤单 → 市场的写线程（market_t.writer）       同一市场的请求按顺序执行
-   ├─ asset.update → 共享写线程 [user_id % writer_num]
-   ├─ 读命令 → 读线程，轮流选
-   ├─ asset.list、market.list → 在 IO 线程直接回答（不变的数据）
-   └─ 写线程的回包：收到订单等原始值，在 IO 线程上编码 JSON 再发出
+   ├─ place, cancel order → the market's writer thread (market_t.writer)   requests for the same market run in order
+   ├─ asset.update → shared writer [user_id % writer_num]
+   ├─ read commands → reader thread, chosen round-robin
+   ├─ asset.list, market.list → answered directly on the IO thread (data that never changes)
+   └─ writer replies: receive raw values such as orders, encode JSON on the IO thread, then send
 
-写线程 × (独占市场数 + writer_num)（nw_exe）   市场锁 + 用户资产锁；生成 binlog 记录和输出事件
-读线程 × reader_num（nw_exe）    读锁；锁内复制数据，锁外编码 JSON，自己发出回包
-binlog 线程 × 1（nw_exe）        归并各写线程的记录，写文件
-输出线程 × 1（nw_exe）           把事件编码成 JSON，写本地文件
-深度线程 × 1（nw_exe）           定时生成深度快照，运行深度通知服务（第 13 节）
-主线程                           cli；定时器：binlog 刷新、快照、业务 id 过期、旧费率表释放
+writer thread × (dedicated markets + writer_num) (nw_exe)   market lock + balance lock; produce binlog records and output events
+reader thread × reader_num (nw_exe)   read locks; copy data inside the lock, encode JSON outside the lock, send replies itself
+binlog thread × 1 (nw_exe)            merge the records of all writers, write files
+output thread × 1 (nw_exe)            encode events as JSON, write local files
+depth thread × 1 (nw_exe)             build depth snapshots periodically, run the depth notification service (section 13)
+main thread                           cli; timers: binlog flush, snapshot, business id expiry, freeing old fee tables
 ```
 
-**写线程按市场分配：**
+**Writer threads are assigned by market:**
 
-- 每个市场只由一个写线程处理：它的订单簿只在这个线程的缓存里，市场锁上没有写线程之间的竞争（读线程、深度线程仍拿读锁）。
-- `dedicated: true` 的市场各独占一个写线程，按配置文件里的顺序编号 0、1、2……；其余市场按配置文件里的顺序轮流分到之后的 `writer_num` 个共享写线程。热门市场设为独占，长尾市场共用。
-- `asset.update` 只分到共享写线程（`user_id % writer_num`），不占用独占线程。cli 暂停、恢复市场的任务交给这个市场的写线程，和它的订单排在同一个队列里。
-- 映射只在运行期存在，不进 binlog 和快照：binlog 记录的是状态变化的结果，重放不依赖当时由哪个线程执行。改了 `dedicated` 或 `writer_num` 后重启，恢复的状态不变。
-- 独占写线程的线程名是 `me_w` 加市场名（截到 15 个字符），共享的是 `me_writer` 加编号；cli `market` 列出每个市场的写线程。
-- 顺序：同一个市场的下单、撤单按到达顺序执行。同一个用户发往不同写线程的请求（不同市场的订单，充值和随后的下单）不保证顺序：后一个依赖前一个的结果时，要等前一个的回包再发。
-- 用户资产锁仍是每个用户一把：一个用户在几个市场同时交易时，几个写线程会抢它，但这把锁只在改余额时持有片刻。
+- Each market is handled by only one writer thread: its order book stays in that thread's cache, and writers do not contend with each other on the market lock (readers and the depth thread still take the read lock).
+- Markets with `dedicated: true` each get a dedicated writer, numbered 0, 1, 2... in config file order; the other markets are assigned round-robin, in config file order, to the `writer_num` shared writers that follow. Make hot markets dedicated; long-tail markets share.
+- `asset.update` goes only to shared writers (`user_id % writer_num`) and does not use dedicated threads. The cli tasks that suspend and resume a market go to that market's writer, in the same queue as its orders.
+- The mapping exists only at runtime and is not in the binlog or snapshots: the binlog records the results of state changes, and replay does not depend on which thread executed them. After changing `dedicated` or `writer_num` and restarting, the restored state is the same.
+- A dedicated writer's thread name is `me_w` plus the market name (truncated to 15 characters); a shared writer's is `me_writer` plus its number. cli `market` lists the writer of each market.
+- Ordering: place and cancel requests for the same market run in arrival order. Requests from the same user that go to different writers (orders in different markets, a deposit and a following order) are not guaranteed to run in order: when a later request depends on the result of an earlier one, wait for the earlier one's reply before sending.
+- There is still one balance lock per user: when a user trades in several markets at once, several writers contend for it, but the lock is held only briefly while a balance changes.
 
-- 任务队列满时（`nw_exe_add` 返回 -1），立即回"服务忙"（错误码 8），不排队等待。
-- binlog 或输出跟不上时，写请求（下单、撤单、`asset.update`）在 IO 线程上直接回"服务忙"，查询照常：已分配、还没写进文件的 binlog 记录超过 `binlog_max_lag` 条，或输出队列用到 `message_queue` 的 80%。主线程在每个刷新周期（1 毫秒）算一次，结果放在一个标志里，IO 线程只读这个标志，不去读各个队列的计数。状态变化时记一行日志，cli `status` 显示落后的记录数、输出队列的用量和拒绝的次数。
-- 写线程通过 `rpc_hub_send` 把回包的原始值交给连接所在的 IO 线程，由 IO 线程生成 JSON 和 rpc 包。写线程上不生成 JSON。
-- 读线程在释放市场锁、用户资产锁之后，自己生成 JSON，用 `rpc_svr_send` 发出。
+- When a task queue is full (`nw_exe_add` returns -1), reply "service busy" (error code 8) immediately; do not queue and wait.
+- When the binlog or the output cannot keep up, write requests (place, cancel, `asset.update`) are answered "service busy" directly on the IO thread, and queries work as usual. This happens when more than `binlog_max_lag` binlog records are allocated but not yet written to the file, or when the output queue reaches 80% of `message_queue`. The main thread computes this once per flush interval (1 ms) and stores the result in a flag; IO threads read only this flag and do not read the counters of each queue. A log line is written when the state changes. cli `status` shows the binlog lag in records, the output queue usage and the number of refused requests.
+- Writer threads use `rpc_hub_send` to hand the raw values of a reply to the IO thread that owns the connection, and the IO thread produces the JSON and the rpc packet. Writer threads do not produce JSON.
+- Reader threads produce the JSON themselves after releasing the market lock and balance locks, and send it with `rpc_svr_send`.
 
 ---
 
-## 5. 数据结构
+## 5. Data structures
 
-所有数值用 `dec_t`（int64 定点数），每个字段的精度固定：余额用资产精度，价格用 `price_prec`，数量用 `amount_prec`。
+All numeric values use `dec_t` (int64 fixed-point number), and each field has a fixed precision: balances use the asset precision, prices use `price_prec`, amounts use `amount_prec`.
 
-**资产**（启动后只读，不加锁）
+**Assets** (read-only after startup, no locks)
 
 ```c
 typedef struct asset_t {
@@ -250,22 +250,22 @@ typedef struct asset_t {
 } asset_t;
 ```
 
-按 id 和按名字各一个字典。
+One dict by id and one by name.
 
-**用户资产**
+**User balances**
 
 ```c
 typedef struct balance_t {
     dec_t available;
-    dec_t frozen;       /* 挂单冻结 */
+    dec_t frozen;       /* frozen by resting orders */
 } balance_t;
 ```
 
-- `dict_balance`：`ut_dict_mt`，键是 user_id，值是这个用户的 `ut_dict`（资产 id → `balance_t`）。
-- 只有实际持有的资产才有记录，可用和冻结都为 0 时删除。
-- 余额的值一律是资产精度。
+- `dict_balance`: a `ut_dict_mt`; the key is user_id, the value is this user's `ut_dict` (asset id → `balance_t`).
+- Only assets the user actually holds have records; a record is deleted when both available and frozen are 0.
+- Balance values always use the asset precision.
 
-**市场**
+**Markets**
 
 ```c
 typedef struct market_t {
@@ -276,353 +276,353 @@ typedef struct market_t {
     int             price_prec;
     int             amount_prec;
     dec_t           min_amount;
-    dec_t           protect;        /* 市价单的价格保护，第 7.1.1 节 */
-    bool            dedicated;      /* 是否独占一个写线程，第 4 节 */
-    int             writer;         /* 处理它的订单的写线程 */
+    dec_t           protect;        /* price protection for market orders, section 7.1.1 */
+    bool            dedicated;      /* whether it has a dedicated writer, section 4 */
+    int             writer;         /* the writer thread that handles its orders */
 
-    rwlock_t        lock;           /* 市场锁，第 6 节 */
+    rwlock_t        lock;           /* market lock, section 6 */
 
-    uint32_t        status;         /* 正常 / 暂停 */
-    dec_t           last;           /* 最新成交价，没有成交时为 0 */
-    skiplist_t     *asks;           /* 价格升序，同价按订单号 */
-    skiplist_t     *bids;           /* 价格降序，同价按订单号 */
-    dict_t         *orders;         /* 订单号 → order_t */
-    dict_t         *user_orders;    /* user_id → 该用户在本市场的挂单（跳表，新订单在前） */
+    uint32_t        status;         /* normal / suspended */
+    dec_t           last;           /* last trade price, 0 if there are no trades */
+    skiplist_t     *asks;           /* price ascending, same price by order id */
+    skiplist_t     *bids;           /* price descending, same price by order id */
+    dict_t         *orders;         /* order id → order_t */
+    dict_t         *user_orders;    /* user_id → this user's resting orders in this market (skip list, newest first) */
 
-    uint64_t            book_version;   /* 订单簿每变一次加 1，第 13 节 */
-    struct depth_snap  *depth;          /* 最新的深度快照 */
+    uint64_t            book_version;   /* incremented on every order book change, section 13 */
+    struct depth_snap  *depth;          /* latest depth snapshot */
     pthread_spinlock_t  depth_lock;
 } market_t;
 ```
 
-市场在启动后不增删，按 id 和按名字各一个只读字典。
+Markets are not added or removed after startup. There is one read-only dict by id and one by name.
 
-**用户的市场表**
+**The user's market table**
 
-`order.pending` 的 `market_id` 为 0 时，要列出用户在所有市场的挂单。为此另有一张全局的 `dict_user_markets`（`me_order.c`，`ut_dict_mt`）：user_id → 该用户有挂单的市场，按市场 id 排序。
+When `market_id` of `order.pending` is 0, the user's open orders in all markets are listed. For this there is a separate global `dict_user_markets` (`me_order.c`, `ut_dict_mt`): user_id → the markets where the user has resting orders, sorted by market id.
 
-- 它不是全局订单表，只记市场。只在用户在某个市场的第一笔挂单进簿、最后一笔离开时改，也就是 `user_orders` 里该用户的跳表新建和删除的那两处，在市场写锁内。做市商在一个市场挂很多单，几乎不改它；每个市场只挂一单的用户，每次下单、全部成交、撤单多拿一次这个用户的条目锁。
-- 用户的市场空了也不删条目，免得反复拿表的写锁；重启后只有有挂单的用户才有条目。
-- 不进 binlog 和快照：恢复时订单逐条进簿，这张表随之重建。
-- 查询：读线程拿该用户的条目读锁，复制出市场列表，放开；再按市场 id 从小到大拿这些市场的读锁，在各市场的 `user_orders` 上按订单号归并（订单号全局递增，越大越新），跳过 `offset` 条，取 `limit` 条，`total` 是各市场之和。几个市场的锁同时持有，结果是同一时刻的。代价和 `offset + limit` 乘以市场数成正比，这段时间里这些市场的写线程要等。
+- It is not a global order table; it records only markets. It changes only when the user's first resting order in a market enters the book and when the last one leaves, that is, at the two places where the user's skip list in `user_orders` is created and deleted, inside the market write lock. A market maker with many resting orders in one market almost never changes it; a user with only one resting order per market takes this user's entry lock one extra time on each order placement, full fill and cancellation.
+- When a user's market list becomes empty, the entry is not deleted, to avoid taking the table write lock again and again; after a restart, only users with resting orders have entries.
+- Not in the binlog or snapshots: during recovery, orders enter the book one by one and this table is rebuilt along the way.
+- Query: the reader takes the user's entry read lock, copies the market list, and releases the lock; then it takes the read locks of these markets in ascending market id order, merges by order id across the `user_orders` of each market (order ids increase globally, so a larger id is newer), skips `offset` orders and takes `limit`; `total` is the sum over the markets. The locks of all these markets are held at once, so the result is from a single point in time. The cost is proportional to `offset + limit` times the number of markets, and the writers of these markets wait during this time.
 
-**订单**
+**Orders**
 
 ```c
 typedef struct order_t {
     uint64_t    id;
     market_t   *market;
     uint32_t    user_id;
-    uint32_t    type;           /* 1 限价，2 市价 */
-    uint32_t    side;           /* 1 卖，2 买 */
-    uint32_t    option;         /* 预留 */
+    uint32_t    type;           /* 1 limit, 2 market */
+    uint32_t    side;           /* 1 ask, 2 bid */
+    uint32_t    option;         /* reserved */
     double      create_time;
     double      update_time;
-    dec_t       price;          /* price_prec；市价单是保护价 */
-    dec_t       amount;         /* amount_prec；市价买单是要花的 money */
-    dec_t       left;           /* 同 amount */
-    dec_t       frozen;         /* 卖单是 stock，买单是 money，按其精度 */
+    dec_t       price;          /* price_prec; for a market order, the protection price */
+    dec_t       amount;         /* amount_prec; for a market bid, the money to spend */
+    dec_t       left;           /* same as amount */
+    dec_t       frozen;         /* stock for an ask, money for a bid, in its precision */
     dec_t       filled_stock;   /* amount_prec */
-    dec_t       filled_money;   /* money 的精度 */
-    dec_t       money_fee;      /* money 的精度 */
-    dec_t       stock_fee;      /* stock 的精度 */
+    dec_t       filled_money;   /* money precision */
+    dec_t       money_fee;      /* money precision */
+    dec_t       stock_fee;      /* stock precision */
     char        source[SOURCE_MAX_LEN + 1];
 } order_t;
 ```
 
-- 订单号、成交号由全局原子计数器分配，计数器的值随 binlog 和快照保存。
-- 时间戳由写线程取，写进订单和 binlog；恢复时不重新计算。
-- 不限制单个用户、单个市场的挂单数，挂单受用户余额限制。
-- 内存分配用 jemalloc（普通构建链接，sanitizer 构建不链接）。订单、订单簿跳表的节点、订单字典的条目都在市场写锁内分配，又常常由另一个写线程释放（挂单方的订单由吃单方的写线程结束）。glibc 处理跨线程的 free 时，要拿分配方 arena 的锁，于是在市场锁内等另一把锁，拉长了市场锁的持有时间。在 4 核机器上实测，jemalloc 比 glibc 吞吐高 38% 到 57%，锁睡眠次数减半；在 glibc 上给订单加线程本地缓存只能拿回一部分，用了 jemalloc 之后这个缓存不再有收益，所以没有保留。
+- Order ids and trade ids are allocated by global atomic counters. The counter values are saved with the binlog and snapshots.
+- Timestamps are taken by the writer and written into the order and the binlog; they are not recomputed during recovery.
+- There is no limit on the number of resting orders per user or per market; resting orders are limited by the user's balance.
+- Memory allocation uses jemalloc (linked in normal builds, not in sanitizer builds). Orders, order book skip list nodes and order dict entries are all allocated inside the market write lock, and are often freed by another writer (a maker's order is finished by the taker's writer). When glibc handles a free from another thread, it takes the lock of the allocating arena, so the thread waits for another lock inside the market lock, which makes the market lock hold time longer. Measured on a 4-core machine, jemalloc gives 38% to 57% higher throughput than glibc and halves the number of lock sleeps. On glibc, a thread-local cache for orders won back only part of this; with jemalloc that cache brought no further gain, so it was not kept.
 
-**数值范围**
+**Value ranges**
 
-下单时检查：数量换算成 stock 精度后的系数、价格 × 数量换算成 money 精度后的系数，都不超过 `ME_MAX_COEF`（10^18，精度 8 位的资产是 100 亿），约为 int64 上限的九分之一。一张订单的冻结、成交、累计成交和手续费都不超过它，不会溢出。跨订单的合计（深度里同一价位的数量）可能超过 int64，这时封顶在最大值。单个余额的上限是 int64 本身（精度 8 位时约 920 亿），资产的精度要按它来定，不能配得太高。
+Checked when an order is placed: the coefficient of the amount converted to stock precision, and the coefficient of price × amount converted to money precision, must both be at most `ME_MAX_COEF` (10^18; 10 billion for an asset with precision 8), about one ninth of the int64 maximum. An order's frozen amount, fills, cumulative fills and fees never exceed it, so they cannot overflow. Totals across orders (the amount at one price level in the depth) may exceed int64; in that case they are capped at the maximum. The limit of a single balance is int64 itself (about 92 billion at precision 8), so asset precisions must be chosen with that in mind and must not be set too high.
 
 ---
 
-## 6. 锁
+## 6. Locks
 
-| 层级 | 锁 | 持有方式 |
+| Level | Lock | How it is held |
 |---|---|---|
-| 1 | 业务 id 去重表的条目（`dict_funds`） | `asset.update` 全程；同一个业务 id 的第二个请求在这里等第一个做完 |
-| 1 | 市场锁（`market_t.lock`） | 写请求全程持写锁，读请求持读锁 |
-| 2 | 用户资产锁（`dict_balance` 的条目，每个用户一把） | 短锁：每次改余额拿一次，改完、记下 binlog 后立即释放 |
-| 2 | 用户的市场表的条目（`dict_user_markets`，每个用户一把） | 短锁：写线程在市场写锁内改；读线程不持市场锁时拿，复制出市场列表就放开 |
+| 1 | Entry in the business id dedup table (`dict_funds`) | For the whole `asset.update`; a second request with the same business id waits here until the first one finishes |
+| 1 | Market lock (`market_t.lock`) | Write requests hold the write lock for the whole request; read requests hold the read lock |
+| 2 | Balance lock (an entry of `dict_balance`, one per user) | Short lock: taken once per balance change, released right after the change is made and the binlog record is written |
+| 2 | Entry in the user's market table (`dict_user_markets`, one per user) | Short lock: writers change it inside the market write lock; readers take it while holding no market lock, and release it as soon as the market list is copied |
 
-规则：
+Rules:
 
-1. 加锁顺序：层级 1 → 层级 2。
-2. 层级 2 的锁是叶子：持有时不再拿任何其他锁。
-3. 写请求只锁一个市场。读用户所有市场挂单的 `order.pending` 同时持有多个市场的读锁，一律按市场 id 从小到大拿：两个这样的读者不会互相等，写线程又只持一个市场，不会成环。
-4. 同一时刻最多持有一把层级 2 的锁。
-5. 费率表不加锁，见第 7.4 节。
+1. Lock order: level 1 → level 2.
+2. Level 2 locks are leaves: while holding one, take no other lock.
+3. A write request locks only one market. `order.pending`, when it reads a user's open orders in all markets, holds the read locks of several markets at once, always taken in ascending market id order: two such readers never wait on each other, and a writer holds only one market, so no cycle can form.
+4. At most one level 2 lock is held at any time.
+5. The fee table takes no lock; see section 7.4.
 
-`ut_dict_mt` 查找时先 pin 住条目、放开表锁，再等条目锁，不会出现"持着表锁等条目锁"。
+When `ut_dict_mt` looks up an entry, it first pins the entry and releases the table lock, then waits for the entry lock. It never "holds the table lock while waiting for an entry lock".
 
-**市场锁和 `ut_dict_mt` 的锁（表锁，以及用户资产、用户的市场表、业务 id 的条目锁）都是 `ut_rwlock`：**
+**The market lock and the `ut_dict_mt` locks (the table lock, and the entry locks for balances, the user's market table and business ids) are all `ut_rwlock`:**
 
-- 抢不到时先自旋（只读检查锁状态，空闲了才 CAS），超过 `lock_spin_us` 才用 futex 睡眠。
-- 写优先：有写者在等时，新来的读者也等；解锁时先唤醒睡眠的写者。写者持续到来时读者可能饿死。
-- 状态字只通过 CAS 改变；睡眠方先登记再复查锁状态，解锁方先放锁再看登记数，都用顺序一致的原子操作，不会丢失唤醒。
+- When the lock is taken, spin first (check the lock state read-only, and do a CAS only when it is free); only after `lock_spin_us` sleep with futex.
+- Writer-preferring: while a writer is waiting, new readers wait too; on unlock, sleeping writers are woken first. Readers may starve if writers keep arriving.
+- The state word changes only through CAS. A sleeper registers first and then rechecks the lock state; the unlocker releases the lock first and then checks the registered count. Both use sequentially consistent atomic operations, so no wakeup is lost.
 
 ---
 
-## 7. 撮合与结算
+## 7. Matching and settlement
 
-### 7.1 下单（限价）
+### 7.1 Placing an order (limit)
 
-1. **IO 线程检查参数：**
-   - user_id 不能是 0（系统用户）；市场存在；方向是 1 或 2；
-   - 数量和价格按市场精度读，精度之外有非 0 小数的拒绝，不截断；
-   - 数量大于 0 且不小于 `min_amount`，价格大于 0；
-   - 不超过第 5 节的数值范围。
-2. **写线程**拿市场写锁；市场暂停则拒绝。
-3. **冻结**（拿用户资产锁，改完即放）：
-   - 卖单：冻结数量，按 stock 精度；
-   - 买单：冻结 `价格 × 数量`，向上取整到 money 精度；
-   - 可用余额不足则拒绝。
-4. **撮合：** 对手方的最优价能成交就逐笔成交（第 7.2 节），直到吃单方没有剩余，或对手方的价格不再能成交。
-5. **剩余部分：** 有剩余就挂进订单簿；没有剩余，或者无法继续撮合，订单结束，退回剩余的冻结额。
-6. 记 binlog、生成输出事件，释放市场锁，回包。
+1. **The IO thread checks the parameters:**
+   - user_id cannot be 0 (the system user); the market exists; side is 1 or 2;
+   - amount and price are read with the market's precision; values with non-zero digits beyond the precision are rejected, not truncated;
+   - amount is greater than 0 and not less than `min_amount`; price is greater than 0;
+   - within the value ranges of section 5.
+2. **The writer thread** takes the market write lock; if the market is suspended, the order is rejected.
+3. **Freeze** (take the balance lock, release it right after the change):
+   - ask: freeze the amount, in stock precision;
+   - bid: freeze `price × amount`, rounded up to money precision;
+   - reject if the available balance is insufficient.
+4. **Match:** while the best opposite price can match, fill trade by trade (section 7.2), until the taker has nothing left or the opposite price can no longer match.
+5. **Remainder:** if anything is left, rest it in the order book; if nothing is left, or a trade cannot be made (an overflow: a bug, logged), the order finishes and the remaining frozen amount is returned.
+6. Write the binlog, produce output events, release the market lock, reply.
 
-### 7.1.1 市价单
+### 7.1.1 Market orders
 
-市价单按对手方的价格从最优开始逐档成交，对手方吃完或者钱花完为止，**从不挂进订单簿**，剩余的冻结额退回。
+A market order fills against opposite prices level by level, starting from the best, until the opposite side is used up or the money is spent. It **never rests in the order book**; the remaining frozen amount is returned.
 
-- **数量的含义**：卖单的 `amount` 是要卖的 stock，按 `amount_prec` 读，不小于 `min_amount`；买单的 `amount` 是要花的 money，按 money 的精度读，大于 0。订单的 `left` 也照此：买单剩下的是还能花的 money。`type` 为 2（限价单为 1），`price` 是保护价。
-- **对手方为空**时直接拒绝（错误码 16），不冻结。
-- **冻结**：卖单冻结要卖的 stock；买单冻结全部要花的 money。
-- **每一档**：卖单的成交量是剩余数量和这一档的较小值；买单先算剩下的 money 在这一档的价格能买多少，向下取整到 `amount_prec`，再和这一档取较小值；一个最小单位都买不起时停止，剩下的零头退回。成交额、手续费和限价单相同（第 7.2、7.3 节）。
-- **价格保护**：开始撮合时，以对手方的最优价为准，买单最多吃到 `最优卖价 × (1 + market_order_protect)`（向下取整到 `price_prec`），卖单最多吃到 `最优买价 × (1 - market_order_protect)`（向上取整）。下一档超过这个价就停止，剩余的退回，不报错。以对手方的最优价而不是最新成交价为准：后者可能已经过时，和此刻的订单簿差得很远。
-- binlog 只记成交带来的变化（双方余额、挂单方订单、市场最新价），市价单自己不进订单簿，没有订单记录；有成交时在输出文件 `orders` 里记一次。
+- **Meaning of amount**: for an ask, `amount` is the stock to sell, read with `amount_prec`, not less than `min_amount`; for a bid, `amount` is the money to spend, read with money precision, greater than 0. The order's `left` follows the same rule: for a bid, what is left is the money that can still be spent. `type` is 2 (1 for a limit order), and `price` is the protection price.
+- **When the opposite side is empty**, the order is rejected immediately (error code 16), with nothing frozen.
+- **Freeze**: an ask freezes the stock to sell; a bid freezes all the money to spend.
+- **Each level**: for an ask, the fill amount is the smaller of the remaining amount and this level; for a bid, first compute how much the remaining money can buy at this level's price, round it down to `amount_prec`, then take the smaller of that and this level. When not even one minimum unit can be bought, stop and return the leftover. Trade value and fees are the same as for a limit order (sections 7.2, 7.3).
+- **Price protection**: when matching starts, based on the best opposite price, a bid fills at most up to `best ask × (1 + market_order_protect)` (rounded down to `price_prec`), and an ask at most down to `best bid × (1 - market_order_protect)` (rounded up). When the next level is beyond this price, stop and return the remainder, with no error. The best opposite price is used, not the last trade price: the last trade price may be stale and far from the current order book.
+- The binlog records only the changes caused by fills (the balances of both sides, the maker orders, the market's last price). The market order itself never enters the order book and has no order record; if it filled, it is recorded once in the `orders` output file.
 
-### 7.2 每笔成交
+### 7.2 Each trade
 
-成交价 `p` 是挂单方的价格，成交量 `a` = min(吃单方剩余, 挂单方剩余)。
+The trade price `p` is the maker's price, and the trade amount `a` = min(taker remaining, maker remaining).
 
-- 成交额 `money = p × a`，向零截断到 money 精度。买方付出和卖方收到的都是这个数。
-- 卖方：冻结的 stock 减 `a`，可用的 money 加 `money`。
-- 买方：冻结的 money 减 `money`，可用的 stock 加 `a`。
-- 两张订单的 `left`、`frozen`、`filled_stock`、`filled_money` 和手续费字段相应更新；市场的 `last` 改为 `p`。
-- 订单结束（全部成交或撤单）时，剩余的冻结额全部退回可用余额。
+- Trade value `money = p × a`, truncated toward zero to money precision. The buyer pays exactly this amount and the seller receives exactly this amount.
+- Seller: frozen stock decreases by `a`, available money increases by `money`.
+- Buyer: frozen money decreases by `money`, available stock increases by `a`.
+- The `left`, `frozen`, `filled_stock`, `filled_money` and fee fields of both orders are updated accordingly; the market's `last` becomes `p`.
+- When an order finishes (fully filled or cancelled), the whole remaining frozen amount is returned to the available balance.
 
-一个买单各次成交的 `money` 之和不超过下单价 × 总量，也就不超过冻结额，所以冻结一定够付；买卖双方的 `money` 相同，资产守恒。
+The sum of `money` over all fills of a bid is at most the order price × total amount, and so at most the frozen amount, so the frozen amount is always enough to pay. Buyer and seller use the same `money`, so assets are conserved.
 
-### 7.3 手续费
+### 7.3 Fees
 
-费率在成交时按用户取：吃单方用自己的 taker 费率，挂单方用自己的 maker 费率。
+Fee rates are taken per user at fill time: the taker uses its own taker fee rate, and the maker uses its own maker fee rate.
 
-| 方向 | 手续费 |
+| Side | Fee |
 |---|---|
-| 卖方 | `money × 费率`，从收到的 money 中扣 |
-| 买方 | 可用的 money ≥ `money × 费率` 时，从可用的 money 中扣；否则改为 `a × 费率`，从收到的 stock 中扣 |
+| Seller | `money × fee rate`, deducted from the money received |
+| Buyer | If available money ≥ `money × fee rate`, deducted from available money; otherwise `a × fee rate` instead, deducted from the stock received |
 
-- 手续费向零截断到所扣资产的精度。
-- 扣下的手续费计入系统用户（user_id = 0）的可用余额。
+- Fees are truncated toward zero to the precision of the asset they are deducted from.
+- Fees are credited to the available balance of the system user (user_id = 0).
 
-### 7.4 费率表
+### 7.4 Fee table
 
-- 特殊费率表是一个只读的字典（user_id → taker、maker），通过一个原子指针发布。写线程读取时只做一次原子读，不加锁。
-- cli 重新加载：读文件、校验、建新表，原子替换指针；旧表 10 秒后释放。
-- 费率按 8 位小数读（`FEE_PREC`）。binlog 不记录费率，只记录它造成的余额和订单的变化。
+- The special fee table is a read-only dict (user_id → taker, maker), published through an atomic pointer. Writers read it with a single atomic load and take no lock.
+- cli reload: read the file, validate it, build a new table, and swap the pointer atomically; the old table is freed after 10 seconds.
+- Fee rates are read with 8 decimal places (`FEE_PREC`). The binlog does not record fee rates, only the balance and order changes they cause.
 
-### 7.5 撤单
+### 7.5 Cancelling an order
 
-拿市场写锁 → 从订单簿和索引中移除 → 退回剩余的冻结额 → 记 binlog、生成输出事件 → 回包。
+Take the market write lock → remove the order from the order book and indexes → return the remaining frozen amount → write the binlog, produce output events → reply.
 
 ---
 
-## 8. rpc 命令
+## 8. rpc commands
 
-请求体是参数的 JSON 数组，回包是 `{"error": null | {"code", "message"}, "result": ..., "id": ...}`。参数、限制和回包字段见 `matchengine/README.md`。
+The request body is a JSON array of parameters, and the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For parameters, limits and reply fields, see `matchengine/README.md`.
 
-| 命令 | 号 | 读/写 |
+| Command | Number | Read/write |
 |---|---|---|
-| `asset.list` | 101 | IO 线程直接回答 |
-| `asset.query` | 103 | 读 |
-| `asset.update` | 104 | 写 |
-| `order.put_limit` | 201 | 写 |
-| `order.put_market` | 202 | 写 |
-| `order.cancel` | 203 | 写 |
-| `order.depth` | 205 | 读 |
-| `order.pending` | 206 | 读 |
-| `order.pending_detail` | 207 | 读 |
-| `depth.notify` | 208 | 推送：深度通知端口上，撮合引擎主动发出 |
-| `market.list` | 301 | IO 线程直接回答 |
-| `market.status` | 303 | 读 |
+| `asset.list` | 101 | Answered directly on the IO thread |
+| `asset.query` | 103 | Read |
+| `asset.update` | 104 | Write |
+| `order.put_limit` | 201 | Write |
+| `order.put_market` | 202 | Write |
+| `order.cancel` | 203 | Write |
+| `order.depth` | 205 | Read |
+| `order.pending` | 206 | Read |
+| `order.pending_detail` | 207 | Read |
+| `depth.notify` | 208 | Push: sent by the matching engine on the depth notification port |
+| `market.list` | 301 | Answered directly on the IO thread |
+| `market.status` | 303 | Read |
 
-- 请求里资产和市场一律用 id；名字保留在配置、回包、输出流水和日志里。binlog 和快照里也用 id，改名字不影响重启恢复。
-- 错误码：1 参数错误、2 内部错误、3 服务不可用、4 没有这个命令、8 服务忙、10 余额不足、11 数量太小、12 订单不存在、13 用户不符、14 重复的业务 id、15 市场暂停、16 市价单的对手方为空。命令号和错误码定义在 `utils/ut_define.h`。
+- Requests always use ids for assets and markets; names remain in the config, replies, output and logs. The binlog and snapshots also use ids, so renaming does not affect restart recovery.
+- Error codes: 1 invalid argument, 2 internal error, 3 service unavailable, 4 no such command, 8 service busy, 10 insufficient balance, 11 amount too small, 12 order not found, 13 user mismatch, 14 duplicate business id, 15 market suspended, 16 opposite side empty for a market order. Command numbers and error codes are defined in `utils/ut_define.h`.
 
 ---
 
 ## 9. binlog
 
-### 9.1 记录内容（状态变化后的值）
+### 9.1 Record contents (values after the state change)
 
-| 类型 | 内容 |
+| Type | Contents |
 |---|---|
-| 余额 | user_id、资产 id、可用、冻结 |
-| 订单 | 一张在订单簿里的订单的全部字段：新挂的，或者被成交改变的 |
-| 订单删除 | 市场 id、订单号 |
-| 市场 | 市场 id、状态、最新价 |
-| 业务 id | user_id、资产 id、业务名、业务 id、时间 |
-| 全局 | 订单号、成交号计数器 |
+| Balance | user_id, asset id, available, frozen |
+| Order | All fields of an order in the order book: newly placed, or changed by a fill |
+| Order deletion | Market id, order id |
+| Market | Market id, status, last price |
+| Business id | user_id, asset id, business name, business id, time |
+| Global | Order id and trade id counters |
 
-- 每条记录带一个全局序号，在持有对应的用户资产锁或市场锁时分配。
-- 同一次持有用户资产锁期间，同一资产的多次变化只在释放锁时记一条最终值。
-- 订单号、成交号计数器只在变化时记录，空闲时 binlog 不增长。
+- Each record carries a global sequence number, allocated while holding the corresponding balance lock or market lock.
+- Within one hold of a balance lock, multiple changes to the same asset produce only one record with the final value, written when the lock is released.
+- The order id and trade id counters are recorded only when they change, so the binlog does not grow while idle.
 
-文件由 segment 组成，每轮写入（9.2 节）是一个 segment：
-
-```
-| size u32 | crc32 u32 | 第一条序号 u64 | 最后一条序号 u64 | 记录数 u32 | 记录 ... |
-```
-
-`size` 是记录部分的长度，crc32 是它之后全部内容（两个序号、记录数和记录）的校验和。一条记录：
+A file consists of segments. Each write round (section 9.2) is one segment:
 
 ```
-| size u32 | 序号 u64 | 类型 u8 | 内容 |
+| size u32 | crc32 u32 | first seq u64 | last seq u64 | record count u32 | records ... |
 ```
 
-`size` 是它之后部分的长度。内容用 `ut_pack` 打包，`dec_t` 是 1 字节精度加 8 字节系数。
+`size` is the length of the record part, and crc32 is the checksum of everything after it (the two sequence numbers, the record count and the records). A record:
 
-一个 segment 只包含完整的请求，恢复时整段重放或者整段丢弃：崩溃后恢复出来的，总是某两个请求之间的状态，不会出现半个请求（冻结了却没有订单，成交只结算了一方）。
+```
+| size u32 | seq u64 | type u8 | content |
+```
 
-### 9.2 写入
+`size` is the length of the part after it. The content is packed with `ut_pack`; a `dec_t` is a 1-byte precision plus an 8-byte coefficient.
 
-1. 每个写线程有自己的 binlog 缓冲；一次请求的所有记录（包括挂单方的结算）都写在执行它的线程的缓冲里。写线程每处理完一个任务，在缓冲里标记一次"请求结束"（`binlog_request_end`）。这个标记只在内存里，不写进文件。
-2. 每隔 `binlog_flush_interval_ms` 毫秒，主线程向每个写线程投递一个刷新任务。缓冲是空的写线程只交水位线，不交缓冲。已分配的序号都已写进文件时（空闲），这一轮跳过，不唤醒任何线程：没有要写的记录，也没有在等的回包。写线程处理到它时正处在请求之间，交出缓冲，并带上水位线：当时全局序号计数器的值。
-3. binlog 线程收齐每个写线程的一个批次，就是一轮。每个写线程还没写进文件的记录各自保存，保持这个线程的顺序和请求边界。binlog 线程一次取走所有已经收齐的轮次，水位线取最后一轮的（组提交）：上一次写入、`fdatasync` 正在进行时到达的轮次，下一次一起写，磁盘越慢，一次写得越多。
-4. 切点：先取 `C` = 各线程水位线的最小值。`C` 可能落在另一个写线程某个请求的中间，这时切点退到这个请求的第一条记录之前；反复检查，直到没有请求被切开（`request_cut`）。
-5. 各写线程在切点之前的记录按序号多路归并，写成一个 segment，一次 write；切点之后的留到下一次。没有可写的记录就不写。
-6. 文件内容因此是全局序号的一个连续、没有空洞的前缀，而且每个 segment 结束在所有请求之间。
-7. crc32 由 binlog 线程在写文件前计算，不在写线程的锁内计算。
-8. 回包等落盘：见 9.5 节。
+A segment contains only complete requests, and recovery replays a whole segment or discards a whole segment: the state restored after a crash is always the state between two requests, never half a request (frozen without an order, or a trade settled for only one side).
 
-### 9.3 文件
+### 9.2 Writing
 
-- `data_dir/binlog/<第一条记录的序号，20 位>.bin`。下一个 segment 写进新文件的情况：文件到了 `binlog_file_size`；做了一次快照（10.1 节）；进程每次启动。
-- 序号是单调递增的 64 位数，不归零。
-- `binlog_fsync` 为 true 时，每次写入后 `fdatasync`。
+1. Each writer has its own binlog buffer. All records of one request (including the maker's settlement) are written to the buffer of the thread that executes it. After each task, the writer marks "request end" in the buffer (`binlog_request_end`). This mark is only in memory and is not written to the file.
+2. Every `binlog_flush_interval_ms` milliseconds, the main thread posts a flush task to each writer. A writer whose buffer is empty hands over only its watermark, not the buffer. When all allocated sequence numbers are already written to the file (idle), the round is skipped and no thread is woken: there are no records to write and no replies waiting. When a writer reaches the task, it is between requests; it hands over its buffer together with the watermark: the value of the global sequence counter at that moment.
+3. Once the binlog thread has one batch from every writer, that is one round. The records of each writer that are not yet written to the file are kept separately, in that thread's order and with its request boundaries. The binlog thread takes all complete rounds at once and uses the watermark of the last round (group commit): rounds that arrive while the previous write and `fdatasync` are in progress are written together next time. The slower the disk, the more is written at once.
+4. Cut point: first take `C` = the minimum of the watermarks of all threads. `C` may fall in the middle of a request of another writer; in that case the cut point moves back to before the first record of that request. Repeat the check until no request is split (`request_cut`).
+5. The records of all writers before the cut point are merged by sequence number (multi-way merge) and written as one segment with a single write; records after the cut point wait for the next time. If there are no records to write, nothing is written.
+6. The file content is therefore a contiguous prefix of global sequence numbers with no gaps, and each segment ends between requests.
+7. The binlog thread computes the crc32 before it writes the file, not inside a writer's lock.
+8. Replies wait for the data to be on disk: see section 9.5.
 
-### 9.4 写入失败
+### 9.3 Files
 
-一条记录写不进去（磁盘、内存）时，binlog 进入 broken 状态：
+- `data_dir/binlog/<sequence number of the first record, 20 digits>.bin`. The next segment goes into a new file when: the file reaches `binlog_file_size`; a snapshot was taken (section 10.1); the process starts (every time).
+- Sequence numbers are monotonically increasing 64-bit numbers and never wrap to zero.
+- When `binlog_fsync` is true, `fdatasync` after each write.
 
-- 不再写任何记录，文件保持是一段完整的连续序号，重启后能恢复到出错前的状态。
-- 写了一半的 segment 用 `ftruncate` 截掉。
-- 会改变状态的请求一律拒绝（错误码 3），cli 的 `status` 显示 BROKEN。需要重启进程。
+### 9.4 Write failures
 
-### 9.5 回包等 binlog
+When a record cannot be written (disk, memory), the binlog enters the broken state:
 
-写请求（下单、撤单、`asset.update`）的回包，以及它们的输出事件（订单、成交、余额流水），等 binlog 写下这个请求之后才发出：回包说成功的，进程崩溃后一定还在（`binlog_fsync` 为 true 时，断电也在）。
+- No more records are written. The file stays a complete contiguous range of sequence numbers, and after a restart the state before the error can be restored.
+- A half-written segment is cut off with `ftruncate`.
+- All requests that would change state are rejected (error code 3), and cli `status` shows BROKEN. The process must be restarted.
 
-- 写线程处理完一个请求，读一次全局序号计数器，记为 W。W 不只覆盖这个请求自己的记录，也覆盖它可能读到的、其他写线程的请求造成的状态：比如"余额不足"的拒绝，依据的是别的请求留下的余额。没有写记录的请求也照这个规则等。
-- 回包和事件按顺序追加到写线程自己的待发缓冲（`me_writer.c` 的 `pending_buf`）：一块线性缓冲，从尾部追加、从头部放行，空了就回到开头。同一个写线程的 W 单调不减，所以只从头部放行。
-- binlog 线程每写完一个 segment（`binlog_fsync` 时包括 `fdatasync`），更新 `written_last`，并给每个写线程投一个很小的任务（`TASK_DURABLE`）。写线程每处理完一个任务，把 W ≤ `written_last` 的回包交给 IO 线程、事件交给输出线程。写线程正忙、队列满时这个任务投不进去，它处理下一个任务时照样会检查。
-- binlog 进入 broken 状态时，等待中的回包改为"服务不可用"，事件丢弃并计入丢弃数：它们的请求重启后不会恢复。
-- 不等的：IO 线程上就能回答的错误（参数错误、服务忙）、`asset.list` 和 `market.list`、读线程的查询、深度。查询可能看到还没写进 binlog 的状态。
-- 没有收到回包的请求，结果不确定：可能已经执行。`asset.update` 可以用同一个 `business_id` 重试；下单没有幂等的标识，重试可能重复下单。
+### 9.5 Replies wait for the binlog
+
+Replies to write requests (place, cancel, `asset.update`), and their output events (orders, trades, balance history), are sent only after the binlog has written the request: if a reply says success, the result survives a process crash (and, when `binlog_fsync` is true, a power loss).
+
+- After a writer finishes a request, it reads the global sequence counter once and records the value as W. W covers not only this request's own records, but also state that the request may have read and that other writers' requests caused: for example, an "insufficient balance" rejection is based on a balance left by another request. Requests that wrote no records also wait by this rule.
+- Replies and events are appended in order to the writer's own pending buffer (`pending_buf` in `me_writer.c`): a linear buffer, appended at the tail and released from the head, which goes back to the start when it is empty. W never decreases within one writer, so release happens only from the head.
+- Each time the binlog thread finishes writing a segment (including `fdatasync` when `binlog_fsync` is set), it updates `written_last` and posts a very small task (`TASK_DURABLE`) to each writer. After each task, the writer hands the replies with W ≤ `written_last` to the IO threads and the events to the output thread. If the writer is busy and its queue is full, this task cannot be posted, but the writer still checks when it processes its next task.
+- When the binlog enters the broken state, waiting replies become "service unavailable", and waiting events are dropped and counted as dropped: their requests will not be restored after a restart.
+- What does not wait: errors that can be answered on the IO thread (invalid argument, service busy), `asset.list` and `market.list`, reader queries, depth. Queries may see state that is not yet written to the binlog.
+- The result of a request that got no reply is uncertain: it may have been executed. `asset.update` can be retried with the same `business_id`; placing an order has no idempotency key, so a retry may place a duplicate order.
 
 ---
 
-## 10. 快照与恢复
+## 10. Snapshots and recovery
 
-### 10.1 快照
+### 10.1 Snapshot
 
-1. 主线程向所有写线程、读线程各投递一个快照任务，所有线程在屏障上会合：都处在请求之间，不持有任何锁。
-2. 记下当前的全局序号 S，把日志缓冲写入文件，`fork()`。
-3. 父进程放开屏障。每个写线程在处理下一个请求之前，先把缓冲交给 binlog 线程，水位线就是 S（`binlog_snapshot_flush`）。这一轮的切点正好是 S：所有写线程都停在请求之间，没有请求跨过 S。binlog 线程写出以 S 结束的 segment，下一个 segment 写进新文件 `<S+1>.bin`。快照 `<S>.snap` 之后的变化，从 `<S+1>.bin` 的第一条记录开始。
-4. 子进程把余额、订单、市场状态、业务 id、全局计数器写进 `data_dir/snapshot/<S>.snap.tmp`，写完改名为 `<S>.snap`。
-5. 每隔 `snapshot_interval` 秒做一次，cli 的 `snapshot` 命令也可以立即做一次。
-6. 保留最近 `snapshot_keep` 个快照，删掉最旧的保留快照之前的 binlog 文件：这些文件的记录都已经在快照里，整个文件删除。
+1. The main thread posts a snapshot task to every writer thread and reader thread, and all threads meet at a barrier: all of them are between requests and hold no locks.
+2. Record the current global sequence number S, write the log buffers to file, `fork()`.
+3. The parent releases the barrier. Before processing its next request, each writer hands its buffer to the binlog thread, with S as the watermark (`binlog_snapshot_flush`). The cut point of this round is exactly S: all writers stopped between requests, so no request crosses S. The binlog thread writes a segment that ends at S, and the next segment goes into a new file `<S+1>.bin`. The changes after snapshot `<S>.snap` start from the first record of `<S+1>.bin`.
+4. The child writes balances, orders, market status, business ids and global counters to `data_dir/snapshot/<S>.snap.tmp`, and renames it to `<S>.snap` when done.
+5. A snapshot is taken every `snapshot_interval` seconds; the cli `snapshot` command can also take one immediately.
+6. Keep the latest `snapshot_keep` snapshots, and delete the binlog files before the oldest kept snapshot: all their records are already in the snapshot, so whole files are deleted.
 
-快照文件的格式：
+Snapshot file format:
 
 ```
-| "MESNAP01" | S u64 | 条目 ... | 0 u8 | 之前全部内容的 crc32 u32 |
+| "MESNAP01" | S u64 | entries ... | 0 u8 | crc32 of all preceding content u32 |
 ```
 
-每个条目是 binlog 的类型（u8）、内容长度（u32）和内容，内容和同类型的 binlog 记录相同。
+Each entry is a binlog type (u8), a content length (u32) and the content. The content is the same as the binlog record of the same type.
 
-### 10.2 恢复
+### 10.2 Recovery
 
-1. 从最新的快照开始加载；校验失败就改用前一个。
-2. 从起始序号不超过 S+1 的最新文件读起，正常情况下就是 `<S+1>.bin`，从它的第一条记录开始重放。父进程在快照这一轮写出之前就崩溃时（子进程照样写完快照），没有 `<S+1>.bin`，从包含 S 的文件读起，跳过序号不超过 S 的记录。
-3. 一次读一个 segment：先检查长度和 crc32，通过后重放其中的记录。文件之间、segment 之间、记录之间的序号必须连续。
-4. 最后一个文件末尾残缺或校验失败的 segment 整段截掉；其他位置的残缺、序号不连续、读文件出错，都拒绝启动。
-5. 快照或 binlog 目录列不全时拒绝启动，不从空状态启动。
-6. 配置里已经没有的资产或市场（下架），它们的余额和订单在恢复时丢弃，每条记一行日志。
-7. 恢复完成后，才启动 rpc 服务。
+1. Load from the latest snapshot; if it fails validation, use the previous one.
+2. Read from the latest file whose starting sequence number is at most S+1, which is normally `<S+1>.bin`, and replay from its first record. If the parent crashed before this round was written (the child still finishes the snapshot), there is no `<S+1>.bin`; read from the file that contains S, and skip records with sequence numbers up to S.
+3. Read one segment at a time: first check the length and crc32, then replay its records if they pass. Sequence numbers must be contiguous between files, between segments and between records.
+4. An incomplete or corrupt segment at the end of the last file is cut off as a whole. An incomplete segment anywhere else, a gap in sequence numbers, or a file read error makes the process refuse to start.
+5. If the snapshot or binlog directory cannot be listed completely, the process refuses to start; it does not start from an empty state.
+6. For assets or markets that are no longer in the config (delisted), their balances and orders are dropped during recovery, with one log line each.
+7. The rpc service starts only after recovery is complete.
 
 ---
 
-## 11. 输出
+## 11. Output
 
-- 写线程生成事件结构体，交给输出线程（`nw_exe`），由它编码成 JSON 并写文件。
-- 输出不丢：输出线程的队列满时，写线程等它腾出地方，不丢弃事件。队列用到 80% 时入口已经拒绝新的写请求（第 4 节），之前收下的请求的事件放得进剩下的 20%，所以很少需要等。只有 binlog 坏了的时候，等待中的事件才丢弃并计数（cli `status` 的 messages dropped），它们的请求重启后不会恢复。
-- 三类文件，每行一条 JSON，按小时切分，保留 `message_keep_days` 天：
-  - `orders`：只记录有成交的订单，在它结束时记一次：全部成交，或部分成交后被撤销。没有任何成交就撤销的订单不记录。
-  - `trades`：每笔成交一行：双方订单号和用户、价格、数量、成交额、双方手续费和付费资产。
-  - `balances`：余额流水，只在用户某个资产的总额（可用 + 冻结）变化时记录：充值、提现、成交的收付（`trade`）、手续费（`fee`）。冻结和解冻只在两个字段之间移动，总额不变，不记录。系统用户的余额变化不记录。
-- 成交引起的余额流水，`detail`（市场、订单号、成交号）由输出线程生成文本，不在市场锁内格式化。
-- 字段名用缩写（`i` id、`t` 时间、`u` 用户、`m`/`mi` 市场、`p` 价格、`q` 数量……），同一个缩写在三类文件里意思相同。输出量和成交量同级，缩写后每行少 20% 到 35%。订单由输出线程自己的 `text_order` 编码，和回包的 `write_order` 分开，回包仍用全名。
-- 字段见 `matchengine/README.md`。
+- Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and writes the files.
+- Output is never lost: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
+- Three kinds of files, one JSON object per line, split by hour, kept for `message_keep_days` days:
+  - `orders`: records only orders that had fills, once when the order finishes: fully filled, or cancelled after a partial fill. Orders cancelled without any fill are not recorded.
+  - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
+  - `balances`: balance history, recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
+- For balance history caused by trades, the output thread produces the `detail` text (market, order id, trade id); it is not formatted inside the market lock.
+- Field names are abbreviated (`i` id, `t` time, `u` user, `m`/`mi` market, `p` price, `q` amount...), and each abbreviation means the same in all three kinds of files. The output volume is on the same order as the trade volume, and the abbreviations make each line 20% to 35% shorter. Orders are encoded by the output thread's own `text_order`, separate from `write_order` used for replies; replies still use full names.
+- For the fields, see `matchengine/README.md`.
 
 ---
 
-## 12. cli 命令
+## 12. cli commands
 
-| 命令 | 作用 |
+| Command | Purpose |
 |---|---|
-| `status` | 用户数、挂单数、业务 id 数、订单号和成交号、binlog 序号（已分配和已写入）、最近的快照、队列长度、锁（市场、用户资产、业务 id）的等待和睡眠次数、生成的深度快照数和通知连接数、binlog 落后的记录数、输出队列的用量、因此拒绝的写请求数、丢弃的输出事件、特殊费率数 |
-| `market` / `market suspend <id 或名字>` / `market resume <id 或名字>` | 查看、暂停、恢复市场（写 binlog） |
-| `fee reload` | 重新加载 fee.json |
-| `fee show <user_id>` | 查看用户当前的费率 |
-| `snapshot` | 立即做一次快照 |
-| `log <levels>` | 调整日志级别 |
+| `status` | Number of users, resting orders and business ids, order id and trade id, binlog sequence numbers (allocated and written), latest snapshot, queue lengths, lock waits and sleeps (market, balance, business id), depth snapshots built and notification connections, binlog lag in records, output queue usage, write requests refused because of these, dropped output events, number of special fee rates |
+| `market` / `market suspend <id or name>` / `market resume <id or name>` | Show, suspend, resume markets (written to the binlog) |
+| `fee reload` | Reload fee.json |
+| `fee show <user_id>` | Show the user's current fee rates |
+| `snapshot` | Take a snapshot now |
+| `log <levels>` | Change log levels |
 
 ---
 
-## 13. 深度
+## 13. Depth
 
-深度由深度线程定时生成快照，查询只读快照，不拿市场锁。每个市场的深度按同一个固定周期更新，同一周期内不论按什么精度、取多少档，都来自同一份快照。
+The depth thread builds depth snapshots periodically. Queries read only the snapshots and do not take the market lock. Each market's depth is updated on the same fixed interval; within one interval, whatever precision and number of levels a query asks for, the result comes from the same snapshot.
 
-**快照生成：**
+**Building snapshots:**
 
-- 订单簿每变一次（挂单插入、移除、成交减少挂单剩余），`book_version` 在写锁内加 1。写线程只做这一次加法，不生成快照。
-- 深度线程每 10 ms 一个 tick。周期 `depth_interval_ms`（默认 200）分成 `depth_interval_ms / 10` 个 slot，第 i 个市场属于 slot `i % slot 数`，第 k 个 tick 处理 slot `k % slot 数` 的市场。每个市场恰好每个周期处理一次，各市场的处理时刻均匀错开。
-- 处理一个市场：`book_version` 等于当前快照的版本就跳过；否则拿一次市场读锁生成新快照，换上。
-- tick 号按单调时钟计算。某次 tick 来晚了，补做落下的 slot，每个市场最多一次。
-- 启动时，恢复完成后、开始接收请求前，为所有市场各生成一份快照，所以查询时快照总是存在。
-- 快照按价格合并成档位，每边最多遍历 `depth_max_orders` 张订单；遍历到上限时，最后一档可能没加全，丢掉不给。
-- 快照生成后只读，靠引用计数共享。一把自旋锁只保护"读出指针并加引用"和"换上新快照"这两步，和市场锁无关。
+- Each time the order book changes (a resting order is inserted or removed, or a fill reduces a resting order's remainder), `book_version` is incremented inside the write lock. The writer does only this one increment and does not build snapshots.
+- The depth thread ticks every 10 ms. The interval `depth_interval_ms` (default 200) is divided into `depth_interval_ms / 10` slots. The i-th market belongs to slot `i % number of slots`, and the k-th tick handles the markets of slot `k % number of slots`. Each market is handled exactly once per interval, and the handling times of the markets are evenly staggered.
+- Handling one market: if `book_version` equals the version of the current snapshot, skip it; otherwise take the market read lock once, build a new snapshot, and swap it in.
+- Tick numbers are computed from the monotonic clock. If a tick comes late, the missed slots are made up, at most once per market.
+- At startup, after recovery is complete and before requests are accepted, one snapshot is built for every market, so a snapshot always exists when a query comes.
+- A snapshot merges orders into levels by price and walks at most `depth_max_orders` orders per side. When the walk reaches the limit, the last level may be incomplete, and it is dropped.
+- A snapshot is read-only after it is built and is shared by reference count. A spinlock protects only two steps, "read the pointer and add a reference" and "swap in a new snapshot", and is unrelated to the market lock.
 
-**通知：**
+**Notification:**
 
-- 深度线程上运行一个 rpc 服务 `depth_notify`，下游（cachecenter）连上来，不需要订阅，只发心跳。
-- 一个 tick 生成了新快照，就向所有连接广播一个推送包：命令 208，类型 push，body 是 `[[market_id, version, time], ...]`，即本 tick 更新了深度的市场。订单簿没变的市场不通知。
-- 只通知、不推深度数据：不一定有人关心某个市场，一个市场又有多种精度，拉哪些由下游决定。
-- 连接发送缓冲超过 `buf_limit` 就断开，不排队。下游连上（包括重连）后，先拉一遍所有市场的深度，再按通知更新。
-- 连接上发来的请求（心跳以外）不处理，连接直接断开。
+- The depth thread runs an rpc service, `depth_notify`. Downstream (cachecenter) connects to it; it needs no subscription and only sends heartbeats.
+- When a tick builds new snapshots, it broadcasts one push packet to all connections: command 208, type push, body `[[market_id, version, time], ...]`, that is, the markets whose depth was updated in this tick. Markets whose order book did not change are not notified.
+- Only notify, do not push depth data: nobody may care about a given market, and a market has several precisions, so downstream decides which ones to pull.
+- When a connection's send buffer exceeds `buf_limit`, the connection is closed; nothing is queued. After downstream connects (including reconnects), it first pulls the depth of all markets, then updates according to notifications.
+- Requests sent on the connection (other than heartbeats) are not processed; the connection is closed immediately.
 
-**查询：**
+**Query:**
 
-- 读线程读当前快照，按请求的 `interval` 再合并（卖盘向上取整到步长，买盘向下取整），截取请求的档数，在锁外生成 JSON。
-- 回包带快照的 `version` 和生成时间 `time`。下游收到通知后拉深度，回包的版本应该等于通知里的版本；更大说明下一份快照已经换上，丢弃这次结果，等下一条通知。
-- 请求带上次的版本而快照没有变化时，只回版本，不生成档位。版本号的初值是进程启动时的微秒数，重启后不会重复。
-- 查询看到的深度最多落后一个周期。
+- The reader reads the current snapshot, merges again by the requested `interval` (asks rounded up to the step, bids rounded down), takes the requested number of levels, and produces the JSON outside the lock.
+- The reply carries the snapshot's `version` and its build time `time`. When downstream pulls the depth after a notification, the version in the reply should equal the version in the notification; a larger version means the next snapshot is already in place, so discard this result and wait for the next notification.
+- When a request carries the previous version and the snapshot has not changed, only the version is returned, and no levels are produced. The initial version is the process start time in microseconds, so versions do not repeat after a restart.
+- The depth that a query sees lags by at most one interval.
 
 ---
 
-## 14. 停止与崩溃
+## 14. Shutdown and crashes
 
-**停止**：`SIGTERM` → 拒绝新请求，等 IO 线程把已收到的请求交给写线程 → 停止深度线程，断开通知连接 → 写线程处理完队列 → 最后一轮 binlog（水位线取全部）→ 写线程等它写完，发出所有等待中的回包和事件 → 输出线程写完 → 关闭连接，退出。
+**Shutdown**: `SIGTERM` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread finishes writing → close connections, exit.
 
-**崩溃**：`ut_signal` 接管 SIGSEGV、SIGBUS、SIGFPE、SIGILL、SIGABRT：
+**Crash**: `ut_signal` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT:
 
-- 把各日志缓冲写入文件，在标准错误输出写一行信号名，把崩溃线程的堆栈写进日志，再按原信号结束进程（系统开了 core dump 就照常生成）。
-- asnw 的工作线程不屏蔽这几个信号，处理函数在崩溃的线程上执行。
-- 还没写进 binlog 的记录会丢失，但它们的请求都还没有回包，输出事件也还没有发出：回包说成功的不会丢（9.5 节）。
+- Write the log buffers to file, write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
+- asnw worker threads do not block these signals, so the handler runs on the crashing thread.
+- Records not yet written to the binlog are lost, but none of their requests has been replied to, and their output events have not been sent either: a reply that says success is never lost (section 9.5).
