@@ -17,9 +17,9 @@ LDFLAGS += -fsanitize=thread
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
 else
 CFLAGS  += -O2
-# jemalloc: orders, nodes of the book and entries of its dicts are made
-# under the lock of a market and often freed by another writer, which
-# glibc hands back to the arena of the first under its lock. The
+# jemalloc: glibc frees memory made by another thread under the lock of
+# its arena, which lengthens the hold of a market lock; that happens with
+# balance records of users who trade on several writers (doc 5). The
 # sanitizers have their own malloc
 LDLIBS  += -ljemalloc
 endif

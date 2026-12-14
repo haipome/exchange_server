@@ -18,13 +18,13 @@ The most important rule: **clarity matters more than brevity. A few more lines a
 
 ```c
 /* don't */
-if ((write ? writer_post(task->user_id, task, size) : reader_post(task, size)) < 0)
+if ((write ? writer_post_market(task->market, task, size) : reader_post(task, size)) < 0)
     reply_error(task, ERR_SERVICE_BUSY);
 
 /* do */
 int posted;
 if (write)
-    posted = writer_post(task->user_id, task, size);
+    posted = writer_post_market(task->market, task, size);
 else
     posted = reader_post(task, size);
 if (posted < 0)
@@ -96,7 +96,7 @@ A .c file contains, in order: a header comment, includes, macros, type definitio
 
 - Do not carry on as usual after a partial success and then return a result that looks complete. For example: only part of a file list read, a snapshot missing some items, a binlog half written.
 - When persistence fails, refuse service or refuse to start rather than write data that cannot be restarted from, or start from a wrong state. See the broken state in `me_binlog.c`, and `list_files` returning -1.
-- Exception: for delisted assets or markets, recovery at restart drops their data and writes only one log line. This is expected behavior.
+- Exception: for delisted assets or markets, recovery at restart drops their data and writes one log line for each item dropped. This is expected behavior.
 - ut_config prints config errors directly to stderr, in the format `config: section.field: reason`. The caller only needs to stop, and adds one more line when it can tell where the error is, for example `markets: item 2 is wrong`.
 
 ### 10. Other conventions
@@ -109,11 +109,11 @@ A .c file contains, in order: a header comment, includes, macros, type definitio
 ## Build and test
 
 ```
-cd matchengine && make                 # also builds asnw and utils
-cd test && make                        # the benchmark tool me_bench
+make -C matchengine                    # also builds asnw and utils
+make -C test                           # the benchmark tool me_bench
 python3 test/me_test.py matchengine/matchengine    # functional test, including restart recovery
-cd test && python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # crash test: kill -9 during the benchmark, truncate the binlog
-cd utils/test && make test             # utils tests, about 6 minutes
+(cd test && python3 me_crash_test.py ../matchengine/matchengine ./me_bench)   # crash test: kill -9 during the benchmark, truncate the binlog
+make -C utils/test test                # utils tests, about 6 minutes
 ```
 
 - The matching engine can be built with `make SAN=1` (ASan/UBSan) or `make TSAN=1`. **Before switching the build type, clean the two libraries first.** `make clean` does not clean them; otherwise the build links against the old, uninstrumented libraries and TSan reports false positives:

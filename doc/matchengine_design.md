@@ -12,7 +12,7 @@ Status: **implemented**.
 
 - Multiple IO threads, multiple writer threads, multiple reader threads; shared memory with locks.
 - Spot limit orders and market orders: place, cancel, query. Self-trading is allowed; there is no protection against it.
-- User balances: two fields, available and frozen; deposit and withdrawal, deduplicated by business id.
+- User balances: two fields, available and frozen; deposit and withdrawal, deduplicated by (user_id, asset_id, business, business_id).
 - Fee rates follow the user: the default fee rate is in the main config, special fee rates are in a separate file and can be reloaded via cli.
 - Persistence: state changes are written to the binlog, local snapshots are taken periodically, and state is restored after a restart.
 - Output: orders, trades and balance history are written to local files, one JSON object per line.
@@ -53,7 +53,7 @@ exchange_server/
 │   ├── me_funds.c/.h       deposit, withdrawal: business id deduplication
 │   ├── me_market.c/.h      market table: load, look up by id and by name, market lock, suspend and resume
 │   ├── me_order.c/.h       orders and order book: place, cancel, match, settle, query
-│   ├── me_depth.c/.h       depth thread: build snapshots periodically, notify downstream; shared by reference count, merged by precision
+│   ├── me_depth.c/.h       depth thread: build snapshots periodically, notify downstream; shared by reference count, merged by price step
 │   ├── me_server.c/.h      rpc service: receive packets, check parameters, dispatch, encode replies
 │   ├── me_writer.c/.h      writer threads and write commands
 │   ├── me_reader.c/.h      reader threads and read commands
@@ -63,7 +63,7 @@ exchange_server/
 │   └── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
 ├── test/
 │   ├── me_test.py          functional test, including restart recovery and kill -9 recovery
-│   ├── me_crash_test.py    crash test: kill -9 during the benchmark, truncate the binlog, check asset conservation and frozen amounts
+│   ├── me_crash_test.py    crash test: kill -9 during the benchmark, truncate the binlog, check asset conservation, frozen amounts, and that orders and cancels that got a reply survive
 │   └── me_bench.c          benchmark tool
 └── doc/
 ```
@@ -72,7 +72,7 @@ exchange_server/
 
 ## 3. Configuration
 
-All configuration comes from local files, is read with `ut_config`, and is loaded only at startup (the special fee table can be reloaded via cli). On a configuration error, the process refuses to start and writes `config: section.field: reason` to standard error.
+All configuration comes from local files, is read with `ut_config`, and is loaded only at startup (the special fee table can be reloaded and the log levels changed via cli). On a configuration error, the process refuses to start and writes `config: section.field: reason` to standard error.
 
 **config.json**
 
@@ -140,7 +140,8 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config |
 | `default_taker_fee`, `default_maker_fee` | Default fee rates |
 | `market_order_protect` | How far from the best opposite price a market order may fill at most, default 0.05 (5%), between 0 and 1, exclusive; a market can set its own value in `markets.json` (section 7.1.1) |
-| `data_dir` | Data directory: `binlog/`, `snapshot/`, `message/` |
+| `data_dir` | Data directory: `binlog/`, `snapshot/`, and `message/` unless `message_dir` is set |
+| `message_dir` | Optional: directory of the output files, default `data_dir/message` |
 | `binlog_flush_interval_ms` | How often the binlog is flushed, in milliseconds, 1 to 1000, default 1. The reply to a write request is sent only after the binlog is written, which adds half an interval of waiting on average (section 9) |
 | `binlog_fsync` | Whether to `fdatasync` after each binlog write |
 | `binlog_file_size` | When a binlog file reaches this size, start a new file |
@@ -207,7 +208,7 @@ IO thread × thread_count (rpc_svr + nw_hub)
    │
    ├─ place, cancel order → the market's writer thread (market_t.writer)   requests for the same market run in order
    ├─ asset.update → shared writer [user_id % writer_num]
-   ├─ read commands → reader thread, chosen round-robin
+   ├─ read commands → reader thread: the less busy of the next two in turn
    ├─ asset.list, market.list → answered directly on the IO thread (data that never changes)
    └─ writer replies: receive raw values such as orders, encode JSON on the IO thread, then send
 
@@ -221,16 +222,16 @@ main thread                           cli; timers: binlog flush, snapshot, busin
 
 **Writer threads are assigned by market:**
 
-- Each market is handled by only one writer thread: its order book stays in that thread's cache, and writers do not contend with each other on the market lock (readers and the depth thread still take the read lock).
+- Each market is handled by only one writer thread: its order book stays in that thread's cache, and writers do not contend with each other on the market lock (readers, the depth thread and the cli still take the read lock).
 - Markets with `dedicated: true` each get a dedicated writer, numbered 0, 1, 2... in config file order; the other markets are assigned round-robin, in config file order, to the `writer_num` shared writers that follow. Make hot markets dedicated; long-tail markets share.
 - `asset.update` goes only to shared writers (`user_id % writer_num`) and does not use dedicated threads. The cli tasks that suspend and resume a market go to that market's writer, in the same queue as its orders.
 - The mapping exists only at runtime and is not in the binlog or snapshots: the binlog records the results of state changes, and replay does not depend on which thread executed them. After changing `dedicated` or `writer_num` and restarting, the restored state is the same.
-- A dedicated writer's thread name is `me_w` plus the market name (truncated to 15 characters); a shared writer's is `me_writer` plus its number. cli `market` lists the writer of each market.
+- A dedicated writer's thread name is `me_w` plus the first 11 characters of the market name (15 in all); a shared writer's is `me_writer` plus its writer index (counted after the dedicated ones). cli `market` lists the writer of each market.
 - Ordering: place and cancel requests for the same market run in arrival order. Requests from the same user that go to different writers (orders in different markets, a deposit and a following order) are not guaranteed to run in order: when a later request depends on the result of an earlier one, wait for the earlier one's reply before sending.
 - There is still one balance lock per user: when a user trades in several markets at once, several writers contend for it, but the lock is held only briefly while a balance changes.
 
-- When a task queue is full (`nw_exe_add` returns -1), reply "service busy" (error code 8) immediately; do not queue and wait.
-- When the binlog or the output cannot keep up, write requests (place, cancel, `asset.update`) are answered "service busy" directly on the IO thread, and queries work as usual. This happens when more than `binlog_max_lag` binlog records are allocated but not yet written to the file, or when the output queue reaches 80% of `message_queue`. The main thread computes this once per flush interval (1 ms) and stores the result in a flag; IO threads read only this flag and do not read the counters of each queue. A log line is written when the state changes. cli `status` shows the binlog lag in records, the output queue usage and the number of refused requests.
+- When a task queue is full (`nw_exe_add` returns -1), reply "service busy" (error code 8) immediately; do not queue and wait. A read tries the other of its two readers first.
+- When the binlog or the output cannot keep up, write requests (place, cancel, `asset.update`) are answered "service busy" directly on the IO thread, and queries work as usual. This happens when more than `binlog_max_lag` binlog records are allocated but not yet written to the file, or when the output queue reaches 80% of `message_queue`. The main thread computes this once per flush interval (`binlog_flush_interval_ms`, 1 ms by default) and stores the result in a flag; IO threads read only this flag and do not read the counters of each queue. A log line is written when the state changes. cli `status` shows the binlog lag in records, the output queue usage and the number of refused requests.
 - Writer threads use `rpc_hub_send` to hand the raw values of a reply to the IO thread that owns the connection, and the IO thread produces the JSON and the rpc packet. Writer threads do not produce JSON.
 - Reader threads produce the JSON themselves after releasing the market lock and balance locks, and send it with `rpc_svr_send`.
 
@@ -333,7 +334,7 @@ typedef struct order_t {
 - Order ids and trade ids are allocated by global atomic counters. The counter values are saved with the binlog and snapshots.
 - Timestamps are taken by the writer and written into the order and the binlog; they are not recomputed during recovery.
 - There is no limit on the number of resting orders per user or per market; resting orders are limited by the user's balance.
-- Memory allocation uses jemalloc (linked in normal builds, not in sanitizer builds). Orders, order book skip list nodes and order dict entries are all allocated inside the market write lock, and are often freed by another writer (a maker's order is finished by the taker's writer). When glibc handles a free from another thread, it takes the lock of the allocating arena, so the thread waits for another lock inside the market lock, which makes the market lock hold time longer. Measured on a 4-core machine, jemalloc gives 38% to 57% higher throughput than glibc and halves the number of lock sleeps. On glibc, a thread-local cache for orders won back only part of this; with jemalloc that cache brought no further gain, so it was not kept.
+- Memory allocation uses jemalloc (linked in normal builds, not in sanitizer builds). When glibc frees memory that another thread allocated, it takes the lock of the allocating arena; inside the market lock, that lengthens the hold. When writers were assigned by user, a maker's order was often finished by the taker's writer, and on a 4-core machine jemalloc gave 38% to 57% higher throughput than glibc and halved the lock sleeps (a thread-local cache of orders on glibc won back only part of it). Now each market's book is allocated and freed by its own writer, and the frees across threads left are rarer: balance records and user-market entries of a user who trades in markets on different writers. jemalloc is kept; it was not measured again against glibc.
 
 **Value ranges**
 
@@ -345,15 +346,15 @@ Checked when an order is placed: the coefficient of the amount converted to stoc
 
 | Level | Lock | How it is held |
 |---|---|---|
-| 1 | Entry in the business id dedup table (`dict_funds`) | For the whole `asset.update`; a second request with the same business id waits here until the first one finishes |
-| 1 | Market lock (`market_t.lock`) | Write requests hold the write lock for the whole request; read requests hold the read lock |
-| 2 | Balance lock (an entry of `dict_balance`, one per user) | Short lock: taken once per balance change, released right after the change is made and the binlog record is written |
+| 1 | Entry in the business id dedup table (`dict_funds`) | For the whole `asset.update`. The key is (user_id, asset_id, business, business_id) |
+| 1 | Market lock (`market_t.lock`) | Write requests hold the write lock for the whole request; `order.pending`, `order.pending_detail`, `market.status`, the depth thread and the cli hold the read lock (`order.depth` reads the depth snapshot and takes none) |
+| 2 | Balance lock (an entry of `dict_balance`, one per user) | Short lock: taken once per user per step (freeze, one side of a trade, unfreeze, `asset.update`) and released after its changes; at unlock, one binlog record is written for each asset changed |
 | 2 | Entry in the user's market table (`dict_user_markets`, one per user) | Short lock: writers change it inside the market write lock; readers take it while holding no market lock, and release it as soon as the market list is copied |
 
 Rules:
 
 1. Lock order: level 1 → level 2.
-2. Level 2 locks are leaves: while holding one, take no other lock.
+2. Level 2 locks are leaves: while holding one, take no other lock (except the table lock of the same `ut_dict_mt`, held for a moment to add or remove that entry; `ut_dict_mt` never waits for an entry while holding the table lock).
 3. A write request locks only one market. `order.pending`, when it reads a user's open orders in all markets, holds the read locks of several markets at once, always taken in ascending market id order: two such readers never wait on each other, and a writer holds only one market, so no cycle can form.
 4. At most one level 2 lock is held at any time.
 5. The fee table takes no lock; see section 7.4.
@@ -364,7 +365,7 @@ When `ut_dict_mt` looks up an entry, it first pins the entry and releases the ta
 
 - When the lock is taken, spin first (check the lock state read-only, and do a CAS only when it is free); only after `lock_spin_us` sleep with futex.
 - Writer-preferring: while a writer is waiting, new readers wait too; on unlock, sleeping writers are woken first. Readers may starve if writers keep arriving.
-- The state word changes only through CAS. A sleeper registers first and then rechecks the lock state; the unlocker releases the lock first and then checks the registered count. Both use sequentially consistent atomic operations, so no wakeup is lost.
+- The lock is taken only by a CAS on the state word; unlocking releases it with an atomic store (a writer) or decrement (a reader). A sleeper registers first and then rechecks the lock state; the unlocker releases the lock first and then checks the registered count. Both use sequentially consistent atomic operations, so no wakeup is lost.
 
 ---
 
@@ -383,12 +384,12 @@ When `ut_dict_mt` looks up an entry, it first pins the entry and releases the ta
    - bid: freeze `price × amount`, rounded up to money precision;
    - reject if the available balance is insufficient.
 4. **Match:** while the best opposite price can match, fill trade by trade (section 7.2), until the taker has nothing left or the opposite price can no longer match.
-5. **Remainder:** if anything is left, rest it in the order book; if nothing is left, or a trade cannot be made (an overflow: a bug, logged), the order finishes and the remaining frozen amount is returned.
+5. **Remainder:** if anything is left, rest it in the order book; if nothing is left, or the next trade cannot be made, the order finishes with what it filled and the remaining frozen amount is returned. A trade cannot be made when the taker's total fills would pass `ME_MAX_COEF` (logged as a warning), or when its value overflows (a bug, logged).
 6. Write the binlog, produce output events, release the market lock, reply.
 
 ### 7.1.1 Market orders
 
-A market order fills against opposite prices level by level, starting from the best, until the opposite side is used up or the money is spent. It **never rests in the order book**; the remaining frozen amount is returned.
+A market order fills against opposite prices level by level, starting from the best, until the opposite side is used up or the money is spent. It **never rests in the order book**; the remaining frozen amount is returned. Like a limit order, it also stops when its total fills would pass `ME_MAX_COEF` (section 7.1, step 5).
 
 - **Meaning of amount**: for an ask, `amount` is the stock to sell, read with `amount_prec`, not less than `min_amount`; for a bid, `amount` is the money to spend, read with money precision, greater than 0. The order's `left` follows the same rule: for a bid, what is left is the money that can still be spent. `type` is 2 (1 for a limit order), and `price` is the protection price.
 - **When the opposite side is empty**, the order is rejected immediately (error code 16), with nothing frozen.
@@ -520,9 +521,9 @@ When a record cannot be written (disk, memory), the binlog enters the broken sta
 Replies to write requests (place, cancel, `asset.update`), and their output events (orders, trades, balance history), are sent only after the binlog has written the request: if a reply says success, the result survives a process crash (and, when `binlog_fsync` is true, a power loss).
 
 - After a writer finishes a request, it reads the global sequence counter once and records the value as W. W covers not only this request's own records, but also state that the request may have read and that other writers' requests caused: for example, an "insufficient balance" rejection is based on a balance left by another request. Requests that wrote no records also wait by this rule.
-- Replies and events are appended in order to the writer's own pending buffer (`pending_buf` in `me_writer.c`): a linear buffer, appended at the tail and released from the head, which goes back to the start when it is empty. W never decreases within one writer, so release happens only from the head.
+- Replies and events are appended in order to the writer's own defer buffer (`defer_buf` in `me_writer.c`, filled by `writer_defer`): a linear buffer, appended at the tail and released from the head, which goes back to the start when it is empty, and moves what is left to the front once more than half of it has been released. W never decreases within one writer, so release happens only from the head.
 - Each time the binlog thread finishes writing a segment (including `fdatasync` when `binlog_fsync` is set), it updates `written_last` and posts a very small task (`TASK_DURABLE`) to each writer. After each task, the writer hands the replies with W ≤ `written_last` to the IO threads and the events to the output thread. If the writer is busy and its queue is full, this task cannot be posted, but the writer still checks when it processes its next task.
-- When the binlog enters the broken state, waiting replies become "service unavailable", and waiting events are dropped and counted as dropped: their requests will not be restored after a restart.
+- When the binlog enters the broken state, waiting replies become "service unavailable", and waiting events are dropped and counted as dropped. Their requests may or may not be restored after a restart (the binlog may hold them already, short of the watermark), so the result is uncertain, as for a request that got no reply.
 - What does not wait: errors that can be answered on the IO thread (invalid argument, service busy), `asset.list` and `market.list`, reader queries, depth. Queries may see state that is not yet written to the binlog.
 - The result of a request that got no reply is uncertain: it may have been executed. `asset.update` can be retried with the same `business_id`; placing an order has no idempotency key, so a retry may place a duplicate order.
 
@@ -533,7 +534,7 @@ Replies to write requests (place, cancel, `asset.update`), and their output even
 ### 10.1 Snapshot
 
 1. The main thread posts a snapshot task to every writer thread and reader thread, and all threads meet at a barrier: all of them are between requests and hold no locks.
-2. Record the current global sequence number S, write the log buffers to file, `fork()`.
+2. Record the current global sequence number S, flush the text log buffers (so the child does not write them a second time), `fork()`.
 3. The parent releases the barrier. Before processing its next request, each writer hands its buffer to the binlog thread, with S as the watermark (`binlog_snapshot_flush`). The cut point of this round is exactly S: all writers stopped between requests, so no request crosses S. The binlog thread writes a segment that ends at S, and the next segment goes into a new file `<S+1>.bin`. The changes after snapshot `<S>.snap` start from the first record of `<S+1>.bin`.
 4. The child writes balances, orders, market status, business ids and global counters to `data_dir/snapshot/<S>.snap.tmp`, and renames it to `<S>.snap` when done.
 5. A snapshot is taken every `snapshot_interval` seconds; the cli `snapshot` command can also take one immediately.
@@ -549,10 +550,10 @@ Each entry is a binlog type (u8), a content length (u32) and the content. The co
 
 ### 10.2 Recovery
 
-1. Load from the latest snapshot; if it fails validation, use the previous one.
+1. Load from the latest snapshot; if it fails validation, try the next older one, and so on. A snapshot whose checksum is right but which cannot be applied stops the process.
 2. Read from the latest file whose starting sequence number is at most S+1, which is normally `<S+1>.bin`, and replay from its first record. If the parent crashed before this round was written (the child still finishes the snapshot), there is no `<S+1>.bin`; read from the file that contains S, and skip records with sequence numbers up to S.
 3. Read one segment at a time: first check the length and crc32, then replay its records if they pass. Sequence numbers must be contiguous between files, between segments and between records.
-4. An incomplete or corrupt segment at the end of the last file is cut off as a whole. An incomplete segment anywhere else, a gap in sequence numbers, or a file read error makes the process refuse to start.
+4. In the last file, the first incomplete or corrupt segment is cut off, together with everything after it. In any other file, an incomplete or corrupt segment, a gap in sequence numbers, or a file read error makes the process refuse to start.
 5. If the snapshot or binlog directory cannot be listed completely, the process refuses to start; it does not start from an empty state.
 6. For assets or markets that are no longer in the config (delisted), their balances and orders are dropped during recovery, with one log line each.
 7. The rpc service starts only after recovery is complete.
@@ -564,7 +565,7 @@ Each entry is a binlog type (u8), a content length (u32) and the content. The co
 - Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and writes the files.
 - Output is never lost: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
 - Three kinds of files, one JSON object per line, split by hour, kept for `message_keep_days` days:
-  - `orders`: records only orders that had fills, once when the order finishes: fully filled, or cancelled after a partial fill. Orders cancelled without any fill are not recorded.
+  - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded.
   - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
   - `balances`: balance history, recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
 - For balance history caused by trades, the output thread produces the `detail` text (market, order id, trade id); it is not formatted inside the market lock.
@@ -597,7 +598,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 - Handling one market: if `book_version` equals the version of the current snapshot, skip it; otherwise take the market read lock once, build a new snapshot, and swap it in.
 - Tick numbers are computed from the monotonic clock. If a tick comes late, the missed slots are made up, at most once per market.
 - At startup, after recovery is complete and before requests are accepted, one snapshot is built for every market, so a snapshot always exists when a query comes.
-- A snapshot merges orders into levels by price and walks at most `depth_max_orders` orders per side. When the walk reaches the limit, the last level may be incomplete, and it is dropped.
+- A snapshot merges orders into levels by price and walks at most `depth_max_orders` orders per side. When the walk reaches the limit and the next order, not walked, has the price of the last level, that level is incomplete and is dropped.
 - A snapshot is read-only after it is built and is shared by reference count. A spinlock protects only two steps, "read the pointer and add a reference" and "swap in a new snapshot", and is unrelated to the market lock.
 
 **Notification:**
@@ -612,14 +613,14 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 - The reader reads the current snapshot, merges again by the requested `interval` (asks rounded up to the step, bids rounded down), takes the requested number of levels, and produces the JSON outside the lock.
 - The reply carries the snapshot's `version` and its build time `time`. When downstream pulls the depth after a notification, the version in the reply should equal the version in the notification; a larger version means the next snapshot is already in place, so discard this result and wait for the next notification.
-- When a request carries the previous version and the snapshot has not changed, only the version is returned, and no levels are produced. The initial version is the process start time in microseconds, so versions do not repeat after a restart.
+- When a request carries the previous version and the snapshot has not changed, only `{"version", "time", "unchanged": true}` is returned, and no levels are produced. The initial version is the process start time in microseconds, so versions do not repeat after a restart.
 - The depth that a query sees lags by at most one interval.
 
 ---
 
 ## 14. Shutdown and crashes
 
-**Shutdown**: `SIGTERM` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread finishes writing → close connections, exit.
+**Shutdown**: `SIGTERM` or `SIGINT` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread finishes writing → close connections, wait for a snapshot child still writing, exit.
 
 **Crash**: `ut_signal` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT:
 

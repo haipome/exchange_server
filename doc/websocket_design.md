@@ -103,7 +103,7 @@ static void on_hub_post(nw_ws_svr *worker, uint32_t index, const void *data, siz
 |---|---|---|---|
 | Depth | No | Market id, merge precision, number of levels | cachecenter broadcast (section 5) |
 | Latest trades | No | Market id | Kafka `trades` |
-| My orders | Yes | user_id | Kafka: `ask_user` and `bid_user` in `trades`, finished orders in `orders` |
+| My orders | Yes | user_id | Kafka: `au` (ask user) and `bu` (bid user) in `trades`, finished orders in `orders` |
 | My trades | Yes | user_id | Kafka `trades` |
 | My balances | Yes | user_id | Queried from the matching engine every second (section 6) |
 
@@ -173,7 +173,7 @@ With permessage-deflate enabled, each message is compressed only once, by the pu
 
 - Every ws instance needs all messages: each instance uses its own consumer group, or manually assigns all partitions. On startup, it reads from the latest offset.
 - The Kafka thread is a separate thread, so its blocking reads do not affect the event loop.
-- The matching engine outputs without waiting for the binlog to reach disk. On a crash, events already pushed within the last flush interval (default 50 ms) may not exist in the state after recovery. For balances, the periodic query in section 6 is authoritative.
+- The matching engine writes an event to its output only after the binlog holds its request (matchengine_design.md 9.5), so an event pushed to clients is not undone by a process crash. With `binlog_fsync` off (the default), a power loss can still lose the last binlog writes, and with them events already pushed. For balances, the periodic query in section 6 is authoritative.
 
 ---
 

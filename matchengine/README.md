@@ -24,14 +24,14 @@ Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` 
 
 | File | Content |
 |------|------|
-| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters |
+| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters. Every key, with its default and limits, is listed in section 3 of the design doc |
 | `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
 | `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `dedicated`: when true, this market gets a dedicated writer, otherwise it shares the `writer_num` writers with other markets; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json` |
 | `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
 
 All fee rates are in [0, 1), with at most 8 decimal places. Write values with decimals as strings (`"0.001"`), not as JSON numbers, so they never turn into floating-point numbers along the way; integers can be written directly.
 
-Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots), `message/` (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, split by hour, kept for `message_keep_days` days; fields are described below).
+Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots), `message/` unless `message_dir` is set (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, split by hour, kept for `message_keep_days` days; fields are described below).
 
 ## rpc
 
@@ -55,20 +55,21 @@ The ut_rpc protocol. The request body is a JSON array of parameters; the reply i
 - Replies and output carry both ids and names: orders have `market_id` and `market`, the balance history has `asset_id` and `asset`, and trades also have the id and name of the fee asset. This makes logs and database queries easy to display. Output uses short field names (see below); replies use full names.
 - `order.depth` reads the depth snapshot. Each market updates it every `depth_interval_ms` milliseconds (default 200), and only when the order book has changed. `interval` is the price step for merging levels, for example `"10"`. If you pass the `version` from the previous reply and the order book has not changed, the reply is only `{"version", "time", "unchanged": true}`.
 - Amounts, prices and totals are always strings (`"0.001"`), read with the matching precision. A request with nonzero digits beyond the precision is refused, not truncated. Only zeros are allowed beyond the precision (with a price precision of 2, `"100.00000"` equals `"100.00"`).
-- The `change` of `asset.update` is positive or negative, and cannot be 0. Requests with the same `business` and `business_id` run only once (kept for `update_keep_days` days); a duplicate gets `repeat update`. `detail` is optional, any JSON, and is written to the balance history as is.
+- The `change` of `asset.update` is positive or negative, and cannot be 0. Requests with the same `user_id`, `asset_id`, `business` and `business_id` run only once (kept for `update_keep_days` days); a duplicate gets `repeat update`. `detail` is optional, any JSON, and is written to the balance history as is.
+- Size limits: `business` and `source` at most 31 bytes, `detail` at most 4096 bytes of JSON, `asset.query` at most 1024 asset ids; past them, error code 1.
 - The `user_id` of an order cannot be 0. User 0 is the system user that collects fees.
 - A market order fills level by level at the counterparty's prices, until it takes the whole counterparty side or spends all the money. It never rests in the order book, and the remaining frozen amount is returned. When the counterparty side is empty, the reply is error code 16. Price protection: the order fills only up to `market_order_protect` (default 5%, can be set per market) away from the counterparty's best price, upward for a bid and downward for an ask. Beyond that it stops and returns the rest, without an error. The order's `price` is this protection price.
-- When the binlog lags by more than `binlog_max_lag` records, or the output queue reaches 80% of `message_queue`, write requests get "service busy" (error code 8) at once. Retry later. Queries are not affected.
+- When the binlog lags by more than `binlog_max_lag` records, or the output queue is over 80% of `message_queue`, write requests get "service busy" (error code 8) at once. Retry later. Queries are not affected.
 - The reply to a write request (place an order, cancel an order, `asset.update`) is sent only after the binlog has written that request. If you get a success reply, the result survives a process crash (and a power loss when `binlog_fsync` is on). The binlog is flushed every `binlog_flush_interval_ms` milliseconds (default 1), so a reply waits half an interval longer on average. If you get no reply, the result is unknown: you can retry `asset.update` with the same `business_id`, but retrying an order may place it twice. Queries do not wait for the binlog, and may see state that is not yet written.
 - Order of execution: orders and cancels in the same market run in arrival order. Orders in different markets, or a deposit and an order, may be handled by different writer threads, with no ordering guarantee. When a request depends on the result of an earlier one (for example, sell A, then buy B with the money; or deposit, then place an order), wait for the reply to the earlier one before you send the next.
 
 ## Depth notification
 
-The depth notification port (`depth_notify`, default 7318) uses the same rpc protocol. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
+The depth notification port (`depth_notify`, 7318 in the shipped config.json) uses the same rpc protocol. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
 
 - When a market's depth snapshot updates, the matching engine sends a push packet: command 208, type push (2), body `[[market_id, version, time], ...]`. One packet can cover several markets. Markets whose order book has not changed get no notification.
 - On a notification, call `order.depth` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, the next snapshot already exists; wait for the next notification.
-- A connection that cannot keep up (pending data above `buf_limit`) is closed. After you connect or reconnect, first query all markets you care about, then update from notifications.
+- A connection that cannot keep up (pending data above `buf_limit` × `max_pkg_size` bytes) is closed. After you connect or reconnect, first query all markets you care about, then update from notifications.
 
 ## Reply and output fields
 
@@ -93,7 +94,7 @@ Output files are large, so they use short field names. A short name means the sa
 | `money_fee`, `stock_fee` | `mf`, `sf` | Total fees paid, split by the asset paid in: the seller always pays in money; the buyer pays in money when its available money is enough, otherwise the fee is taken from the stock it receives |
 | `source` | `src` | Source given when the order was placed |
 
-The `orders` file records only orders that had trades. It records each one once, when it ends (fully filled, or cancelled after a partial fill).
+The `orders` file records only orders that had trades. It records each one once, when it ends (fully filled, cancelled after a partial fill, or a market order that has finished).
 
 **Trades**: the output file `trades`, one line per trade.
 
@@ -137,11 +138,11 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 ## cli
 
-`telnet 127.0.0.1 7317` or `nc`:
+`telnet 127.0.0.1 7317` (the port in the shipped config.json) or `nc`:
 
 | Command | Purpose |
 |------|------|
-| `status` | Number of users, number of resting orders, binlog sequence number, queue lengths, number of depth snapshots and notification connections, binlog lag in records, output queue usage, write requests refused because of these, dropped output events |
+| `status` | Number of users, resting orders and business ids, the last order and trade ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, write requests refused because of these, output events dropped because the binlog broke, number of special fees |
 | `market` / `market suspend <id or name>` / `market resume <id or name>` | View, suspend, resume markets |
 | `fee reload` / `fee show <user_id>` | Reload fee.json, show the fee rates of a user |
 | `snapshot` | Take a snapshot now |
@@ -154,8 +155,8 @@ cd ../test
 python3 me_test.py ../matchengine/matchengine         # functional test: settlement, fees, restart recovery, kill -9 recovery
 make                                                  # build the benchmark tool me_bench (based on asnw)
 python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # crash test: kill -9 during a benchmark, truncate the binlog, check conservation, frozen balances, and that orders and cancels that got a reply still exist
-./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000   # benchmark: closed loop, measures the throughput limit
-./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 10 -d 5000   # benchmark: fixed rate, measures the latency at this load
+./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # benchmark: closed loop, measures the throughput limit
+./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 4 -d 5000    # benchmark: fixed rate, measures the latency at this load
 ./me_bench --help                                     # all parameters
 ```
 
@@ -170,8 +171,8 @@ Common parameters of the benchmark tool:
 | `-r` / `--rate` | Fixed rate: requests per second sent by all connections combined; 0 means closed loop | 0 |
 | `-u` / `--users` | Number of users; each user gets a deposit before the benchmark | 10000 |
 | `-x` / `--cross` | Taker ratio (percent); -1 means random prices near the mid price, about half of them fill | -1 |
-| `-m` / `--markets` | Number of markets; from the 5th on, they are numbered copies of the first 4 (BTCUSDT4, ETHUSDT5, ...), and the server must configure markets with the same names | 1 |
-| `-d` / `--depth`, `-D` / `--depth-other` | Resting orders kept per side in each market (kept by cancelling orders); the latter is for markets other than the first | 0 (no cancels) |
+| `-m` / `--markets` | Number of markets; from the 5th on, they are numbered copies of the first 4 (BTCUSDT4, ETHUSDT5, ...), and the server must configure markets with the same names, stock, money and precisions | 1 |
+| `-d` / `--depth`, `-D` / `--depth-other` | Resting orders kept per side in each market (kept by cancelling orders); the latter is for markets other than the first | 0 (no cancels); `-D` defaults to `-d` |
 | `-H` / `--hot` | Percent of orders for the first market (BTCUSDT); the rest are split evenly | -1 (all even) |
 | `-Z` / `--zipf` | Spread orders over markets with a Zipf distribution: the share of market k (from 0) is proportional to 1/(k+1)^S; resting order counts decrease with the same weights from `-d` (first market) to `-D`. With this set, `-H` is not needed | 0 (off) |
 | `-S` / `--sweep` | Multiplier for taker order amounts, to simulate large orders that take several levels at once | 1 |
@@ -182,4 +183,4 @@ The benchmark has two modes:
 - **Closed loop (default):** each connection always keeps `-w` requests in flight, and sends the next request when it gets a reply. This measures the throughput limit, but the latency is then queuing time, about the total requests in flight divided by the throughput.
 - **Fixed rate (`-r`):** requests become due at fixed intervals. Each thread handles a share, and sends each due request from one of its connections with fewer than `-w` requests in flight. Latency counts from the moment the request is due, so waiting in the client counts too (all connections are full, or the thread cannot send in time). This measures the server's latency at this load. A thread uses timerfd to wake up when the next request is due, so it neither spins on the CPU nor depends on epoll's millisecond sleep. When the actual rate is below 95% of the target, the result says the target rate was not reached; the latency is then queuing time again.
 
-By default the matching engine's replies carry no checksum (config `rpc_checksum`), and the benchmark tool's requests carry none either, so neither side computes crc32. The benchmark tool is an event loop and makes one more `epoll_wait` per round than the old version, so on a machine shared with the matching engine it takes some more CPU. It is best to run it on another machine.
+By default the matching engine's replies carry no checksum (config `rpc_checksum`), and the benchmark tool's requests carry none either, so neither side computes crc32. The benchmark tool takes CPU of its own, so it is best to run it on another machine than the matching engine.

@@ -60,7 +60,7 @@ For the usage of the benchmark tool, see `matchengine/README.md`.
 ## What is implemented
 
 - **Orders:** place and cancel limit orders; market orders (fill level by level against the other side's prices, up to a price at most 5% (configurable) from the best price; they do not rest in the book, and the remainder is returned). Matching is by price priority, then time priority.
-- **Balances:** each user has an available and a frozen part for each asset. Deposits and withdrawals are deduplicated by business id.
+- **Balances:** each user has an available and a frozen part for each asset. Deposits and withdrawals are deduplicated by (user_id, asset_id, business, business_id).
 - **Fees:** maker and taker fee rates are set per user. The special fee table can be reloaded at runtime.
 - **Queries:** balance, depth (can be merged by price step, with a version number), open orders, market status.
 - **Persistence:** the binlog records every state change, plus periodic snapshots. On restart, the engine loads the snapshot and then replays the binlog after it. The reply to a write request is sent only after the binlog is written. If the reply says success, the change survives a process crash; a request with no reply may be lost. By default there is no fsync (`binlog_fsync`). On power loss, data already handed to the OS but not yet on disk is also lost. With the option on, replies wait for `fdatasync` to finish.
@@ -80,7 +80,7 @@ For the usage of the benchmark tool, see `matchengine/README.md`.
 
 - **Assets and markets are identified by id:** requests, the binlog and snapshots use only ids. Names exist only in the config files, mapped to ids. Downstream databases also store only ids. To rename an asset or a market, change only `assets.json` and `markets.json` and restart; existing binlogs, snapshots and databases need no change. Replies and output carry both ids and names, so a front end can show names to users directly without another lookup.
 - **Thread model:** several IO threads receive, send, parse and check requests. Order placement and cancellation are routed by market to a fixed writer thread. A market is handled by only one writer, so there is no contention between writers on the market lock. A hot market can set `dedicated` in `markets.json` to get a dedicated writer; the other markets share `writer_num` writers. Deposits and withdrawals go to shared writers by `user_id`. Read requests are handled by reader threads, which build their own replies.
-- **Locks:** one read-write lock per market, and one short lock per user's balances. These locks are the project's own `ut_rwlock`: when the lock is not available, a thread first spins, then sleeps on a futex; writers have priority. A market's lock is taken for writing only by its own writer, so writers do not contend for it; the market lock is shared only with the reader threads and the depth thread, which take it for reading.
+- **Locks:** one read-write lock per market, one short lock per user's balances, and one per business id of `asset.update`. These locks are the project's own `ut_rwlock`: when the lock is not available, a thread first spins, then sleeps on a futex; writers have priority. A market's lock is taken for writing only by its own writer, so writers do not contend for it; the market lock is shared only with the reader threads, the depth thread and the cli, which take it for reading.
 - **Numbers:** amounts and prices are int64 fixed-point numbers (`ut_dec`, a copy of [sdec](https://github.com/haipome/sdec)), with a fixed precision per asset. No floating point, and no arbitrary-precision library.
 - **Persistence:** the binlog records the results of state changes, not the requests themselves. Recovery does not re-execute requests, so it does not depend on the fee config, the code version or the execution order across threads. Data of assets and markets that are delisted in the config is discarded during recovery. Each writer first writes to its own buffer; a separate binlog thread merges the buffers by sequence number and writes the file, so writers never touch the disk. Each write is a segment that contains only whole requests. Recovery replays or discards a whole segment, so a crash never restores half a request. The reply to a write request and its output events are released only after the binlog has written that request. The binlog is flushed every 1 ms (configurable); when writing is slow, the backlog of several rounds is combined into one write (group commit).
 - **Replies:** writers do not build JSON. After releasing the market lock, a writer only hands raw values such as the order to the IO thread that owns the connection, and the IO thread encodes them. This reduces the work on the writer.
@@ -101,7 +101,7 @@ The architecture of this demo comes from the CoinEx matching engine. The skeleto
 | Sequence numbers | The directory is switched periodically and the global sequence number resets to zero | Monotonically increasing, never reset; files are named by the sequence number of their first record, and recovery checks for gaps |
 | When to reply | Replies as soon as memory is updated; the binlog is flushed every 0.5 s without fsync, so a crash can lose up to 0.5 s of requests that were already replied to | Replies only after the binlog is written (optional fdatasync), so replied requests are not lost; flushed every 1 ms, with group commit |
 | Snapshots | Fork inside the global write lock; the child process writes to MySQL | Fork at a barrier without holding locks; the child process writes local files, aligned with the binlog file split |
-| Network and replies | `nw_svr_mt`; reply JSON is built inside the market lock | asnw's `rpc_svr` + `nw_hub`; writers hand over only raw values, and IO threads encode the JSON |
+| Network and replies | `nw_svr_mt`; reply JSON is built inside the market lock | `rpc_svr` (utils, on asnw's `nw_svr`) + asnw's `nw_hub`; writers hand over only raw values, and IO threads encode the JSON |
 | Writer assignment | By `user_id % N` | By market; a hot market can have a dedicated writer; deposits and withdrawals go to shared writers by user |
 | Queues and backpressure | The write queue is unbounded; under backlog, memory keeps growing, and clients never get "busy" | Fixed-length queues that reply "busy" when full; when the binlog lags too far or the output queue is over 80% full, write requests are refused at the entry |
 | Output | Writers send directly to Kafka; history and snapshots are written to MySQL | The output thread writes local JSON files and releases events only after the binlog has written them, so nothing is lost |
@@ -131,11 +131,11 @@ Requires libev, zlib and jemalloc (`apt-get install libev-dev zlib1g-dev libjema
 cd matchengine && make && cd ..
 python3 test/me_test.py matchengine/matchengine            # functional test, including restart recovery
 
-cd matchengine && ./matchengine config.json &              # start (first edit the paths in config.json as needed)
-cd ../test && make
+(cd matchengine && ./matchengine config.json &)            # start (first edit the paths in config.json as needed)
+cd test && make
 ./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # benchmark, see ./me_bench --help for options
 ```
 
-The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`. The benchmarks above configured 24 markets this way.
+The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`, with the same stock, money and precisions as the market they copy. The benchmarks above configured 24 markets this way.
 
 For the interface, config and command line, see [`matchengine/README.md`](matchengine/README.md). Before contributing, read [`AGENTS.md`](AGENTS.md), which describes the code style and testing requirements of this repository.

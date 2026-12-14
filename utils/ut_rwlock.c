@@ -2,8 +2,9 @@
  * Read write lock: spin, then a futex. See ut_rwlock.h.
  *
  * state is the lock itself: 0 free, RWLOCK_WRITER held by a writer, else
- * the count of the readers in. It only changes by compare and swap, which
- * is what decides who gets the lock.
+ * the count of the readers in. It is taken only by compare and swap, which
+ * is what decides who gets the lock; it is let go by a store (a writer) or
+ * a decrement (a reader).
  *
  * A thread that goes to sleep reads the futex word, counts itself among
  * the sleepers, looks at the lock once more and sleeps only if it is still
