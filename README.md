@@ -91,7 +91,7 @@ For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_desig
 
 ## Differences from the CoinEx matching engine
 
-The architecture of this demo comes from the CoinEx matching engine. The skeleton is the same: several IO threads, several writer threads and several reader threads sharing memory under locks; the binlog records the results of state changes, and each writer first writes to its own buffer; snapshots are taken with fork; the lock hierarchy rules are also the same. The table below lists only framework differences, not business logic (order types, stop orders, and so on). The CoinEx side follows `doc/matchengine_concurrency.md` in its repository.
+The architecture of this demo comes from the CoinEx matching engine. The skeleton is the same: several IO threads, several writer threads and several reader threads sharing memory under locks; the binlog records the results of state changes, and each writer first writes to its own buffer; snapshots are taken with fork; the lock hierarchy rules are also the same. The table below lists only framework differences, not business logic (order types, stop orders, and so on). The CoinEx side follows its internal design notes.
 
 | Aspect | CoinEx | This project |
 |------|------|------|
