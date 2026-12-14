@@ -2,46 +2,56 @@
 
 A demo of a spot matching engine. It implements only a limited, incomplete set of features. Its purpose is an experiment: **can a matching engine handle a million requests per second while keeping full persistence?**
 
-The result is yes. On a 16-core machine, the matching engine handled **1.51 million requests/s** (760,000 order placements/s and 752,000 cancellations/s), with a p99 latency of 4.2 ms at full load. Every state change was written to the binlog, and nothing was lost. With 100 markets that simulate real traffic (concentrated at the top, spread out in the long tail), it reached 1.63 million requests/s. With a dedicated writer for each of the top two markets, it reached 1.71 million requests/s. See "Benchmark report" below.
+The result is yes. On a machine with 32 Graviton5 cores, with the benchmark tool on a second machine in the same subnet, the matching engine handled **3.25 million requests/s** with 12 writer threads (1.63 million order placements/s and 1.62 million cancellations/s). Every reply was sent only after its request had been written to the binlog, and nothing was lost. At that point the limit was the machine's network bandwidth, not its CPU. A single market is handled by one writer, and reached 852,000 requests/s. See "Benchmark report" below.
 
 This is not a trading system that can go to production as is. See "Not implemented" below.
 
 ## Benchmark report
 
-**Environment:** AWS, 16-core Intel Xeon 6975P-C, 30 GB memory, gcc 15.2 `-O2`, linked with jemalloc. The benchmark tool `me_bench` and the engine run on the same machine, over loopback. 10,000 users, 16 connections × 100 requests in flight each. 1% of orders trade; the rest are cancelled to keep the number of resting orders stable. Each run lasts 20 seconds; each configuration is run twice and averaged (the two runs mostly differ by less than 2%). The binlog is flushed every 50 ms without fsync, and replies do not wait for the binlog (this was later changed so that they wait; see "Limitations" below). No run had request errors, and the binlog was fully written. Engine version `8411dd6`.
+**Environment:**
 
-| Scenario | IO / writer threads | Throughput (requests/s) | p99 (ms) | Bottleneck |
-|------|------|------|------|------|
-| 10 markets, even distribution, 5000 resting orders per side | 4 / 1 | 563,000 | 3.2 | Writer thread |
-| Same as above | 4 / 2 | 1.102 million | 3.4 | IO threads |
-| Same as above | 8 / 8 | **1.512 million** | 4.2 | Machine CPU (8% idle) |
-| 100 markets, Zipf distribution (top market 19%) | 8 / 8 | 1.631 million | 4.3 | Machine CPU |
-| Same as above, dedicated writers for BTC and ETH | 8 / 2 dedicated + 6 shared | **1.706 million** | 4.4 | Machine CPU |
-| 100 markets, even distribution, 1 million resting orders in total | 8 / 8 | 1.285 million | 5.9 | No thread saturated, possibly cache |
-| 1 market | 8 / 1 | 729,000 | 3.6 | Writer thread |
+- **Machines:** the engine runs on an AWS c9g instance, 32 cores of Graviton5 (Neoverse-V3, no hyper-threading: each vCPU is a physical core), 61 GB memory. The benchmark tool `me_bench` runs on a second machine of the same type in the same subnet.
+- **Build:** gcc 15.2 `-O2`, linked with jemalloc. Engine version `27df936`.
+- **Config:** default values. The binlog is flushed every 1 ms without fsync, and replies wait for the binlog. Depth snapshots every 200 ms, at most 1000 resting orders per side.
+- **Load:** 10,000 users. 64 connections on 16 threads, 200 requests in flight on each (12,800 in all). 1% of orders trade; cancels keep 5000 resting orders per side in each market.
+- **Markets:** 24, with orders spread evenly, unless noted otherwise. 24 divides evenly by 1, 2, 4, 8 and 12, so every writer has the same number of markets.
+- **Runs:** 20 seconds each, after 5 seconds of warmup. Each configuration was run twice and averaged; the two runs differ by at most 5%. Before each run the engine was stopped, its data directory cleared, and the engine started again. Per-thread CPU, network traffic and AWS's network allowance counters were sampled for 4 seconds during each run.
+
+No run had request errors or writes refused because the binlog lagged. The binlog was fully written, and all queues were empty at the end.
+
+| Writers / IO threads | Markets | Throughput (requests/s) | vs 1 writer, 24 markets | p99 (ms) | Writer CPU | IO thread CPU | Binlog thread | Engine machine idle | Outbound network |
+|------|------|------|------|------|------|------|------|------|------|
+| 1 / 4 | **1** | **852,000** | — | 19.7 | 99.9% | 20% | 9% | 94% | 3.0 Gbit/s |
+| 1 / 4 | 24 | 393,000 | ×1.00 | 37.6 | 99% | 10%–11% | 5% | 95% | 1.4 Gbit/s |
+| 2 / 4 | 24 | 792,000 | ×2.01 | 23.3 | 95%–99% | 27%–32% | 13% | 89% | 2.9 Gbit/s |
+| 4 / 6 | 24 | 1.504 million | ×3.82 | 14.3 | 81%–98% | 34%–47% | 21% | 80% | 5.4 Gbit/s |
+| 8 / 12 | 24 | 2.724 million | ×6.93 | 7.9 | 78%–94% | 31%–45% | 38% | 60% | 9.6 Gbit/s |
+| 12 / 18 | 24 | **3.252 million** | ×8.27 | 5.7 | 71%–80% | 28%–36% | 51% | 48% | 11.7 Gbit/s, throttled |
 
 Conclusions:
 
-- **One writer thread is roughly one core, 520,000 to 730,000 requests/s.** A market is handled by only one writer, so the limit of a single market is the capacity of one writer. The number of writers does not change it (714,000 with 8 writers).
-- **Writers are assigned by market, not by user.** Compared with the old version that assigned by user (`db8a01e`), a single market is 53% faster (468,000 → 714,000; lock waits dropped from 10.25 million to 77,000), and multiple markets are 10% to 16% faster. The cost: requests from the same user to different markets are not guaranteed to run in arrival order.
-- **More IO threads are not always better.** Once the writers are saturated, going from 4 to 8 IO threads lowers throughput by 7% (1 writer) to 25% (2 writers). The cause was not found.
-- **The trade ratio and the depth interval have little effect.** Lowering trades from 1% to 0% raises throughput by 6%. Depth intervals of 200 ms and 2000 ms give the same throughput (each snapshot walks at most 1000 resting orders per side).
-- **Dedicated writers for the top markets add only 4% to 5% when the CPU is fully used.** On a larger machine, the overall limit is about the capacity of one writer divided by the traffic share of the top market. Estimated with the Zipf distribution: about 3.7 million for 100 markets and about 5.4 million for 1000 markets (not tested).
-- **Latency is measured in a closed loop.** It is roughly the number of requests in flight divided by throughput, so it reflects queue length.
+- **Throughput grows almost linearly with the number of writers.** 2 writers give ×2.01, 4 give ×3.82 and 8 give ×6.93. Up to 4 writers, the writers are the bottleneck. Each core is a physical core, so threads do not share a core. On an Intel machine with the same number of vCPUs (16 physical cores with hyper-threading), single-writer throughput was about the same, but 8 writers gave only ×5.65, and 12 writers 2.47 million.
+- **With 12 writers the limit is the network, not the CPU.** Outbound traffic was 11.4 to 11.9 Gbit/s, and AWS's `bw_out_allowance_exceeded` counter grew by about 30,000 in 4 seconds; with 8 writers it did not grow. A reply is about 320 bytes. The writers were at 71% to 80% and the machine was 48% idle, so the engine itself can go further on a size with more network bandwidth. With 400 requests in flight per connection, throughput was 3.47 million, still throttled.
+- **The more markets a writer has, the slower it is.** With one writer, single 12-second runs gave:
+
+  | Markets | 1 | 4 | 10 | 24 |
+  |------|------|------|------|------|
+  | Throughput (requests/s) | 837,000 | 569,000 | 461,000 | 389,000 |
+
+  The writer is at 100% CPU in all of them. In `perf`, the skip list search of the order book (`search`, `bid_compare`, `ask_compare`) and the order lookups (`find`) take 56% of the writer's time with 1 market, and 71% with 24 markets. With 24 markets the writer works on 240,000 resting orders instead of 10,000. Cache misses are the likely cause; they were not measured.
+- **The limit of a single market is the capacity of one writer, about 850,000 requests/s here.** A market is handled by only one writer, so more writers do not raise it.
+- **Latency is measured in a closed loop.** It is roughly the 12,800 requests in flight divided by throughput, so it reflects queue length. The p99 of 20 to 38 ms with one writer does not mean that a single request is slow.
 
 Limitations:
 
-- **Not re-tested after replies started waiting for the binlog.** Each write request waits about one more flush interval (1 ms), so a closed-loop benchmark needs more requests in flight. On a 4-core machine with 4 × 1000 in flight, throughput was the same before and after the change (410,000 and 430,000). The latency of a single request-reply rose from 0.09 ms to 1.16 ms.
-- Loopback has no network overhead, which makes the results optimistic. The benchmark tool competes with the engine for CPU, which makes them conservative.
-- Not tested: many connections with few requests in flight each, and large orders that sweep several price levels at once.
+- The two machines are in the same subnet, so network latency is low. A real deployment, with gateways in front of the engine, adds overhead.
+- Not tested: a size with more network bandwidth (to find the CPU limit with 12 or more writers), many connections with few requests in flight each, large orders that sweep several price levels at once, uneven traffic across markets, dedicated writers, and `binlog_fsync` on.
 
-Commands for each scenario (the numbers of writer threads and IO threads are set by `writer_num` and `svr.thread_count` in the config; the 100 markets must be configured in `markets.json`, named as described in "Quick start" below):
+Commands (the numbers of writer threads and IO threads are set by `writer_num` and `svr.thread_count` in the config; the 24 markets must be configured in `markets.json`, named as described in "Quick start" below):
 
 ```
-./me_bench -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000                        # 10 markets
-./me_bench -c 16 -w 100 -s 20 -W 5 -x 1 -m 100 -d 5000 -D 200 -Z 1      # 100 markets, Zipf distribution
-./me_bench -c 16 -w 100 -s 20 -W 5 -x 1 -m 100 -d 5000                  # 100 markets, even distribution
-./me_bench -c 16 -w 100 -s 20 -x 1 -m 1 -d 5000                         # 1 market
+./me_bench -h ENGINE_IP -c 64 -t 16 -w 200 -s 20 -W 5 -x 1 -m 24 -d 5000   # 24 markets
+./me_bench -h ENGINE_IP -c 64 -t 16 -w 200 -s 20 -W 5 -x 1 -m 1 -d 5000    # 1 market
 ```
 
 For the usage of the benchmark tool, see `matchengine/README.md`.
@@ -125,6 +135,6 @@ cd ../test && make
 ./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # benchmark, see ./me_bench --help for options
 ```
 
-The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`. The experiments above configured 10 and 100 markets this way.
+The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`. The benchmarks above configured 24 markets this way.
 
 For the interface, config and command line, see [`matchengine/README.md`](matchengine/README.md). Before contributing, read [`AGENTS.md`](AGENTS.md), which describes the code style and testing requirements of this repository.
