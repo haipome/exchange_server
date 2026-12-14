@@ -287,11 +287,21 @@ int reader_post(const me_task *task, size_t size)
     static __thread uint32_t next;
     uint32_t n = (uint32_t)settings.reader_num;
     /* the next one in turn, or the least busy of two */
-    nw_exe *a = readers[next++ % n], *b = readers[next % n];
-    nw_exe *r = nw_exe_pending(a) <= nw_exe_pending(b) ? a : b;
-    if (nw_exe_add(r, task, size) == 0)
+    nw_exe *a = readers[next % n];
+    next++;
+    nw_exe *b = readers[next % n];
+    uint32_t wait_a, wait_b;
+    nw_exe_pending(a, &wait_a, NULL);
+    nw_exe_pending(b, &wait_b, NULL);
+    nw_exe *first = a;
+    nw_exe *second = b;
+    if (wait_b < wait_a) {
+        first = b;
+        second = a;
+    }
+    if (nw_exe_add(first, task, size) == 0)
         return 0;
-    return nw_exe_add(r == a ? b : a, task, size);
+    return nw_exe_add(second, task, size);
 }
 
 void reader_post_all(const me_task *task)
@@ -310,7 +320,10 @@ void fini_reader(void)
 uint32_t reader_pending(void)
 {
     uint32_t n = 0;
-    for (int i = 0; readers && i < settings.reader_num; i++)
-        n += nw_exe_pending(readers[i]);
+    for (int i = 0; readers && i < settings.reader_num; i++) {
+        uint32_t tasks;
+        nw_exe_pending(readers[i], &tasks, NULL);
+        n += tasks;
+    }
     return n;
 }

@@ -401,7 +401,10 @@ void fini_writer(void)
 uint32_t writer_pending(void)
 {
     uint32_t n = 0;
-    for (int i = 0; writers && i < writer_count(); i++)
-        n += nw_exe_pending(writers[i]);
+    for (int i = 0; writers && i < writer_count(); i++) {
+        uint32_t tasks;
+        nw_exe_pending(writers[i], &tasks, NULL);
+        n += tasks;
+    }
     return n;
 }
