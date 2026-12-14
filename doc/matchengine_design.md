@@ -114,12 +114,14 @@ exchange_server/
     "default_maker_fee": "0.001",
     "data_dir": "/var/lib/matchengine",
     "binlog_flush_interval": 1,
+    "binlog_max_lag": 1000000,
     "binlog_fsync": false,
     "binlog_file_size": 1073741824,
     "snapshot_interval": 3600,
     "snapshot_keep": 3,
     "update_keep_days": 7,
-    "message_keep_days": 3
+    "message_keep_days": 3,
+    "message_queue": 67108864
 }
 ```
 
@@ -143,6 +145,8 @@ exchange_server/
 | `snapshot_interval`、`snapshot_keep` | 每隔多少秒做一次快照，保留最近几个（第 10 节） |
 | `update_keep_days` | 业务 id 记住多少天 |
 | `message_keep_days` | 输出文件保留多少天 |
+| `binlog_max_lag` | 已分配、还没写进 binlog 文件的记录超过这么多条时，拒绝写请求（服务忙），默认 100 万，至少 100 |
+| `message_queue` | 输出线程队列的字节数，默认 64 MB，64 KB 到 1 GB；用到 80% 时拒绝写请求（服务忙） |
 
 **assets.json**：资产的 `id`、`name`、`prec`。
 
@@ -224,6 +228,7 @@ binlog 线程 × 1（nw_exe）        归并各写线程的记录，写文件
 - 用户资产锁仍是每个用户一把：一个用户在几个市场同时交易时，几个写线程会抢它，但这把锁只在改余额时持有片刻。
 
 - 任务队列满时（`nw_exe_add` 返回 -1），立即回"服务忙"（错误码 8），不排队等待。
+- binlog 或输出跟不上时，写请求（下单、撤单、`asset.update`）在 IO 线程上直接回"服务忙"，查询照常：已分配、还没写进文件的 binlog 记录超过 `binlog_max_lag` 条，或输出队列用到 `message_queue` 的 80%。主线程在每个刷新周期（1 毫秒）算一次，结果放在一个标志里，IO 线程只读这个标志，不去读各个队列的计数。状态变化时记一行日志，cli `status` 显示落后的记录数、输出队列的用量和拒绝的次数。
 - 写线程通过 `rpc_hub_send` 把回包的原始值交给连接所在的 IO 线程，由 IO 线程生成 JSON 和 rpc 包。写线程上不生成 JSON。
 - 读线程在释放市场锁、用户资产锁之后，自己生成 JSON，用 `rpc_svr_send` 发出。
 
@@ -529,7 +534,7 @@ typedef struct order_t {
 ## 11. 输出
 
 - 写线程生成事件结构体，交给输出线程（`nw_exe`），由它编码成 JSON 并写文件。
-- 输出线程的队列满时，事件直接丢弃并计数（cli `status` 的 messages dropped）：输出不能拖慢撮合。撮合状态由 binlog 保证，不受影响。
+- 输出不丢：输出线程的队列满时，写线程等它腾出地方，不丢弃事件。队列用到 80% 时入口已经拒绝新的写请求（第 4 节），之前收下的请求的事件放得进剩下的 20%，所以很少需要等。只有 binlog 坏了的时候，等待中的事件才丢弃并计数（cli `status` 的 messages dropped），它们的请求重启后不会恢复。
 - 三类文件，每行一条 JSON，按小时切分，保留 `message_keep_days` 天：
   - `orders`：只记录有成交的订单，在它结束时记一次：全部成交，或部分成交后被撤销。没有任何成交就撤销的订单不记录。
   - `trades`：每笔成交一行：双方订单号和用户、价格、数量、成交额、双方手续费和付费资产。
@@ -543,7 +548,7 @@ typedef struct order_t {
 
 | 命令 | 作用 |
 |---|---|
-| `status` | 用户数、挂单数、业务 id 数、订单号和成交号、binlog 序号（已分配和已写入）、最近的快照、队列长度、锁（市场、用户资产、业务 id）的等待和睡眠次数、生成的深度快照数和通知连接数、丢弃的输出事件、特殊费率数 |
+| `status` | 用户数、挂单数、业务 id 数、订单号和成交号、binlog 序号（已分配和已写入）、最近的快照、队列长度、锁（市场、用户资产、业务 id）的等待和睡眠次数、生成的深度快照数和通知连接数、binlog 落后的记录数、输出队列的用量、因此拒绝的写请求数、丢弃的输出事件、特殊费率数 |
 | `market` / `market suspend <id 或名字>` / `market resume <id 或名字>` | 查看、暂停、恢复市场（写 binlog） |
 | `fee reload` | 重新加载 fee.json |
 | `fee show <user_id>` | 查看用户当前的费率 |

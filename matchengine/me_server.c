@@ -21,6 +21,8 @@
 
 static rpc_svr *svr;
 static bool     stopping;
+static bool     refusing;           /* the binlog or the output is behind: changes are refused */
+static uint64_t refused;            /* changes refused for that, for the status */
 
 /*
  * The IO threads that are handing a request over. The stop sets stopping,
@@ -701,6 +703,12 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
         reply_error(t, ERR_SERVICE_UNAVAILABLE);
         goto out;
     }
+    if (write && __atomic_load_n(&refusing, __ATOMIC_RELAXED)) {
+        /* the binlog or the output is behind: try again a moment later */
+        __atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED);
+        reply_error(t, ERR_SERVICE_BUSY);
+        goto out;
+    }
     size_t size = sizeof(me_task) + t->tail_len;
     int posted;
     if (write && t->command == CMD_ASSET_UPDATE)
@@ -745,6 +753,20 @@ int init_server(void)
     if (svr == NULL)
         return -1;
     return rpc_svr_start(svr);
+}
+
+void server_refuse_writes(bool refuse, const char *why)
+{
+    bool was = __atomic_exchange_n(&refusing, refuse, __ATOMIC_RELAXED);
+    if (refuse && !was)
+        log_warn("changes are refused (busy): %s", why);
+    if (!refuse && was)
+        log_warn("changes are taken again");
+}
+
+uint64_t server_refused(void)
+{
+    return __atomic_load_n(&refused, __ATOMIC_RELAXED);
 }
 
 void stop_server(void)

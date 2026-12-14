@@ -11,6 +11,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <inttypes.h>
 # include <signal.h>
 # include <libgen.h>
 # include <unistd.h>
@@ -42,8 +43,31 @@ static nw_timer flush_timer;
 static nw_timer expire_timer;
 static nw_timer log_timer;
 
+/* refuse changes while the binlog or the output is behind, see me_server.h.
+ * Every flush tick, idle or not */
+static void check_load(void)
+{
+    uint64_t given = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    uint64_t lag = given - binlog_written();
+    size_t used = message_queue_used();
+    size_t limit = (size_t)settings.message_queue / 10 * 8;
+    char why[128];
+    bool refuse = false;
+    if (lag > settings.binlog_max_lag) {
+        snprintf(why, sizeof(why), "the binlog is %"PRIu64" records behind", lag);
+        refuse = true;
+    } else if (used > limit) {
+        snprintf(why, sizeof(why), "the queue of the output is %zu bytes full", used);
+        refuse = true;
+    } else {
+        why[0] = '\0';
+    }
+    server_refuse_writes(refuse, why);
+}
+
 static void on_flush(nw_timer *t, void *privdata)
 {
+    check_load();
     /* every number given is written: no record to hand over, and no reply
      * waits (one waits for a number given), so no thread is woken up. The
      * next record given makes the two differ, and the next tick flushes */

@@ -9,6 +9,7 @@
 # include <string.h>
 # include <pthread.h>
 # include <sched.h>
+# include <unistd.h>
 # include <inttypes.h>
 
 # include "me_message.h"
@@ -75,8 +76,10 @@ static dlog_t  *log_trades;
 static dlog_t  *log_balances;
 static uint64_t dropped;
 
-/* at most this long a writer waits for room in the queue, then the event
- * is dropped (and counted): the output must not stop the matching */
+/* a writer that finds the queue full yields this many times, then sleeps
+ * between its tries: the output is not lost. It seldom has to: past 80% of
+ * the queue new changes are refused (me_server.h), and what was taken
+ * before fits in the rest */
 # define MESSAGE_WAIT_SPINS 1000
 
 void message_release(const void *ev, size_t size)
@@ -86,8 +89,9 @@ void message_release(const void *ev, size_t size)
             return;
         sched_yield();
     }
-    if (__atomic_add_fetch(&dropped, 1, __ATOMIC_RELAXED) % 1000 == 1)
-        log_error("message queue full: %"PRIu64" events dropped so far", dropped);
+    log_warn("message queue full: a writer waits for the output");
+    while (nw_exe_add(exe, ev, size) < 0)
+        usleep(100);
 }
 
 void message_discard(void)
@@ -167,6 +171,15 @@ void message_balance(const balance_line *line)
     if (len)
         memcpy(ev->detail, line->detail, len);
     put(ev, sizeof(balance_event) + len);
+}
+
+size_t message_queue_used(void)
+{
+    if (exe == NULL)
+        return 0;
+    size_t size;
+    nw_exe_pending(exe, NULL, &size);
+    return size;
 }
 
 uint64_t message_dropped(void)
@@ -315,7 +328,7 @@ int init_message(void)
 
     nw_exe_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.queue_size = 16 << 20;
+    cfg.queue_size = settings.message_queue;
     nw_exe_type type;
     memset(&type, 0, sizeof(type));
     type.on_task = on_task;

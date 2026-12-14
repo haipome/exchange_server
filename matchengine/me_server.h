@@ -124,6 +124,13 @@ void stop_server(void);
  * are stopped: they send replies through it */
 void fini_server(void);
 
+/* whether the requests that change the state are refused, as busy, for the
+ * binlog or the output is behind (why: for the log). The main thread looks
+ * every flush tick; the IO threads read the answer, one flag */
+void server_refuse_writes(bool refuse, const char *why);
+/* the changes refused so, since the start */
+uint64_t server_refused(void);
+
 /* a reply a writer kept until the binlog held its request (me_writer.h):
  * as it is, or as "service unavailable" when the binlog broke first */
 void reply_release(const void *data, size_t size);

@@ -61,6 +61,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, FEE_PREC, true, NULL));
     ERR_RET_LN(read_cfg_str(root, "data_dir", data_dir, true, NULL));
     ERR_RET_LN(read_cfg_int(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 1));
+    ERR_RET_LN(read_cfg_uint64(root, "binlog_max_lag", &settings.binlog_max_lag, false, 1000000));
     ERR_RET_LN(read_cfg_bool(root, "binlog_fsync", &settings.binlog_fsync, false, false));
     ERR_RET_LN(read_cfg_uint64(root, "binlog_file_size", &settings.binlog_file_size, false, 1ULL << 30));
     ERR_RET_LN(read_cfg_int(root, "snapshot_interval", &settings.snapshot_interval, false, 3600));
@@ -68,6 +69,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_int(root, "update_keep_days", &settings.update_keep_days, false, 7));
     ERR_RET_LN(read_cfg_str(root, "message_dir", message_dir, false, NULL));
     ERR_RET_LN(read_cfg_int(root, "message_keep_days", &settings.message_keep_days, false, 3));
+    ERR_RET_LN(read_cfg_uint32(root, "message_queue", &settings.message_queue, false, 64 << 20));
     return 0;
 }
 
@@ -120,6 +122,14 @@ int init_config(const char *path)
     }
     if (settings.binlog_flush_interval < 1 || settings.binlog_flush_interval > 1000) {
         fprintf(stderr, "config: binlog_flush_interval is 1 to 1000 (ms)\n");
+        goto out;
+    }
+    if (settings.binlog_max_lag < 100) {
+        fprintf(stderr, "config: binlog_max_lag is at least 100 (records)\n");
+        goto out;
+    }
+    if (settings.message_queue < (64 << 10) || settings.message_queue > (1u << 30)) {
+        fprintf(stderr, "config: message_queue is 64 KB to 1 GB\n");
         goto out;
     }
     if (settings.snapshot_interval < 10 || settings.snapshot_keep < 1 || settings.update_keep_days < 1 ||

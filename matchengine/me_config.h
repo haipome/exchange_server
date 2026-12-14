@@ -42,6 +42,7 @@ typedef struct me_settings {
 
     char           *data_dir;           /* binlog/ and snapshot/ below it */
     int             binlog_flush_interval;  /* ms: replies wait for the binlog, half of it on average */
+    uint64_t        binlog_max_lag;     /* records given and not written yet past which changes are refused (busy) */
     bool            binlog_fsync;
     uint64_t        binlog_file_size;   /* a new file from this size on */
     int             snapshot_interval;  /* seconds */
@@ -49,6 +50,7 @@ typedef struct me_settings {
     int             update_keep_days;   /* business ids remembered */
 
     char           *message_dir;        /* orders, trades, balances */
+    uint32_t        message_queue;      /* bytes of the queue of the output; changes are refused (busy) past 80% */
     int             message_keep_days;
 } me_settings;
 

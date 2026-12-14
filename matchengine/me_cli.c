@@ -47,7 +47,12 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     uint32_t connections;
     depth_stats(&made, &connections);
     nw_cli_printf(ses, "depth: %"PRIu64" snapshots made, %u connections told of them\n", made, connections);
-    nw_cli_printf(ses, "messages dropped: %"PRIu64"\n", message_dropped());
+    uint64_t given = __atomic_load_n(&binlog_index, __ATOMIC_RELAXED);
+    nw_cli_printf(ses, "binlog behind: %"PRIu64" records, of %"PRIu64" at most\n", given - binlog_written(),
+            settings.binlog_max_lag);
+    nw_cli_printf(ses, "output queue: %zu of %u bytes used\n", message_queue_used(), settings.message_queue);
+    nw_cli_printf(ses, "changes refused for the binlog or the output behind: %"PRIu64"\n", server_refused());
+    nw_cli_printf(ses, "messages dropped (the binlog broke before them): %"PRIu64"\n", message_dropped());
     nw_cli_printf(ses, "special fees: %zu\n", fee_special_count());
 }
 

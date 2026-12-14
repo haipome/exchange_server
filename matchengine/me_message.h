@@ -55,7 +55,11 @@ void message_release(const void *ev, size_t size);
 /* one the binlog broke before: dropped, and counted */
 void message_discard(void);
 
-/* events dropped: the queue was full, or the binlog broke before them */
+/* events dropped: the binlog broke before them. A full queue drops none,
+ * the writer waits */
 uint64_t message_dropped(void);
+
+/* bytes of the queue of the output in use, of message_queue. Any thread */
+size_t message_queue_used(void);
 
 # endif
