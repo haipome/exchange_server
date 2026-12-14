@@ -1,130 +1,130 @@
 # exchange_server
 
-一个现货撮合引擎的 demo。它只实现了有限、不完整的功能，目的是做一个实验：**在保持完整持久化的前提下，撮合引擎能否做到每秒百万级请求。**
+A demo of a spot matching engine. It implements only a limited, incomplete set of features. Its purpose is an experiment: **can a matching engine handle a million requests per second while keeping full persistence?**
 
-实验结果是可以：在一台 16 核机器上，撮合引擎处理了 **151 万请求/秒**（下单 76.0 万/秒、撤单 75.2 万/秒），满载时 p99 延迟 4.2 毫秒，状态变化全部写入 binlog，没有丢失。按头部集中、长尾分散的 100 个市场模拟真实流量，达到了 163 万请求/秒；头部两个市场各独占一个写线程时，171 万请求/秒。详见下文"压测报告"。
+The result is yes. On a 16-core machine, the matching engine handled **1.51 million requests/s** (760,000 order placements/s and 752,000 cancellations/s), with a p99 latency of 4.2 ms at full load. Every state change was written to the binlog, and nothing was lost. With 100 markets that simulate real traffic (concentrated at the top, spread out in the long tail), it reached 1.63 million requests/s. With a dedicated writer for each of the top two markets, it reached 1.71 million requests/s. See "Benchmark report" below.
 
-这不是一个可以直接上线的交易系统，见下文"没有做的"。
+This is not a trading system that can go to production as is. See "Not implemented" below.
 
-## 压测报告
+## Benchmark report
 
-**环境：** AWS 16 核 Intel Xeon 6975P-C，30 GB 内存，gcc 15.2 `-O2`，链接 jemalloc；压测程序 `me_bench` 和引擎在同一台机器上，走回环；1 万个用户，16 个连接 × 每个 100 个请求在途，1% 的订单成交，其余靠撤单维持挂单量；每轮 20 秒，每种配置 2 轮取平均（两轮相差多在 2% 以内）。binlog 每 50 ms 刷新、不 fsync，回包不等 binlog（之后改为等，见下面的"局限"）。所有轮次没有请求错误，binlog 全部写入。引擎版本 `8411dd6`。
+**Environment:** AWS, 16-core Intel Xeon 6975P-C, 30 GB memory, gcc 15.2 `-O2`, linked with jemalloc. The benchmark tool `me_bench` and the engine run on the same machine, over loopback. 10,000 users, 16 connections × 100 requests in flight each. 1% of orders trade; the rest are cancelled to keep the number of resting orders stable. Each run lasts 20 seconds; each configuration is run twice and averaged (the two runs mostly differ by less than 2%). The binlog is flushed every 50 ms without fsync, and replies do not wait for the binlog (this was later changed so that they wait; see "Limitations" below). No run had request errors, and the binlog was fully written. Engine version `8411dd6`.
 
-| 场景 | IO / 写线程 | 吞吐（请求/秒） | p99（ms） | 瓶颈 |
+| Scenario | IO / writer threads | Throughput (requests/s) | p99 (ms) | Bottleneck |
 |------|------|------|------|------|
-| 10 个市场，平均分布，每边 5000 挂单 | 4 / 1 | 56.3 万 | 3.2 | 写线程 |
-| 同上 | 4 / 2 | 110.2 万 | 3.4 | IO 线程 |
-| 同上 | 8 / 8 | **151.2 万** | 4.2 | 整机 CPU（空闲 8%） |
-| 100 个市场，Zipf 分布（头部 19%） | 8 / 8 | 163.1 万 | 4.3 | 整机 CPU |
-| 同上，BTC、ETH 独占写线程 | 8 / 2 独占 + 6 共享 | **170.6 万** | 4.4 | 整机 CPU |
-| 100 个市场，平均分布，共 100 万挂单 | 8 / 8 | 128.5 万 | 5.9 | 没有线程跑满，可能是缓存 |
-| 1 个市场 | 8 / 1 | 72.9 万 | 3.6 | 写线程 |
+| 10 markets, even distribution, 5000 resting orders per side | 4 / 1 | 563,000 | 3.2 | Writer thread |
+| Same as above | 4 / 2 | 1.102 million | 3.4 | IO threads |
+| Same as above | 8 / 8 | **1.512 million** | 4.2 | Machine CPU (8% idle) |
+| 100 markets, Zipf distribution (top market 19%) | 8 / 8 | 1.631 million | 4.3 | Machine CPU |
+| Same as above, dedicated writers for BTC and ETH | 8 / 2 dedicated + 6 shared | **1.706 million** | 4.4 | Machine CPU |
+| 100 markets, even distribution, 1 million resting orders in total | 8 / 8 | 1.285 million | 5.9 | No thread saturated, possibly cache |
+| 1 market | 8 / 1 | 729,000 | 3.6 | Writer thread |
 
-结论：
+Conclusions:
 
-- **一个写线程约等于一个核，52 万到 73 万请求/秒。** 一个市场只由一个写线程处理，所以单个市场的上限就是一个写线程的能力；写线程数多少不影响它（8 个写线程时 71.4 万）。
-- **写线程按市场分配，而不是按用户。** 和按用户分配的旧版（`db8a01e`）比，单个市场 +53%（46.8 万 → 71.4 万，锁等待从 1025 万次降到 7.7 万次），多个市场 +10% 到 16%。代价是同一个用户发往不同市场的请求不保证按到达顺序执行。
-- **IO 线程不是越多越好。** 写线程满了以后，IO 线程从 4 个加到 8 个，吞吐低 7%（1 个写线程）到 25%（2 个写线程），原因没有查清。
-- **成交比例和深度周期影响很小。** 成交从 1% 降到 0%，吞吐高 6%；深度周期 200 ms 和 2000 ms 的吞吐相同（每份快照每边最多遍历 1000 张挂单）。
-- **头部市场独占写线程，在 CPU 用满时只多 4% 到 5%。** 更大的机器上，整体上限约为一个写线程的能力除以第一个市场的流量占比：按 Zipf 分布估算，100 个市场约 370 万，1000 个市场约 540 万（没有测）。
-- **延迟是闭环测的**，约等于在途请求数除以吞吐，反映的是队列长度。
+- **One writer thread is roughly one core, 520,000 to 730,000 requests/s.** A market is handled by only one writer, so the limit of a single market is the capacity of one writer. The number of writers does not change it (714,000 with 8 writers).
+- **Writers are assigned by market, not by user.** Compared with the old version that assigned by user (`db8a01e`), a single market is 53% faster (468,000 → 714,000; lock waits dropped from 10.25 million to 77,000), and multiple markets are 10% to 16% faster. The cost: requests from the same user to different markets are not guaranteed to run in arrival order.
+- **More IO threads are not always better.** Once the writers are saturated, going from 4 to 8 IO threads lowers throughput by 7% (1 writer) to 25% (2 writers). The cause was not found.
+- **The trade ratio and the depth interval have little effect.** Lowering trades from 1% to 0% raises throughput by 6%. Depth intervals of 200 ms and 2000 ms give the same throughput (each snapshot walks at most 1000 resting orders per side).
+- **Dedicated writers for the top markets add only 4% to 5% when the CPU is fully used.** On a larger machine, the overall limit is about the capacity of one writer divided by the traffic share of the top market. Estimated with the Zipf distribution: about 3.7 million for 100 markets and about 5.4 million for 1000 markets (not tested).
+- **Latency is measured in a closed loop.** It is roughly the number of requests in flight divided by throughput, so it reflects queue length.
 
-局限：
+Limitations:
 
-- **回包等 binlog 之后没有重测。** 每个写请求多等约 1 个刷新周期（1 ms），闭环压测要加大在途请求。在 4 核机器上，4 × 1000 在途时改前改后吞吐相同（41 万和 43 万），一问一答的延迟从 0.09 ms 升到 1.16 ms。
-- 走回环没有网络开销，偏乐观；压测程序和引擎争抢 CPU，偏保守。
-- 没有测：大量连接、每个连接在途很少的场景，大单一次吃掉多档的场景。
+- **Not re-tested after replies started waiting for the binlog.** Each write request waits about one more flush interval (1 ms), so a closed-loop benchmark needs more requests in flight. On a 4-core machine with 4 × 1000 in flight, throughput was the same before and after the change (410,000 and 430,000). The latency of a single request-reply rose from 0.09 ms to 1.16 ms.
+- Loopback has no network overhead, which makes the results optimistic. The benchmark tool competes with the engine for CPU, which makes them conservative.
+- Not tested: many connections with few requests in flight each, and large orders that sweep several price levels at once.
 
-各场景的命令（写线程数和 IO 线程数由配置的 `writer_num`、`svr.thread_count` 设定；100 个市场要在 `markets.json` 里配好，命名见下文"快速开始"）：
+Commands for each scenario (the numbers of writer threads and IO threads are set by `writer_num` and `svr.thread_count` in the config; the 100 markets must be configured in `markets.json`, named as described in "Quick start" below):
 
 ```
-./me_bench -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000                        # 10 个市场
-./me_bench -c 16 -w 100 -s 20 -W 5 -x 1 -m 100 -d 5000 -D 200 -Z 1      # 100 个市场，Zipf 分布
-./me_bench -c 16 -w 100 -s 20 -W 5 -x 1 -m 100 -d 5000                  # 100 个市场，平均分布
-./me_bench -c 16 -w 100 -s 20 -x 1 -m 1 -d 5000                         # 1 个市场
+./me_bench -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000                        # 10 markets
+./me_bench -c 16 -w 100 -s 20 -W 5 -x 1 -m 100 -d 5000 -D 200 -Z 1      # 100 markets, Zipf distribution
+./me_bench -c 16 -w 100 -s 20 -W 5 -x 1 -m 100 -d 5000                  # 100 markets, even distribution
+./me_bench -c 16 -w 100 -s 20 -x 1 -m 1 -d 5000                         # 1 market
 ```
 
-压测程序的用法见 `matchengine/README.md`。
+For the usage of the benchmark tool, see `matchengine/README.md`.
 
-## 实现了什么
+## What is implemented
 
-- **订单：** 限价单的下单、撤单，市价单（按对手方的价格逐档成交，最多吃到离最优价 5%（可配）的价格，不挂单，剩余退回）；按价格优先、时间优先撮合。
-- **资产：** 每个用户每种资产有可用和冻结两部分；充值、提现按业务 id 去重。
-- **手续费：** 按用户设置 maker 和 taker 费率，特殊费率表可以在运行时重新加载。
-- **查询：** 余额、深度（可按价格步长合并，带版本号）、挂单列表、市场状态。
-- **持久化：** binlog 记录每一次状态变化，加上定期快照；重启时加载快照，再重放之后的 binlog。写请求的回包等 binlog 写入后才发出，回包说成功的，进程崩溃后一定还在；没有回包的请求可能丢失。默认不做 fsync（`binlog_fsync`），机器断电时，已经交给操作系统、还没写到磁盘的部分也会丢失，打开后回包等 `fdatasync` 完成。
-- **输出：** 订单、成交、余额流水写成本地 JSON 文件，按小时切分。
-- **运维：** 命令行接口，可以查看状态、暂停或恢复市场、重新加载费率、立即做快照、调整日志级别。
+- **Orders:** place and cancel limit orders; market orders (fill level by level against the other side's prices, up to a price at most 5% (configurable) from the best price; they do not rest in the book, and the remainder is returned). Matching is by price priority, then time priority.
+- **Balances:** each user has an available and a frozen part for each asset. Deposits and withdrawals are deduplicated by business id.
+- **Fees:** maker and taker fee rates are set per user. The special fee table can be reloaded at runtime.
+- **Queries:** balance, depth (can be merged by price step, with a version number), open orders, market status.
+- **Persistence:** the binlog records every state change, plus periodic snapshots. On restart, the engine loads the snapshot and then replays the binlog after it. The reply to a write request is sent only after the binlog is written. If the reply says success, the change survives a process crash; a request with no reply may be lost. By default there is no fsync (`binlog_fsync`). On power loss, data already handed to the OS but not yet on disk is also lost. With the option on, replies wait for `fdatasync` to finish.
+- **Output:** orders, trades and balance history are written to local JSON files, split by hour.
+- **Operations:** a command-line interface to view status, suspend or resume a market, reload fee rates, take a snapshot now, and change the log level.
 
-## 没有做的
+## Not implemented
 
-- 止损单、只做 maker、IOC/FOK 等订单类型；自成交防护；
-- 杠杆、合约、期权；
-- 主备热切换（现在是单机，靠重启恢复）；
-- 输出到 Kafka 等消息队列；
-- 行情和 WebSocket 推送（已有设计草案，见 [`doc/websocket_design.md`](doc/websocket_design.md)）、网关、鉴权；
-- 监控指标、对账工具。
+- Order types such as stop orders, maker-only, IOC/FOK; self-trade prevention;
+- Margin, futures, options;
+- Hot primary/standby failover (it is a single machine now, and recovers by restarting);
+- Output to message queues such as Kafka;
+- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), gateway, authentication;
+- Monitoring metrics, reconciliation tools.
 
-## 关键设计
+## Key design
 
-- **资产和市场以 id 为准：** 请求、binlog、快照里都只用 id，名字只在配置文件里，和 id 对应。下游入库也只存 id。改资产名或市场名时，只改 `assets.json`、`markets.json` 再重启，已有的 binlog、快照和数据库都不用动。回包和输出流水同时带 id 和名字，前端可以直接把名字展示给用户，不用再查一次。
-- **线程模型：** 多个 IO 线程负责收发、解析和检查请求；下单、撤单按市场路由到固定的写线程，一个市场只由一个写线程处理，市场锁上没有写线程之间的竞争；热门市场可以在 `markets.json` 里设 `dedicated`，独占一个写线程，其余市场共用 `writer_num` 个写线程；充值、提现按 `user_id` 分到共享写线程。读请求由读线程处理，读线程自己生成回包。
-- **锁：** 每个市场一把读写锁，每个用户的资产一把短锁。这些锁都是自己实现的 `ut_rwlock`：拿不到时先自旋，再用 futex 睡眠，写者优先。实测 2 个写线程抢同一个市场时，吞吐比 `pthread_rwlock` 高 30%–50%；1 个写线程时两者持平。
-- **数值：** 金额和价格用 int64 定点数（`ut_dec`，即 [sdec](https://github.com/haipome/sdec) 的副本），每种资产固定精度，不用浮点数，也不用任意精度库。
-- **持久化：** binlog 记录状态变化的结果，而不是请求本身。重启恢复不重新执行请求，所以不受费率配置、代码版本和多线程执行顺序的影响；配置里已经下架的资产和市场，它们的数据在恢复时丢弃。每个写线程先写自己的缓冲区，由单独的 binlog 线程按序号归并后写入文件，写线程不碰磁盘。每次写入是一个只包含完整请求的 segment，恢复时整段重放或整段丢弃，崩溃后不会恢复出半个请求。写请求的回包和输出事件等 binlog 写下这个请求后才发出；binlog 每 1 毫秒（可配）刷新一次，写得慢时把积压的几轮合成一次写入（组提交）。
-- **回包：** 写线程不生成 JSON，释放市场锁后只把订单等原始值交给连接所在的 IO 线程，由 IO 线程编码，减少写线程的工作。
-- **深度：** 深度线程每个市场每 200 毫秒（可配）生成一次只读快照，订单簿变了才生成，各市场的时刻错开；生成后在深度通知端口上告诉下游，下游再来拉。查询读快照，不拿市场锁，同一周期内不论按什么精度查都来自同一份快照。
-- **出错处理：** binlog 写盘失败时，进入只读状态，拒绝所有会改变状态的请求，保证重启能恢复到出错前的状态；目录读取失败时拒绝启动，不会从空状态启动。
+- **Assets and markets are identified by id:** requests, the binlog and snapshots use only ids. Names exist only in the config files, mapped to ids. Downstream databases also store only ids. To rename an asset or a market, change only `assets.json` and `markets.json` and restart; existing binlogs, snapshots and databases need no change. Replies and output carry both ids and names, so a front end can show names to users directly without another lookup.
+- **Thread model:** several IO threads receive, send, parse and check requests. Order placement and cancellation are routed by market to a fixed writer thread. A market is handled by only one writer, so there is no contention between writers on the market lock. A hot market can set `dedicated` in `markets.json` to get a dedicated writer; the other markets share `writer_num` writers. Deposits and withdrawals go to shared writers by `user_id`. Read requests are handled by reader threads, which build their own replies.
+- **Locks:** one read-write lock per market, and one short lock per user's balances. These locks are the project's own `ut_rwlock`: when the lock is not available, a thread first spins, then sleeps on a futex; writers have priority. Measured with 2 writers contending for the same market, throughput is 30%–50% higher than with `pthread_rwlock`; with 1 writer the two are equal.
+- **Numbers:** amounts and prices are int64 fixed-point numbers (`ut_dec`, a copy of [sdec](https://github.com/haipome/sdec)), with a fixed precision per asset. No floating point, and no arbitrary-precision library.
+- **Persistence:** the binlog records the results of state changes, not the requests themselves. Recovery does not re-execute requests, so it does not depend on the fee config, the code version or the execution order across threads. Data of assets and markets that are delisted in the config is discarded during recovery. Each writer first writes to its own buffer; a separate binlog thread merges the buffers by sequence number and writes the file, so writers never touch the disk. Each write is a segment that contains only whole requests. Recovery replays or discards a whole segment, so a crash never restores half a request. The reply to a write request and its output events are released only after the binlog has written that request. The binlog is flushed every 1 ms (configurable); when writing is slow, the backlog of several rounds is combined into one write (group commit).
+- **Replies:** writers do not build JSON. After releasing the market lock, a writer only hands raw values such as the order to the IO thread that owns the connection, and the IO thread encodes them. This reduces the work on the writer.
+- **Depth:** the depth thread builds a read-only snapshot of each market every 200 ms (configurable), only if the order book changed, with the markets staggered in time. After building it, the thread notifies downstream on the depth notification port, and downstream pulls it. Queries read the snapshot without taking the market lock. Within one interval, queries at any precision all come from the same snapshot.
+- **Error handling:** if writing the binlog to disk fails, the engine enters a read-only state and refuses every request that would change state, so a restart can recover the state from before the error. If reading a directory fails, the engine refuses to start rather than start from an empty state.
 
-详细设计见 [`doc/matchengine_design.md`](doc/matchengine_design.md)。WebSocket 推送服务的设计草案见 [`doc/websocket_design.md`](doc/websocket_design.md)，还没有实现。
+For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_design.md). The design draft of the WebSocket push service is in [`doc/websocket_design.md`](doc/websocket_design.md); it is not implemented yet.
 
-## 和 CoinEx 撮合引擎的不同
+## Differences from the CoinEx matching engine
 
-这个 demo 的架构来自 CoinEx 的撮合引擎（[coinex_exchange_server](https://github.com/haipome/coinex_exchange_server)），骨架相同：多个 IO 线程、多个写线程、多个读线程，共享内存加锁；binlog 记录状态变化的结果，每个写线程先写自己的缓冲；用 fork 做快照；锁的层级规则也一样。下表只列框架上的不同，不含业务逻辑（订单类型、止损单等）。CoinEx 一侧以它仓库里的 `doc/matchengine_concurrency.md` 为准。
+The architecture of this demo comes from the CoinEx matching engine ([coinex_exchange_server](https://github.com/haipome/coinex_exchange_server)). The skeleton is the same: several IO threads, several writer threads and several reader threads sharing memory under locks; the binlog records the results of state changes, and each writer first writes to its own buffer; snapshots are taken with fork; the lock hierarchy rules are also the same. The table below lists only framework differences, not business logic (order types, stop orders, and so on). The CoinEx side follows `doc/matchengine_concurrency.md` in its repository.
 
-| 方面 | CoinEx | 本项目 |
+| Aspect | CoinEx | This project |
 |------|------|------|
-| 资产和市场的标识 | 名字：请求、binlog、MySQL 里存的都是 `BTC`、`BTCUSDT` 这样的名字，改名要迁移所有数据 | id：请求、binlog、快照只用 id，下游入库也只存 id，改名只改配置；回包和输出流水同时带名字 |
-| 刷新和快照的切点 | 全局读写锁 `binlog_global`：每个读写任务全程持读锁，刷新（每 0.5 秒）和快照持写锁，所有线程周期性停顿 | 没有全局锁：刷新是投递给各写线程的任务，快照是屏障任务，写线程在请求之间响应 |
-| binlog 文件 | 每次刷新，每个写线程各写一个文件，恢复时再归并；中途崩溃可能只写进一部分线程的文件，跨线程的因果关系会断 | 一个按序号有序的文件：写入前归并，按不切开请求的切点写成带 crc 的 segment，恢复时整段应用或整段丢弃 |
-| 序号 | 定期切换目录，全局序号归零 | 单调递增、不归零；文件以第一条记录的序号命名，恢复时检查有没有缺口 |
-| 回包时机 | 改完内存就回包，binlog 每 0.5 秒刷一次、不做 fsync，崩溃最多丢 0.5 秒已回包的请求 | binlog 写下后才回包（可选 fdatasync），已回包的不丢；每 1 毫秒刷新，组提交 |
-| 快照 | 在全局写锁内 fork，子进程写进 MySQL | 在屏障处 fork，不持有锁；子进程写本地文件，和 binlog 文件的切分对齐 |
-| 网络和回包 | `nw_svr_mt`；回包 JSON 在市场锁内生成 | asnw 的 `rpc_svr` + `nw_hub`；写线程只交出原始值，IO 线程编码 JSON |
-| 写线程的分配 | 按 `user_id % N` | 按市场，热门市场可以独占一个写线程；充值、提现按用户分到共享写线程 |
-| 队列和反压 | 写队列没有上限，积压时内存一直涨，客户端收不到"服务忙" | 定长队列，满了回"服务忙"；binlog 落后太多或输出队列超过 80% 时，在入口拒绝写请求 |
-| 输出 | 写线程直接发 Kafka；历史和快照写 MySQL | 输出线程写本地 JSON 文件，等 binlog 写下后才放行，不丢 |
-| 锁 | `pthread_rwlock`，拿不到直接睡眠 | `ut_rwlock`：先自旋，再 futex 睡眠 |
-| `dict_mt` | 持着表锁等条目锁，一个忙的条目会拖住整张表 | 先 pin 住条目、放开表锁，再等条目锁 |
-| 内存分配 | glibc；每次拿资产锁都要 malloc 和 free 一个条目 | jemalloc，锁内的跨线程 free 不再等 arena 锁 |
-| 深度 | 查询时读线程在市场锁下现算，下游定时轮询 | 深度线程每 200 毫秒生成快照，订单簿变了才生成，并通知下游；查询只读快照 |
-| 数值 | mpdecimal（`mpd_t`），任意精度 | int64 定点数（`ut_dec`），每种资产精度固定，下单时检查系数不超过 10^18（精度 8 位的资产是 100 亿） |
+| Identifying assets and markets | Names: requests, the binlog and MySQL all store names such as `BTC` and `BTCUSDT`; renaming requires migrating all data | Ids: requests, the binlog and snapshots use only ids, downstream databases store only ids, and renaming only changes the config; replies and output also carry names |
+| Cut points for flush and snapshot | A global read-write lock `binlog_global`: every read or write task holds the read lock for its whole run, and flush (every 0.5 s) and snapshot hold the write lock, so all threads pause periodically | No global lock: a flush is a task posted to each writer, a snapshot is a barrier task, and writers respond between requests |
+| Binlog files | On each flush, each writer writes its own file, and recovery merges them; a crash midway can leave only some threads' files written, breaking cross-thread causality | One file ordered by sequence number: buffers are merged before writing and written as crc-protected segments at cut points that do not split a request; recovery applies or discards whole segments |
+| Sequence numbers | The directory is switched periodically and the global sequence number resets to zero | Monotonically increasing, never reset; files are named by the sequence number of their first record, and recovery checks for gaps |
+| When to reply | Replies as soon as memory is updated; the binlog is flushed every 0.5 s without fsync, so a crash can lose up to 0.5 s of requests that were already replied to | Replies only after the binlog is written (optional fdatasync), so replied requests are not lost; flushed every 1 ms, with group commit |
+| Snapshots | Fork inside the global write lock; the child process writes to MySQL | Fork at a barrier without holding locks; the child process writes local files, aligned with the binlog file split |
+| Network and replies | `nw_svr_mt`; reply JSON is built inside the market lock | asnw's `rpc_svr` + `nw_hub`; writers hand over only raw values, and IO threads encode the JSON |
+| Writer assignment | By `user_id % N` | By market; a hot market can have a dedicated writer; deposits and withdrawals go to shared writers by user |
+| Queues and backpressure | The write queue is unbounded; under backlog, memory keeps growing, and clients never get "busy" | Fixed-length queues that reply "busy" when full; when the binlog lags too far or the output queue is over 80% full, write requests are refused at the entry |
+| Output | Writers send directly to Kafka; history and snapshots are written to MySQL | The output thread writes local JSON files and releases events only after the binlog has written them, so nothing is lost |
+| Locks | `pthread_rwlock`, sleeps right away when the lock is not available | `ut_rwlock`: spins first, then sleeps on a futex |
+| `dict_mt` | Waits for the entry lock while holding the table lock, so one busy entry can block the whole table | Pins the entry and releases the table lock first, then waits for the entry lock |
+| Memory allocation | glibc; every balance lock acquisition mallocs and frees an entry | jemalloc; cross-thread frees inside the lock no longer wait for the arena lock |
+| Depth | Reader threads compute it at query time under the market lock; downstream polls periodically | The depth thread builds a snapshot every 200 ms, only if the order book changed, and notifies downstream; queries read only the snapshot |
+| Numbers | mpdecimal (`mpd_t`), arbitrary precision | int64 fixed-point numbers (`ut_dec`) with a fixed precision per asset; placing an order checks that the coefficient does not exceed 10^18 (10 billion for an asset with precision 8) |
 
-资产和市场用 id 是为了让名字可以随时改。持久化上的不同（第二到六行）是为了去掉全局停顿，保证崩溃后状态自洽、已回包的不丢；线程交接和锁上的不同是为了缩短市场锁的持有时间、减少争用；反压和输出上的不同是为了过载时明确拒绝，而不是丢数据或让内存一直涨。
+Assets and markets use ids so that names can be changed at any time. The persistence differences (rows two to six) remove global pauses, keep the state consistent after a crash, and ensure replied requests are not lost. The differences in thread handoff and locks shorten how long the market lock is held and reduce contention. The differences in backpressure and output make the engine refuse clearly under overload, instead of losing data or letting memory keep growing.
 
-## 目录
+## Layout
 
 ```
-asnw/          网络框架：多线程服务器、客户端、任务队列、WebSocket 等，基于 libev
-utils/         通用组件：定点数、字典、跳表、JSON、日志、配置、rpc 协议、读写锁、崩溃信号处理
-matchengine/   撮合引擎
-test/          功能测试（me_test.py）、崩溃测试（me_crash_test.py）和压测程序（me_bench.c）
-doc/           设计文档
+asnw/          Network framework: multithreaded server, client, task queue, WebSocket, etc., based on libev
+utils/         Common components: fixed-point numbers, dictionary, skip list, JSON, logging, config, rpc protocol, read-write lock, crash signal handling
+matchengine/   Matching engine
+test/          Functional test (me_test.py), crash test (me_crash_test.py) and the benchmark tool (me_bench.c)
+doc/           Design documents
 ```
 
-## 快速开始
+## Quick start
 
-依赖 libev、zlib 和 jemalloc（`apt-get install libev-dev zlib1g-dev libjemalloc-dev`），以及 Python 3（运行功能测试）。
+Requires libev, zlib and jemalloc (`apt-get install libev-dev zlib1g-dev libjemalloc-dev`), and Python 3 (to run the functional test).
 
 ```
 cd matchengine && make && cd ..
-python3 test/me_test.py matchengine/matchengine            # 功能测试，包括重启恢复
+python3 test/me_test.py matchengine/matchengine            # functional test, including restart recovery
 
-cd matchengine && ./matchengine config.json &              # 启动（先按需修改 config.json 里的路径）
+cd matchengine && ./matchengine config.json &              # start (first edit the paths in config.json as needed)
 cd ../test && make
-./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # 压测，参数见 ./me_bench --help
+./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # benchmark, see ./me_bench --help for options
 ```
 
-压测程序用的前 4 个市场是 BTCUSDT、ETHUSDT、BCHUSDT、LTCUSDT。超过 4 个时，第 5 个起是这几个市场的编号副本（BTCUSDT4、ETHUSDT5……），要先在 `markets.json` 里加上同名市场。上面的实验就是这样配了 10 个和 100 个市场。
+The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`. The experiments above configured 10 and 100 markets this way.
 
-接口、配置和命令行的说明见 [`matchengine/README.md`](matchengine/README.md)。参与开发前请读 [`AGENTS.md`](AGENTS.md)，里面是这个仓库的代码风格和测试要求。
+For the interface, config and command line, see [`matchengine/README.md`](matchengine/README.md). Before contributing, read [`AGENTS.md`](AGENTS.md), which describes the code style and testing requirements of this repository.
