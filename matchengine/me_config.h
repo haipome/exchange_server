@@ -17,7 +17,7 @@
 /* the decimals of market_order_protect */
 # define PROTECT_PREC   4
 
-/* writer threads in all: the dedicated ones and writer_num shared ones */
+/* writer threads in all: one for each writer group and writer_num shared ones */
 # define ME_WRITER_MAX  256
 
 typedef struct me_settings {
@@ -26,7 +26,7 @@ typedef struct me_settings {
     nw_cli_cfg      cli;
     rpc_svr_cfg     depth_notify;       /* tells of new depth snapshots, on the depth thread: no thread_count */
 
-    int             writer_num;         /* shared writer threads: the markets not dedicated, and asset.update */
+    int             writer_num;         /* shared writer threads: the markets of no writer group, and asset.update */
     int             reader_num;
     uint32_t        worker_queue;       /* bytes of the queue of each writer and reader thread */
     int             lock_spin_us;       /* a thread spins this long on a taken lock (market, balances, business ids), then sleeps */

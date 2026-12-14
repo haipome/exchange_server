@@ -1,7 +1,7 @@
 /*
  * The writer threads, which change the state. The orders of a market go to
- * the writer of the market (market_t.writer, see me_market.c): one of its
- * own for a dedicated market, else one of the writer_num shared writers,
+ * the writer of the market (market_t.writer, see me_market.c): the one of
+ * its writer group, else one of the writer_num shared writers,
  * so that the book of a market is worked on by one thread and its lock is
  * not fought over. asset.update goes to the shared writer user_id %
  * writer_num. The requests of a market are done in the order they came;
@@ -20,7 +20,7 @@
 
 int init_writer(void);
 
-/* writer threads in all: market_dedicated_count() + writer_num. Known once
+/* writer threads in all: market_group_count() + writer_num. Known once
  * the markets are read */
 int writer_count(void);
 

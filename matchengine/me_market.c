@@ -16,7 +16,7 @@
 
 static market_t *markets;
 static size_t    count;
-static int       dedicated_count;
+static int       group_count;
 static dict_t   *by_name;
 static dict_t   *by_id;
 
@@ -41,7 +41,8 @@ static int id_compare(const void *a, const void *b)
 }
 
 /* the fields of a market; < 0 at the first that is wrong (minus its line), said on stderr */
-static int read_market(const json_val *node, market_t *market, char **name, char **stock, char **money)
+static int read_market(const json_val *node, market_t *market, char **name, char **stock, char **money,
+        char **group)
 {
     ERR_RET_LN(read_cfg_uint32(node, "id", &market->id, true, 0));
     ERR_RET_LN(read_cfg_str(node, "name", name, true, NULL));
@@ -50,7 +51,7 @@ static int read_market(const json_val *node, market_t *market, char **name, char
     ERR_RET_LN(read_cfg_int(node, "price_prec", &market->price_prec, true, 0));
     ERR_RET_LN(read_cfg_int(node, "amount_prec", &market->amount_prec, true, 0));
     ERR_RET_LN(read_cfg_dec(node, "min_amount", &market->min_amount, market->amount_prec, true, NULL));
-    ERR_RET_LN(read_cfg_bool(node, "dedicated", &market->dedicated, false, false));
+    ERR_RET_LN(read_cfg_str(node, "writer", group, false, NULL));
     char def[64];
     snprintf(def, sizeof(def), "%s", dec_str(settings.market_order_protect, false));
     ERR_RET_LN(read_cfg_dec(node, "market_order_protect", &market->protect, PROTECT_PREC, false, def));
@@ -59,13 +60,13 @@ static int read_market(const json_val *node, market_t *market, char **name, char
 
 static int load_one(const json_val *node, market_t *market, size_t i)
 {
-    char *name = NULL, *stock = NULL, *money = NULL;
+    char *name = NULL, *stock = NULL, *money = NULL, *group = NULL;
     int ret = -1;
     if (!json_is_obj(node)) {
         fprintf(stderr, "markets: item %zu: not an object\n", i);
         return -1;
     }
-    if (read_market(node, market, &name, &stock, &money) < 0) {
+    if (read_market(node, market, &name, &stock, &money, &group) < 0) {
         fprintf(stderr, "markets: item %zu is wrong\n", i);
         goto out;
     }
@@ -103,6 +104,16 @@ static int load_one(const json_val *node, market_t *market, size_t i)
         fprintf(stderr, "markets: %s: min_amount must be > 0\n", market->name);
         goto out;
     }
+    /* writer: the group of its writer thread, optional */
+    if (group) {
+        size_t group_len = strlen(group);
+        if (group_len == 0 || group_len > WRITER_GROUP_MAX_LEN) {
+            fprintf(stderr, "markets: %s: writer \"%s\" is empty or longer than %d\n",
+                    market->name, group, WRITER_GROUP_MAX_LEN);
+            goto out;
+        }
+        memcpy(market->writer_group, group, group_len + 1);
+    }
     if (dict_find(by_name, market->name) || dict_find(by_id, (void *)(uintptr_t)market->id)) {
         fprintf(stderr, "markets: %s: the name or the id %u is there twice\n", market->name, market->id);
         goto out;
@@ -134,35 +145,52 @@ out:
     free(name);
     free(stock);
     free(money);
+    free(group);
     return ret;
+}
+
+/* the writer of the group, if a market before the one at `before` has it;
+ * -1 if not */
+static int group_writer(size_t before, const char *group)
+{
+    for (size_t i = 0; i < before; i++) {
+        if (strcmp(markets[i].writer_group, group) == 0)
+            return markets[i].writer;
+    }
+    return -1;
 }
 
 /*
  * The writer thread of each market, for the run only: the binlog and the
  * snapshot know nothing of it, so it may change from one start to the
- * next. A dedicated market has one of its own, 0, 1 ... in the order of
- * the file; the others go in turn to the writer_num shared ones after
- * them, by their order too, so that each gets as many.
+ * next. Each writer group has one of its own, 0, 1 ... in the order the
+ * groups first come in the file, and all its markets go to it; the markets
+ * of no group go in turn to the writer_num shared ones after them, by
+ * their order too, so that each gets as many.
  */
 static int assign_writers(void)
 {
-    dedicated_count = 0;
+    group_count = 0;
     for (size_t i = 0; i < count; i++) {
-        if (!markets[i].dedicated)
+        if (markets[i].writer_group[0] == '\0')
             continue;
-        markets[i].writer = dedicated_count;
-        dedicated_count++;
+        int writer = group_writer(i, markets[i].writer_group);
+        if (writer < 0) {
+            writer = group_count;
+            group_count++;
+        }
+        markets[i].writer = writer;
     }
-    if (dedicated_count + settings.writer_num > ME_WRITER_MAX) {
-        fprintf(stderr, "markets: %d dedicated and writer_num %d shared: more than %d writer threads\n",
-                dedicated_count, settings.writer_num, ME_WRITER_MAX);
+    if (group_count + settings.writer_num > ME_WRITER_MAX) {
+        fprintf(stderr, "markets: %d writer groups and writer_num %d shared: more than %d writer threads\n",
+                group_count, settings.writer_num, ME_WRITER_MAX);
         return -1;
     }
     int shared = 0;
     for (size_t i = 0; i < count; i++) {
-        if (markets[i].dedicated)
+        if (markets[i].writer_group[0] != '\0')
             continue;
-        markets[i].writer = dedicated_count + shared % settings.writer_num;
+        markets[i].writer = group_count + shared % settings.writer_num;
         shared++;
     }
     return 0;
@@ -226,9 +254,9 @@ size_t market_count(void)
     return count;
 }
 
-int market_dedicated_count(void)
+int market_group_count(void)
 {
-    return dedicated_count;
+    return group_count;
 }
 
 market_t *market_at(size_t index)

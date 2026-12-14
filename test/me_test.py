@@ -49,14 +49,19 @@ class Engine:
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
         self.cfg = cfg
         self.markets = json.load(open(os.path.join(src, "markets.json")))
-        self.writers(["BTCUSDT"], 2)
+        self.writers({"BTCUSDT": "major", "ETHUSDT": "major"}, 2)
 
-    def writers(self, dedicated, shared):
-        """the markets with a writer of their own, and the shared writers:
+    def writers(self, groups, shared):
+        """the writer groups ({market name: group}) and the shared writers:
         for the next start, which may change them (they are not kept)"""
         for m in self.markets:
-            m["dedicated"] = m["name"] in dedicated
+            m.pop("writer", None)
+            if m["name"] in groups:
+                m["writer"] = groups[m["name"]]
         self.cfg["writer_num"] = shared
+        self.save()
+
+    def save(self):
         json.dump(self.markets, open(os.path.join(self.workdir, "markets.json"), "w"))
         json.dump(self.cfg, open(os.path.join(self.workdir, "config.json"), "w"))
 
@@ -227,10 +232,14 @@ def test_basic(c, n, eng):
     b = balances(c, 3, "BTC", "USDT")
     check(b["BTC"]["available"] == D("0.0998") and b["USDT"]["available"] == 0, f"user 3 {b}")
 
-    # BTCUSDT has a writer of its own, the others share 2 after it
+    # BTCUSDT and ETHUSDT share the writer of the group "major", the others
+    # share 2 after it, in turn
     listing = {l.split()[1]: l.split() for l in eng.cli("market").splitlines() if l.strip()}
-    check(listing["BTCUSDT"][3:6] == ["writer", "0", "dedicated"], f"writer of BTCUSDT {listing['BTCUSDT']}")
-    check(listing["ETHUSDT"][3:6] == ["writer", "1", "shared"], f"writer of ETHUSDT {listing['ETHUSDT']}")
+    check(listing["BTCUSDT"][3:6] == ["writer", "0", "major"], f"writer of BTCUSDT {listing['BTCUSDT']}")
+    check(listing["ETHUSDT"][3:6] == ["writer", "0", "major"], f"writer of ETHUSDT {listing['ETHUSDT']}")
+    check(listing["ETHBTC"][3:6] == ["writer", "1", "shared"], f"writer of ETHBTC {listing['ETHBTC']}")
+    check(listing["USDCUSDT"][3:6] == ["writer", "2", "shared"], f"writer of USDCUSDT {listing['USDCUSDT']}")
+    check(listing["BNBUSDT"][3:6] == ["writer", "1", "shared"], f"writer of BNBUSDT {listing['BNBUSDT']}")
 
     # a market suspended refuses orders
     eng.cli("market suspend ETHUSDT")
@@ -540,9 +549,22 @@ def check_messages(work):
     check(trade_detail and all(set(d) == {"mi", "m", "o", "tr"} for d in trade_detail), "detail of a trade")
 
 
+def test_bad_writer_group(binary):
+    """a writer group name past 11 characters: the engine refuses to start"""
+    work = tempfile.mkdtemp(prefix="me_test_bad_")
+    eng = Engine(binary, work)
+    eng.markets[0]["writer"] = "twelve_chars"
+    eng.save()
+    r = subprocess.run([binary, os.path.join(work, "config.json")], stderr=subprocess.PIPE, text=True, timeout=30)
+    check(r.returncode != 0 and "writer \"twelve_chars\" is empty or longer than 11" in r.stderr,
+          f"a long writer group: exit {r.returncode}, {r.stderr.strip()}")
+    shutil.rmtree(work)
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="me_test_")
+    test_bad_writer_group(binary)
     eng = Engine(binary, work)
     eng.start()
     c = Client("127.0.0.1", PORT)
@@ -567,7 +589,7 @@ def main():
     # 1. stopped in order, started again, with other writers: the state does
     # not depend on which thread did what
     eng.stop()
-    eng.writers(["ETHUSDT", "SHIBUSDT"], 3)
+    eng.writers({"ETHUSDT": "eth", "SHIBUSDT": "shib", "BTCUSDT": "shib"}, 3)
     eng.start()
     c = Client("127.0.0.1", PORT)
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGTERM and start")

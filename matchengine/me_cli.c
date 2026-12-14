@@ -63,9 +63,11 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
             market_t *market = market_at(i);
             market_lock_read(market);
             const char *status = market->status == MARKET_STATUS_NORMAL ? "normal" : "suspended";
-            const char *kind = market->dedicated ? "dedicated" : "shared";
-            nw_cli_printf(ses, "%-6u %-16s %-9s writer %-3d %-9s last %-20s orders %u\n", market->id, market->name, status,
-                    market->writer, kind, dec_str(market->last, false), dict_size(market->orders));
+            const char *group = "shared";
+            if (market->writer_group[0] != '\0')
+                group = market->writer_group;
+            nw_cli_printf(ses, "%-6u %-16s %-9s writer %-3d %-11s last %-20s orders %u\n", market->id, market->name, status,
+                    market->writer, group, dec_str(market->last, false), dict_size(market->orders));
             market_unlock(market);
         }
         return;

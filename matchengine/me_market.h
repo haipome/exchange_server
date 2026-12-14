@@ -32,6 +32,10 @@
  */
 # define ME_MAX_COEF 1000000000000000000LL
 
+/* the name of a writer group (markets.json "writer"): the thread is named
+ * me_w and the group, 15 characters at most */
+# define WRITER_GROUP_MAX_LEN 11
+
 typedef struct market_t {
     /* configuration */
     uint32_t        id;             /* what requests, the binlog and the snapshot name it by */
@@ -42,7 +46,7 @@ typedef struct market_t {
     int             amount_prec;
     dec_t           min_amount;
     dec_t           protect;        /* a market order goes this far from the best price (market_order_protect) */
-    bool            dedicated;      /* has a writer thread of its own */
+    char            writer_group[WRITER_GROUP_MAX_LEN + 1];    /* its writer thread with the others of the group, "" for the shared writers */
     int             writer;         /* the writer thread of its orders (me_writer.h) */
 
     /* the lock of the market: a request holds it while it works on the
@@ -73,8 +77,8 @@ int init_market(const char *path);
 market_t *market_get(const char *name);
 market_t *market_get_id(uint32_t id);
 size_t market_count(void);
-/* the markets with a writer thread of their own: writers 0 .. this - 1 */
-int market_dedicated_count(void);
+/* the writer groups: writers 0 .. this - 1, one for each */
+int market_group_count(void);
 market_t *market_at(size_t index);
 
 static inline void market_lock_write(market_t *m) { rwlock_wrlock(&m->lock); }

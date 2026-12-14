@@ -132,7 +132,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | Field | Meaning |
 |---|---|
 | `svr.thread_count` | Number of IO threads, at least 1 |
-| `writer_num`, `reader_num` | Number of shared writers and number of readers, each 1 to 256. The total number of writer threads is the number of dedicated markets plus `writer_num`, at most 256 (section 4) |
+| `writer_num`, `reader_num` | Number of shared writers and number of readers, each 1 to 256. The total number of writer threads is the number of writer groups plus `writer_num`, at most 256 (section 4) |
 | `worker_queue` | Task queue size in bytes for each writer thread and reader thread (like `worker_spin_us`, shared by writers and readers) |
 | `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 10000 |
 | `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 1000000 |
@@ -166,7 +166,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 ]
 ```
 
-**markets.json**: the `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` and `min_amount` of each market, the optional `dedicated` (default false: whether the market has a dedicated writer, section 4) and `market_order_protect` (defaults to the value in `config.json`).
+**markets.json**: the `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` and `min_amount` of each market, the optional `writer` (the name of its writer group, 1 to 11 characters; none: a shared writer; section 4) and `market_order_protect` (defaults to the value in `config.json`).
 
 ```json
 [
@@ -215,7 +215,7 @@ IO thread × thread_count (rpc_svr + nw_hub)
    ├─ asset.list, market.list → answered directly on the IO thread (data that never changes)
    └─ writer replies: receive raw values such as orders, encode JSON on the IO thread, then send
 
-writer thread × (dedicated markets + writer_num) (nw_exe)   market lock + balance lock; produce binlog records and output events
+writer thread × (writer groups + writer_num) (nw_exe)   market lock + balance lock; produce binlog records and output events
 reader thread × reader_num (nw_exe)   read locks; copy data inside the lock, encode JSON outside the lock, send replies itself
 binlog thread × 1 (nw_exe)            merge the records of all writers, write files
 output thread × 1 (nw_exe)            encode events as JSON, write local files
@@ -226,10 +226,10 @@ main thread                           cli; timers: binlog flush, snapshot, busin
 **Writer threads are assigned by market:**
 
 - Each market is handled by only one writer thread: its order book stays in that thread's cache, and writers do not contend with each other on the market lock (readers, the depth thread and the cli still take the read lock).
-- Markets with `dedicated: true` each get a dedicated writer, numbered 0, 1, 2... in config file order; the other markets are assigned round-robin, in config file order, to the `writer_num` shared writers that follow. Make hot markets dedicated; long-tail markets share.
-- `asset.update` goes only to shared writers (`user_id % writer_num`) and does not use dedicated threads. The cli tasks that suspend and resume a market go to that market's writer, in the same queue as its orders.
-- The mapping exists only at runtime and is not in the binlog or snapshots: the binlog records the results of state changes, and replay does not depend on which thread executed them. After changing `dedicated` or `writer_num` and restarting, the restored state is the same.
-- A dedicated writer's thread name is `me_w` plus the first 11 characters of the market name (15 in all); a shared writer's is `me_writer` plus its writer index (counted after the dedicated ones). cli `market` lists the writer of each market.
+- Markets with the same `writer` in `markets.json` form a writer group, and each group gets a writer of its own, numbered 0, 1, 2... in the order the groups first appear in the file; all markets of the group go to it. The markets of no group are assigned round-robin, in config file order, to the `writer_num` shared writers that follow, so each gets as many. Put the hottest markets in groups (BTC and ETH in one, the other top markets in another, or one market alone in a group); long-tail markets share.
+- `asset.update` goes only to shared writers (`user_id % writer_num`) and does not use the writers of groups. The cli tasks that suspend and resume a market go to that market's writer, in the same queue as its orders.
+- The mapping exists only at runtime and is not in the binlog or snapshots: the binlog records the results of state changes, and replay does not depend on which thread executed them. After changing the writer groups or `writer_num` and restarting, the restored state is the same.
+- The thread of a group is named `me_w` plus the group name (15 characters at most); a shared writer's is `me_writer` plus its writer index (counted after the groups). cli `market` lists the writer and the group (or `shared`) of each market.
 - Ordering: place and cancel requests for the same market run in arrival order. Requests from the same user that go to different writers (orders in different markets, a deposit and a following order) are not guaranteed to run in order: when a later request depends on the result of an earlier one, wait for the earlier one's reply before sending.
 - There is still one balance lock per user: when a user trades in several markets at once, several writers contend for it, but the lock is held only briefly while a balance changes.
 
@@ -281,7 +281,7 @@ typedef struct market_t {
     int             amount_prec;
     dec_t           min_amount;
     dec_t           protect;        /* price protection for market orders, section 7.1.1 */
-    bool            dedicated;      /* whether it has a dedicated writer, section 4 */
+    char            writer_group[WRITER_GROUP_MAX_LEN + 1];   /* its writer group, "" for the shared writers, section 4 */
     int             writer;         /* the writer thread that handles its orders */
 
     rwlock_t        lock;           /* market lock, section 6 */

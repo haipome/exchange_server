@@ -282,13 +282,13 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
     defer_release(tl_defer);
 }
 
-/* the dedicated market of a writer, NULL for a shared one */
-static const market_t *dedicated_market(int index)
+/* the group of a writer, NULL for a shared one */
+static const char *writer_group(int index)
 {
     for (size_t i = 0; i < market_count(); i++) {
-        const market_t *m = market_at(i);
-        if (m->dedicated && m->writer == index)
-            return m;
+        const market_t *market = market_at(i);
+        if (market->writer_group[0] != '\0' && market->writer == index)
+            return market->writer_group;
     }
     return NULL;
 }
@@ -299,11 +299,11 @@ static int on_writer_start(nw_exe *exe)
     if (tl_defer == NULL)
         return -1;
     int index = (int)(intptr_t)exe->privdata;
-    /* a dedicated one by its market, to be told apart in top -H */
+    /* the writer of a group by its name, to be told apart in top -H */
     char name[16];
-    const market_t *m = dedicated_market(index);
-    if (m)
-        snprintf(name, sizeof(name), "me_w%.11s", m->name);    /* 15 characters at most */
+    const char *group = writer_group(index);
+    if (group)
+        snprintf(name, sizeof(name), "me_w%s", group);    /* 15 characters at most: WRITER_GROUP_MAX_LEN */
     else
         snprintf(name, sizeof(name), "me_writer%d", index);
     pthread_setname_np(pthread_self(), name);
@@ -333,7 +333,7 @@ static void on_writer_stop(nw_exe *exe)
 
 int writer_count(void)
 {
-    return market_dedicated_count() + settings.writer_num;
+    return market_group_count() + settings.writer_num;
 }
 
 int init_writer(void)
@@ -367,7 +367,7 @@ int writer_post_market(const market_t *m, const me_task *task, size_t size)
 int writer_post_user(uint32_t user_id, const me_task *task, size_t size)
 {
     uint32_t shared = user_id % (uint32_t)settings.writer_num;
-    return nw_exe_add(writers[market_dedicated_count() + (int)shared], task, size);
+    return nw_exe_add(writers[market_group_count() + (int)shared], task, size);
 }
 
 void writer_notify(void)
