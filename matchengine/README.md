@@ -1,185 +1,185 @@
 # matchengine
 
-现货撮合引擎 demo：限价单和市价单、用户资产（可用、冻结）、按用户的费率，状态变化 binlog 加本地快照持久化。设计见 [`doc/matchengine_design.md`](../doc/matchengine_design.md)。
+A spot matching engine demo: limit orders and market orders, user balances (available, frozen), per-user fee rates, and persistence through a binlog of state changes plus local snapshots. For the design, see [`doc/matchengine_design.md`](../doc/matchengine_design.md).
 
-## 编译
+## Build
 
-依赖 libev、zlib 和 jemalloc（`apt-get install libev-dev zlib1g-dev libjemalloc-dev`）。普通构建链接 jemalloc，`SAN=1`、`TSAN=1` 构建用 sanitizer 自己的 malloc。
+Depends on libev, zlib and jemalloc (`apt-get install libev-dev zlib1g-dev libjemalloc-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
 
 ```
-make            # 先编译 ../asnw 和 ../utils，再编译 matchengine
+make            # builds ../asnw and ../utils first, then matchengine
 make SAN=1      # AddressSanitizer + UBSan
 make TSAN=1     # ThreadSanitizer
 ```
 
-切换编译方式前先 `make clean`，并清理 `../asnw`、`../utils`。
+Before you switch the build type, run `make clean`, and clean `../asnw` and `../utils` too.
 
-## 运行
+## Run
 
 ```
 ./matchengine config.json
 ```
 
-由 systemd 管理：崩溃重启用 `Restart=`，core 和文件数限制用 `LimitCORE=` / `LimitNOFILE=`。`SIGTERM` 按顺序停止：不再接收请求，处理完队列里的请求，写完最后一轮 binlog，然后退出。
+Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` / `LimitNOFILE=` for the core and file limits. `SIGTERM` stops it in order: it stops accepting requests, finishes the requests in the queues, writes the last round of binlog, then exits.
 
-| 文件 | 内容 |
+| File | Content |
 |------|------|
-| `config.json` | 日志、rpc 服务、cli、深度通知服务（`depth_notify`）和深度周期（`depth_interval_ms`）、线程数、默认费率（`default_taker_fee`、`default_maker_fee`）、市价单的价格保护（`market_order_protect`）、数据目录、binlog 和快照参数 |
-| `assets.json` | 资产：`id`、`name`、`prec`（0 到 18） |
-| `markets.json` | 市场：`id`、`name`、`stock`、`money`、`price_prec`、`amount_prec`（不超过 stock 的精度）、`min_amount`（不超过 `amount_prec` 位小数）；可选的 `dedicated`：为 true 时这个市场独占一个写线程，否则和其他市场共用 `writer_num` 个写线程；可选的 `market_order_protect`：这个市场的市价单价格保护，默认取 `config.json` 的值 |
-| `fee.json` | 特殊费率：`user_id`、`taker`、`maker`；不在表里的用户用默认费率 |
+| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters |
+| `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
+| `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `dedicated`: when true, this market gets a dedicated writer, otherwise it shares the `writer_num` writers with other markets; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json` |
+| `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
 
-费率都在 [0, 1) 之间，最多 8 位小数。带小数的值写成字符串（`"0.001"`），不写成 JSON 数字，避免中途变成浮点数；整数可以直接写。
+All fee rates are in [0, 1), with at most 8 decimal places. Write values with decimals as strings (`"0.001"`), not as JSON numbers, so they never turn into floating-point numbers along the way; integers can be written directly.
 
-`data_dir` 下：`binlog/`（状态变化）、`snapshot/`（快照）、`message/`（输出流水：`orders`、`trades`、`balances` 三类文件，每行一条 JSON，按小时切分，保留 `message_keep_days` 天，字段见下文）。
+Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots), `message/` (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, split by hour, kept for `message_keep_days` days; fields are described below).
 
 ## rpc
 
-ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | {"code", "message"}, "result": ..., "id": ...}`。命令号和错误码见 [`utils/ut_define.h`](../utils/ut_define.h)。
+The ut_rpc protocol. The request body is a JSON array of parameters; the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For command numbers and error codes, see [`utils/ut_define.h`](../utils/ut_define.h).
 
-| 命令 | 号 | 参数 |
+| Command | No. | Parameters |
 |------|----|------|
 | `asset.list` | 101 | — |
 | `asset.query` | 103 | `user_id[, asset_id ...]` |
 | `asset.update` | 104 | `user_id, asset_id, business, business_id, change[, detail]` |
-| `order.put_limit` | 201 | `user_id, market_id, side (1 卖 2 买), amount, price[, source[, option]]` |
-| `order.put_market` | 202 | `user_id, market_id, side (1 卖 2 买), amount[, source[, option]]`；卖单的 `amount` 是要卖的 stock，买单的是要花的 money |
+| `order.put_limit` | 201 | `user_id, market_id, side (1 ask, 2 bid), amount, price[, source[, option]]` |
+| `order.put_market` | 202 | `user_id, market_id, side (1 ask, 2 bid), amount[, source[, option]]`; for an ask, `amount` is the stock to sell; for a bid, it is the money to spend |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
-| `order.depth` | 205 | `market_id, limit (1 到 1000)[, interval[, version]]` |
-| `order.pending` | 206 | `user_id, market_id, offset, limit (1 到 100)`；`market_id` 为 0 时是所有市场的挂单 |
+| `order.depth` | 205 | `market_id, limit (1 to 1000)[, interval[, version]]` |
+| `order.pending` | 206 | `user_id, market_id, offset, limit (1 to 100)`; when `market_id` is 0, it returns the open orders of all markets |
 | `order.pending_detail` | 207 | `market_id, order_id` |
 | `market.list` | 301 | — |
 | `market.status` | 303 | `market_id` |
 
-- 请求里资产和市场一律用 id（整数），id 在 `assets.json`、`markets.json` 里配置，`asset.list`、`market.list` 可以查到。
-- 回包和输出流水里 id 和名字都有：订单是 `market_id` 和 `market`，余额流水是 `asset_id` 和 `asset`，成交还有手续费资产的 id 和名字，方便日志和数据库查询展示。输出流水的字段名是缩写（见下文），回包是全名。
-- `order.depth` 读的是深度快照，每个市场每 `depth_interval_ms` 毫秒（默认 200）更新一次，订单簿变了才更新；`interval` 是合并的价格步长，比如 `"10"`；带上次回包里的 `version`，订单簿没变时只回 `{"version", "time", "unchanged": true}`。
-- 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
-- `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
-- 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
-- 市价单按对手方的价格逐档成交，吃完对手方或者花完钱为止，不挂进订单簿，剩余的冻结额退回；对手方为空时回错误码 16。价格保护：最多吃到离对手方最优价 `market_order_protect`（默认 5%，市场可以单独设置）的价格，买单向上、卖单向下，超过就停止，剩余退回，不报错；订单的 `price` 就是这个保护价。
-- binlog 落后超过 `binlog_max_lag` 条、或者输出队列用到 `message_queue` 的 80% 时，写请求直接回"服务忙"（错误码 8），稍后重试即可；查询不受影响。
-- 写请求（下单、撤单、`asset.update`）的回包，在 binlog 写下这个请求之后才发出：收到成功回包的，进程崩溃后一定还在（`binlog_fsync` 打开时断电也在）。binlog 每 `binlog_flush_interval_ms` 毫秒（默认 1）刷新一次，回包平均多等半个周期。没有收到回包的请求结果不确定：`asset.update` 可以用同一个 `business_id` 重试，下单重试可能重复下单。查询不等 binlog，可能看到还没写下的状态。
-- 顺序：同一个市场的下单、撤单按到达顺序执行。不同市场的订单、充值和下单可能由不同的写线程处理，不保证顺序；后一个请求依赖前一个的结果时（比如先卖 A、再用得到的钱买 B，或者先充值、再下单），要等前一个的回包再发。
+- Requests always use ids (integers) for assets and markets. The ids are configured in `assets.json` and `markets.json`, and `asset.list` and `market.list` return them.
+- Replies and output carry both ids and names: orders have `market_id` and `market`, the balance history has `asset_id` and `asset`, and trades also have the id and name of the fee asset. This makes logs and database queries easy to display. Output uses short field names (see below); replies use full names.
+- `order.depth` reads the depth snapshot. Each market updates it every `depth_interval_ms` milliseconds (default 200), and only when the order book has changed. `interval` is the price step for merging levels, for example `"10"`. If you pass the `version` from the previous reply and the order book has not changed, the reply is only `{"version", "time", "unchanged": true}`.
+- Amounts, prices and totals are always strings (`"0.001"`), read with the matching precision. A request with nonzero digits beyond the precision is refused, not truncated. Only zeros are allowed beyond the precision (with a price precision of 2, `"100.00000"` equals `"100.00"`).
+- The `change` of `asset.update` is positive or negative, and cannot be 0. Requests with the same `business` and `business_id` run only once (kept for `update_keep_days` days); a duplicate gets `repeat update`. `detail` is optional, any JSON, and is written to the balance history as is.
+- The `user_id` of an order cannot be 0. User 0 is the system user that collects fees.
+- A market order fills level by level at the counterparty's prices, until it takes the whole counterparty side or spends all the money. It never rests in the order book, and the remaining frozen amount is returned. When the counterparty side is empty, the reply is error code 16. Price protection: the order fills only up to `market_order_protect` (default 5%, can be set per market) away from the counterparty's best price, upward for a bid and downward for an ask. Beyond that it stops and returns the rest, without an error. The order's `price` is this protection price.
+- When the binlog lags by more than `binlog_max_lag` records, or the output queue reaches 80% of `message_queue`, write requests get "service busy" (error code 8) at once. Retry later. Queries are not affected.
+- The reply to a write request (place an order, cancel an order, `asset.update`) is sent only after the binlog has written that request. If you get a success reply, the result survives a process crash (and a power loss when `binlog_fsync` is on). The binlog is flushed every `binlog_flush_interval_ms` milliseconds (default 1), so a reply waits half an interval longer on average. If you get no reply, the result is unknown: you can retry `asset.update` with the same `business_id`, but retrying an order may place it twice. Queries do not wait for the binlog, and may see state that is not yet written.
+- Order of execution: orders and cancels in the same market run in arrival order. Orders in different markets, or a deposit and an order, may be handled by different writer threads, with no ordering guarantee. When a request depends on the result of an earlier one (for example, sell A, then buy B with the money; or deposit, then place an order), wait for the reply to the earlier one before you send the next.
 
-## 深度通知
+## Depth notification
 
-深度通知端口（`depth_notify`，默认 7318）用同样的 rpc 协议。连上后不用发请求，只发心跳；发来别的请求，连接会被断开。
+The depth notification port (`depth_notify`, default 7318) uses the same rpc protocol. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
 
-- 某个市场的深度快照更新后，撮合引擎发一个推送包：命令 208，类型 push（2），body 是 `[[market_id, version, time], ...]`，一个包可以有多个市场。订单簿没变的市场不通知。
-- 收到通知后按需调用 `order.depth`。回包的 `version` 等于通知里的版本，就是通知说的那一份；更大说明已经有了下一份，等下一条通知。
-- 连接跟不上（待发数据超过 `buf_limit`）会被断开。连上和重连后，先查一遍所有关心的市场，再按通知更新。
+- When a market's depth snapshot updates, the matching engine sends a push packet: command 208, type push (2), body `[[market_id, version, time], ...]`. One packet can cover several markets. Markets whose order book has not changed get no notification.
+- On a notification, call `order.depth` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, the next snapshot already exists; wait for the next notification.
+- A connection that cannot keep up (pending data above `buf_limit`) is closed. After you connect or reconnect, first query all markets you care about, then update from notifications.
 
-## 回包和输出的字段
+## Reply and output fields
 
-一笔**成交**（trade）是一个 taker 和一个 maker 之间的一次撮合，同时涉及买卖双方；订单的 **filled** 是从这张订单的角度看，它已经成交的部分。数值字段都是字符串，按资产或市场的精度写出全部小数位。
+A **trade** is one match between a taker and a maker, and involves both a buyer and a seller. The **filled** of an order is the part of that order that has traded, seen from that order. All numeric fields are strings, written with all decimal places of the asset's or market's precision.
 
-输出文件量大，字段名用缩写，三类文件里同一个缩写意思相同：`i` 自己的 id，`t` 时间，`u` 用户，`m` / `mi` 市场名 / id，`p` 价格，`q` 数量。下面的表里两种名字都列出。
+Output files are large, so they use short field names. A short name means the same thing in all three kinds of files: `i` the record's own id, `t` time, `u` user, `m` / `mi` market name / id, `p` price, `q` amount. The tables below list both names.
 
-**订单**：`order.put_limit`、`order.put_market`、`order.cancel` 的回包，`order.pending` 的 `records`，`order.pending_detail` 的回包（订单不存在时为 `null`），以及输出文件 `orders`。
+**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail` (`null` when the order does not exist), and the output file `orders`.
 
-| 回包 | `orders` 文件 | 含义 |
+| Reply | `orders` file | Meaning |
 |------|------|------|
-| `id` | `i` | 订单号 |
-| `market_id`、`market` | `mi`、`m` | 市场 |
-| `user` | `u` | 用户 |
-| `type` | `tp` | 1 限价单，2 市价单 |
-| `side` | `s` | 1 卖，2 买 |
-| `ctime`、`mtime` | `ct`、`mt` | 创建时间、最后更新时间（Unix 秒，带小数） |
-| `price`、`amount` | `p`、`q` | 下单价格、下单数量；市价单的价格是保护价（最差吃到的价格），市价买单的数量是要花的 money |
-| `left` | `l` | 还没成交的数量；市价买单是还没花的 money |
-| `frozen` | 无 | 还冻结着的资产：卖单是 stock，买单是 money。`orders` 文件里没有：订单结束时冻结已全部退回 |
-| `filled_stock`、`filled_money` | `fs`、`fm` | 累计成交的数量（stock）和成交额（money） |
-| `money_fee`、`stock_fee` | `mf`、`sf` | 累计付的手续费，按付费资产分开：卖方总是付 money；买方可用 money 够时付 money，不够时从收到的 stock 里扣 |
-| `source` | `src` | 下单时带的来源 |
+| `id` | `i` | Order id |
+| `market_id`, `market` | `mi`, `m` | Market |
+| `user` | `u` | User |
+| `type` | `tp` | 1 limit order, 2 market order |
+| `side` | `s` | 1 ask, 2 bid |
+| `ctime`, `mtime` | `ct`, `mt` | Creation time, last update time (Unix seconds, with decimals) |
+| `price`, `amount` | `p`, `q` | Order price, order amount; for a market order, the price is the protection price (the worst price it fills at); for a market bid, the amount is the money to spend |
+| `left` | `l` | Amount not yet filled; for a market bid, the money not yet spent |
+| `frozen` | none | Assets still frozen: stock for an ask, money for a bid. Not in the `orders` file: when an order ends, all of its frozen assets have been returned |
+| `filled_stock`, `filled_money` | `fs`, `fm` | Total filled amount (stock) and total filled value (money) |
+| `money_fee`, `stock_fee` | `mf`, `sf` | Total fees paid, split by the asset paid in: the seller always pays in money; the buyer pays in money when its available money is enough, otherwise the fee is taken from the stock it receives |
+| `source` | `src` | Source given when the order was placed |
 
-`orders` 文件只记录有过成交的订单，在它结束时（全部成交，或部分成交后撤单）记一次。
+The `orders` file records only orders that had trades. It records each one once, when it ends (fully filled, or cancelled after a partial fill).
 
-**成交**：输出文件 `trades`，每笔成交一行。
+**Trades**: the output file `trades`, one line per trade.
 
-| 字段 | 全名 | 含义 |
+| Field | Full name | Meaning |
 |------|------|------|
-| `i` | id | 成交号 |
-| `t` | time | 成交时间 |
-| `mi`、`m` | market_id、market | 市场 |
-| `ts` | taker_side | taker 的方向：1 卖，2 买 |
-| `p` | price | 成交价，即 maker 的价格 |
-| `q` | amount | 成交数量（stock） |
-| `mn` | money | 成交额，价格 × 数量向下截断到 money 的精度；买方付出和卖方收到的都是这个数 |
-| `ao`、`au` | ask order、ask user | 卖方的订单号和用户 |
-| `af`、`afi`、`afa` | ask fee、ask fee asset id、ask fee asset | 卖方这笔成交的手续费，和付费资产 |
-| `bo`、`bu`、`bf`、`bfi`、`bfa` | bid … | 买方的，同上 |
+| `i` | id | Trade id |
+| `t` | time | Trade time |
+| `mi`, `m` | market_id, market | Market |
+| `ts` | taker_side | Side of the taker: 1 ask, 2 bid |
+| `p` | price | Trade price, which is the maker's price |
+| `q` | amount | Trade amount (stock) |
+| `mn` | money | Trade value: price × amount, rounded down to the precision of money; the buyer pays and the seller receives exactly this value |
+| `ao`, `au` | ask order, ask user | Order id and user of the seller |
+| `af`, `afi`, `afa` | ask fee, ask fee asset id, ask fee asset | Fee of the seller for this trade, and the asset it is paid in |
+| `bo`, `bu`, `bf`, `bfi`, `bfa` | bid … | Same, for the buyer |
 
-**余额流水**：输出文件 `balances`，只在用户某个资产的总额（可用 + 冻结）变化时记录：充值、提现、成交的收付、手续费。冻结和解冻不改变总额，不记录。
+**Balance history**: the output file `balances`. It records a change only when the total (available + frozen) of one asset of a user changes: deposits, withdrawals, amounts paid and received in trades, and fees. Freezing and unfreezing do not change the total, so they are not recorded.
 
-| 字段 | 全名 | 含义 |
+| Field | Full name | Meaning |
 |------|------|------|
-| `t`、`u` | time、user | 时间、用户 |
-| `ai`、`a` | asset_id、asset | 资产 |
-| `b` | business | 业务：`asset.update` 带来的业务名（如 `deposit`），或成交产生的 `trade`、`fee` |
-| `c` | change | 变化量，有正负 |
-| `bl` | balance | 变化后的可用余额 |
-| `d` | detail | `asset.update` 时是请求里的 `detail`，原样写出，没有时不写；成交时是 `{"mi": 市场 id, "m": 市场名, "o": 订单号, "tr": 成交号}` |
+| `t`, `u` | time, user | Time, user |
+| `ai`, `a` | asset_id, asset | Asset |
+| `b` | business | Business: the business name from `asset.update` (such as `deposit`), or `trade` or `fee` from a trade |
+| `c` | change | Change, positive or negative |
+| `bl` | balance | Available balance after the change |
+| `d` | detail | For `asset.update`, the `detail` from the request, written as is, and omitted when absent; for a trade, `{"mi": market id, "m": market name, "o": order id, "tr": trade id}` |
 
-系统用户（0）的余额变化都不写流水：每笔成交的手续费都进它的账户，写下来流水量会和成交一样多，也没有下游需要；对它的 `asset.update` 同样不写。
+Balance changes of the system user (0) are never written to the history. The fee of every trade goes to its account, so writing them would make the history as large as the trades, and nothing downstream needs it. `asset.update` on it is not written either.
 
-**其他查询的回包**
+**Replies of other queries**
 
-| 命令 | 回包 |
+| Command | Reply |
 |------|------|
 | `asset.list` | `[{"name", "id", "prec"}, ...]` |
 | `market.list` | `[{"id", "name", "stock_id", "stock", "money_id", "money", "stock_prec", "money_prec", "price_prec", "amount_prec", "min_amount"}, ...]` |
-| `asset.query` | `{"资产名": {"id", "available", "frozen"}, ...}`；带了资产 id 的都列出，没有余额的为 0；不带时列出用户有余额的资产 |
+| `asset.query` | `{"asset name": {"id", "available", "frozen"}, ...}`; every asset id given is listed, with 0 when there is no balance; with no asset ids, it lists the assets where the user has a balance |
 | `asset.update` | `"success"` |
-| `order.depth` | `{"version", "time", "asks": [[价格, 数量], ...], "bids": [...]}`；带的 `version` 没变时是 `{"version", "time", "unchanged": true}` |
-| `order.pending` | `{"offset", "limit", "total", "records": [订单, ...]}`，新订单在前；所有市场时按订单号跨市场排，`total` 是各市场之和 |
-| `market.status` | `{"id", "name", "status": "normal" 或 "suspended", "last", "ask", "bid", "orders"}`；`last` 是最新成交价，没有成交时为 0；`ask`、`bid` 是买一卖一价，没有挂单时为 `null`；`orders` 是挂单数 |
+| `order.depth` | `{"version", "time", "asks": [[price, amount], ...], "bids": [...]}`; when the given `version` has not changed, it is `{"version", "time", "unchanged": true}` |
+| `order.pending` | `{"offset", "limit", "total", "records": [order, ...]}`, newest orders first; for all markets, orders are sorted by order id across markets, and `total` is the sum over the markets |
+| `market.status` | `{"id", "name", "status": "normal" or "suspended", "last", "ask", "bid", "orders"}`; `last` is the latest trade price, 0 when there are no trades; `ask` and `bid` are the best ask and best bid prices, `null` when there are no resting orders; `orders` is the number of resting orders |
 
 ## cli
 
-`telnet 127.0.0.1 7317` 或 `nc`：
+`telnet 127.0.0.1 7317` or `nc`:
 
-| 命令 | 作用 |
+| Command | Purpose |
 |------|------|
-| `status` | 用户数、挂单数、binlog 序号、队列长度、深度快照数和通知连接数、binlog 落后的记录数、输出队列的用量、因此拒绝的写请求数、丢弃的输出事件 |
-| `market` / `market suspend <id 或名字>` / `market resume <id 或名字>` | 查看、暂停、恢复市场 |
-| `fee reload` / `fee show <user_id>` | 重新加载 fee.json、查看用户的费率 |
-| `snapshot` | 立即做一次快照 |
-| `log <levels>` | 调整日志级别 |
+| `status` | Number of users, number of resting orders, binlog sequence number, queue lengths, number of depth snapshots and notification connections, binlog lag in records, output queue usage, write requests refused because of these, dropped output events |
+| `market` / `market suspend <id or name>` / `market resume <id or name>` | View, suspend, resume markets |
+| `fee reload` / `fee show <user_id>` | Reload fee.json, show the fee rates of a user |
+| `snapshot` | Take a snapshot now |
+| `log <levels>` | Change the log levels |
 
-## 测试
+## Tests
 
 ```
 cd ../test
-python3 me_test.py ../matchengine/matchengine         # 功能测试：结算、手续费、重启恢复、kill -9 恢复
-make                                                  # 编译压测程序 me_bench（基于 asnw）
-python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # 崩溃测试：压测中 kill -9、截断 binlog，检查守恒、冻结，以及收到回包的下单和撤单都还在
-./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000   # 压测：闭环，测吞吐上限
-./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 10 -d 5000   # 压测：固定速率，测这个负载下的延迟
-./me_bench --help                                     # 全部参数
+python3 me_test.py ../matchengine/matchengine         # functional test: settlement, fees, restart recovery, kill -9 recovery
+make                                                  # build the benchmark tool me_bench (based on asnw)
+python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # crash test: kill -9 during a benchmark, truncate the binlog, check conservation, frozen balances, and that orders and cancels that got a reply still exist
+./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 10 -d 5000   # benchmark: closed loop, measures the throughput limit
+./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 10 -d 5000   # benchmark: fixed rate, measures the latency at this load
+./me_bench --help                                     # all parameters
 ```
 
-压测程序的常用参数：
+Common parameters of the benchmark tool:
 
-| 参数 | 含义 | 默认 |
+| Parameter | Meaning | Default |
 |------|------|------|
-| `-h` / `--host`、`-p` / `--port` | 服务器地址和 rpc 端口 | 127.0.0.1、7316 |
-| `-c` / `--connections`、`-t` / `--threads` | 连接数，连接分布到几个线程 | 4，连接数和 4 取小 |
-| `-s` / `--seconds`、`-W` / `--warmup` | 统计的秒数，开始统计前的预热秒数 | 10，有 `-d` 时预热 2 秒 |
-| `-w` / `--window` | 每个连接同时在途的请求数；有 `-r` 时是上限 | 100 |
-| `-r` / `--rate` | 固定速率，所有连接合计每秒发出的请求数；0 表示闭环 | 0 |
-| `-u` / `--users` | 用户数，压测前先给每个用户充值 | 10000 |
-| `-x` / `--cross` | 吃单比例（百分比）；-1 表示价格在中间价附近随机，约一半成交 | -1 |
-| `-m` / `--markets` | 市场数；第 5 个起是前 4 个的编号副本（BTCUSDT4、ETHUSDT5 ……），服务端要配置同名市场 | 1 |
-| `-d` / `--depth`、`-D` / `--depth-other` | 每个市场每个方向维持的挂单数（靠撤单维持），后者用于第一个市场以外的市场 | 0（不撤单） |
-| `-H` / `--hot` | 第一个市场（BTCUSDT）占订单的百分比，其余平均分 | -1（全部平均） |
-| `-Z` / `--zipf` | 订单按 Zipf 分布到各市场：第 k 个市场（从 0 起）的份额与 1/(k+1)^S 成正比；挂单量按同样的权重从 `-d`（第一个市场）递减到 `-D`。设了它就不用 `-H` | 0（不用） |
-| `-S` / `--sweep` | 吃单的数量放大倍数，模拟大单一次吃掉多档 | 1 |
-| `-C` / `--checksum` | 发请求带 crc32 校验和 | 不带 |
+| `-h` / `--host`, `-p` / `--port` | Server address and rpc port | 127.0.0.1, 7316 |
+| `-c` / `--connections`, `-t` / `--threads` | Number of connections, number of threads the connections are spread over | 4, the smaller of the connection count and 4 |
+| `-s` / `--seconds`, `-W` / `--warmup` | Seconds to measure, warmup seconds before measuring starts | 10, 2 seconds of warmup with `-d` |
+| `-w` / `--window` | Requests in flight per connection at the same time; with `-r`, the upper limit | 100 |
+| `-r` / `--rate` | Fixed rate: requests per second sent by all connections combined; 0 means closed loop | 0 |
+| `-u` / `--users` | Number of users; each user gets a deposit before the benchmark | 10000 |
+| `-x` / `--cross` | Taker ratio (percent); -1 means random prices near the mid price, about half of them fill | -1 |
+| `-m` / `--markets` | Number of markets; from the 5th on, they are numbered copies of the first 4 (BTCUSDT4, ETHUSDT5, ...), and the server must configure markets with the same names | 1 |
+| `-d` / `--depth`, `-D` / `--depth-other` | Resting orders kept per side in each market (kept by cancelling orders); the latter is for markets other than the first | 0 (no cancels) |
+| `-H` / `--hot` | Percent of orders for the first market (BTCUSDT); the rest are split evenly | -1 (all even) |
+| `-Z` / `--zipf` | Spread orders over markets with a Zipf distribution: the share of market k (from 0) is proportional to 1/(k+1)^S; resting order counts decrease with the same weights from `-d` (first market) to `-D`. With this set, `-H` is not needed | 0 (off) |
+| `-S` / `--sweep` | Multiplier for taker order amounts, to simulate large orders that take several levels at once | 1 |
+| `-C` / `--checksum` | Send requests with a crc32 checksum | Off |
 
-压测有两种方式：
+The benchmark has two modes:
 
-- **闭环（默认）：** 每个连接始终保持 `-w` 个请求在途，收到一个回包就发下一个请求。测的是吞吐上限，但这时的延迟是排队时间，约等于在途请求总数除以吞吐。
-- **固定速率（`-r`）：** 请求按固定间隔到点，每个线程负责一份，到点的请求从本线程里在途不满 `-w` 的连接发出。延迟从请求到点的时刻算起，客户端里的等待也计入（所有连接都满了，或者线程来不及发），测的是服务端在这个负载下的延迟。线程用 timerfd 在下一个请求到点时醒来，既不空转占 CPU，也不受 epoll 只能按毫秒睡眠的影响。实际速率低于目标的 95% 时，结果里会提示没有跑到目标速率，这时的延迟又变成了排队时间。
+- **Closed loop (default):** each connection always keeps `-w` requests in flight, and sends the next request when it gets a reply. This measures the throughput limit, but the latency is then queuing time, about the total requests in flight divided by the throughput.
+- **Fixed rate (`-r`):** requests become due at fixed intervals. Each thread handles a share, and sends each due request from one of its connections with fewer than `-w` requests in flight. Latency counts from the moment the request is due, so waiting in the client counts too (all connections are full, or the thread cannot send in time). This measures the server's latency at this load. A thread uses timerfd to wake up when the next request is due, so it neither spins on the CPU nor depends on epoll's millisecond sleep. When the actual rate is below 95% of the target, the result says the target rate was not reached; the latency is then queuing time again.
 
-撮合引擎的回包默认不带校验和（配置 `rpc_checksum`），压测程序的请求默认也不带，两边都不用算 crc32。压测程序是事件循环，每一轮比旧版多一次 `epoll_wait`，在和撮合引擎共用的机器上会多占一些 CPU，最好放在另一台机器上跑。
+By default the matching engine's replies carry no checksum (config `rpc_checksum`), and the benchmark tool's requests carry none either, so neither side computes crc32. The benchmark tool is an event loop and makes one more `epoll_wait` per round than the old version, so on a machine shared with the matching engine it takes some more CPU. It is best to run it on another machine.
