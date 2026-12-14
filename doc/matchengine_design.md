@@ -39,8 +39,10 @@ exchange_server/
 │   ├── ut_skiplist.c/.h    skip list, used by the order book
 │   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
 │   ├── ut_rpc*.c/.h        rpc protocol, server, client (the rpc/ directory of haipome/asnw)
-│   └── ...                 dict, list, JSON, log, config, pack, crc32, crash signal handling
+│   ├── ...                 dict, list, JSON, log, config, pack, crc32, crash signal handling
+│   └── test/               tests of utils
 ├── matchengine/
+│   ├── README.md           usage: build, run, rpc, fields, cli, tests
 │   ├── config.json         main config
 │   ├── assets.json         assets
 │   ├── markets.json        markets
@@ -63,6 +65,7 @@ exchange_server/
 │   └── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
 ├── test/
 │   ├── me_test.py          functional test, including restart recovery and kill -9 recovery
+│   ├── me_client.py        rpc client used by the two tests
 │   ├── me_crash_test.py    crash test: kill -9 during the benchmark, truncate the binlog, check asset conservation, frozen amounts, and that orders and cancels that got a reply survive
 │   └── me_bench.c          benchmark tool
 └── doc/
@@ -128,26 +131,26 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 
 | Field | Meaning |
 |---|---|
-| `svr.thread_count` | Number of IO threads |
+| `svr.thread_count` | Number of IO threads, at least 1 |
 | `writer_num`, `reader_num` | Number of shared writers and number of readers, each 1 to 256. The total number of writer threads is the number of dedicated markets plus `writer_num`, at most 256 (section 4) |
 | `worker_queue` | Task queue size in bytes for each writer thread and reader thread (like `worker_spin_us`, shared by writers and readers) |
-| `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately |
-| `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately |
+| `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 10000 |
+| `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 1000000 |
 | `rpc_checksum` | Whether replies carry a crc32. Requests that carry a crc32 are still verified; requests without one are not |
 | `depth_interval_ms` | Depth snapshot interval for each market, 20 to 10000, must be a multiple of 10 (section 13) |
 | `depth_max_orders` | Maximum number of orders per side used to build a snapshot, default 1000, 100 to 1000000. Building a snapshot walks these orders under the market read lock; the larger the value, the more it slows matching |
 | `depth_notify` | Depth notification service: listen address and so on, same as `svr`; `thread_count` cannot be set, `buf_limit` is at least 1 |
 | `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config |
 | `default_taker_fee`, `default_maker_fee` | Default fee rates |
-| `market_order_protect` | How far from the best opposite price a market order may fill at most, default 0.05 (5%), between 0 and 1, exclusive; a market can set its own value in `markets.json` (section 7.1.1) |
+| `market_order_protect` | How far from the best opposite price a market order may fill at most, default 0.05 (5%), between 0 and 1, exclusive, at most 4 decimal places; a market can set its own value in `markets.json` (section 7.1.1) |
 | `data_dir` | Data directory: `binlog/`, `snapshot/`, and `message/` unless `message_dir` is set |
 | `message_dir` | Optional: directory of the output files, default `data_dir/message` |
 | `binlog_flush_interval_ms` | How often the binlog is flushed, in milliseconds, 1 to 1000, default 1. The reply to a write request is sent only after the binlog is written, which adds half an interval of waiting on average (section 9) |
 | `binlog_fsync` | Whether to `fdatasync` after each binlog write |
 | `binlog_file_size` | When a binlog file reaches this size, start a new file |
-| `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds; keep the latest this many (section 10) |
-| `update_keep_days` | How many days to remember business ids |
-| `message_keep_days` | How many days to keep output files |
+| `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds (at least 10); keep the latest this many (at least 1) (section 10) |
+| `update_keep_days` | How many days to remember business ids, at least 1 |
+| `message_keep_days` | How many days to keep output files, at least 1 |
 | `binlog_max_lag` | When more than this many records are allocated but not yet written to the binlog file, refuse write requests (busy); default 1 million, at least 100 |
 | `message_queue` | Size of the output thread queue in bytes, default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
 
@@ -179,7 +182,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 ]
 ```
 
-**fee.json**: the special fee table. Users not in the table use the default fee rates.
+**fee.json**: the special fee table. Users not in the table use the default fee rates. A missing file is an empty table; a `user_id` that appears twice is an error.
 
 ```json
 [
@@ -471,7 +474,7 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 | Business id | user_id, asset id, business name, business id, time |
 | Global | Order id and trade id counters |
 
-- Each record carries a global sequence number, allocated while holding the corresponding balance lock or market lock.
+- Each record carries a global sequence number, allocated while holding the lock of what it records: the balance lock, the market lock, or the business id entry lock (with the balance lock). The counters record is written by the writer at the flush task, under no lock.
 - Within one hold of a balance lock, multiple changes to the same asset produce only one record with the final value, written when the lock is released.
 - The order id and trade id counters are recorded only when they change, so the binlog does not grow while idle.
 
