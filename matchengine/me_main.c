@@ -29,6 +29,7 @@
 # include "me_funds.h"
 # include "me_market.h"
 # include "me_message.h"
+# include "me_order.h"
 # include "me_server.h"
 # include "me_snapshot.h"
 # include "me_writer.h"
@@ -142,6 +143,8 @@ int main(int argc, char *argv[])
         return fail("fees: see stderr");
     if (init_balance() < 0)
         return fail("balances: out of memory");
+    if (init_order() < 0)
+        return fail("orders: out of memory");
     if (init_funds() < 0)
         return fail("business ids: out of memory");
     nw_loop_init();

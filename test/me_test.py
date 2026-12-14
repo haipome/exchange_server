@@ -131,6 +131,7 @@ def state(c, users, assets, markets):
         s[("b", u)] = c.call(CMD_ASSET_QUERY, u, *[A[a] for a in assets])
         for m in markets:
             s[("o", u, m)] = c.call(CMD_ORDER_PENDING, u, M[m], 0, 100)["records"]
+        s[("o", u)] = c.call(CMD_ORDER_PENDING, u, 0, 0, 100)    # every market
     for m in markets:
         d = c.call(CMD_ORDER_DEPTH, M[m], 50)
         s[("d", m)] = (d["asks"], d["bids"])     # not the version and time: they change on a restart
@@ -205,6 +206,7 @@ def test_basic(c, n, eng):
     test_notify(c, n)
     test_market(c)
     test_max(c)
+    test_pending_all(c)
 
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
@@ -372,6 +374,53 @@ def test_max(c):
     c.call(CMD_ORDER_CANCEL, 41, btc, bids[1])
 
 
+def test_pending_all(c):
+    """order.pending with market 0: the orders of a user in every market,
+    newest first; a market leaves the list with the last order there"""
+    c.call(CMD_ASSET_UPDATE, 50, A["USDT"], "deposit", 50, "10000", None)
+    puts = [("BTCUSDT", "0.001", "1000"), ("ETHUSDT", "0.01", "100"),
+            ("BTCUSDT", "0.001", "1001"), ("BNBUSDT", "0.01", "10")]
+    ids = [c.call(CMD_ORDER_PUT_LIMIT, 50, M[m], BID, a, p, "test")["id"] for m, a, p in puts]
+    p = c.call(CMD_ORDER_PENDING, 50, 0, 0, 10)
+    check(p["total"] == 4 and [o["id"] for o in p["records"]] == ids[::-1], f"pending of every market {p}")
+    check([o["market"] for o in p["records"]] == ["BNBUSDT", "BTCUSDT", "ETHUSDT", "BTCUSDT"], "their markets")
+    p = c.call(CMD_ORDER_PENDING, 50, 0, 1, 2)
+    check(p["total"] == 4 and [o["id"] for o in p["records"]] == [ids[2], ids[1]], f"a page of them {p}")
+    p = c.call(CMD_ORDER_PENDING, 50, 0, 4, 10)
+    check(p["total"] == 4 and p["records"] == [], f"past the end {p}")
+
+    # the last order in ETHUSDT goes: so does the market
+    c.call(CMD_ORDER_CANCEL, 50, M["ETHUSDT"], ids[1])
+    p = c.call(CMD_ORDER_PENDING, 50, 0, 0, 10)
+    check([o["id"] for o in p["records"]] == [ids[3], ids[2], ids[0]], f"after a cancel {p}")
+    for (m, _, _), i in zip(puts, ids):
+        if i != ids[1]:
+            c.call(CMD_ORDER_CANCEL, 50, M[m], i)
+    p = c.call(CMD_ORDER_PENDING, 50, 0, 0, 10)
+    check(p["total"] == 0 and p["records"] == [], f"none left {p}")
+    check(c.call(CMD_ORDER_PENDING, 51, 0, 0, 10)["total"] == 0, "a user that never had orders")
+    try:
+        c.call(CMD_ORDER_PENDING, 50, 999, 0, 10)
+        check(False, "an unknown market")
+    except RpcError as e:
+        check(e.code == 1, f"unknown market: code {e.code}")
+
+
+def check_pending_all(c, users):
+    """the orders of every market of a user are those of each market, merged
+    by id, newest first"""
+    for u in users:
+        merged = []
+        total = 0
+        for m in M.values():
+            p = c.call(CMD_ORDER_PENDING, u, m, 0, 100)
+            merged += p["records"]
+            total += p["total"]
+        merged.sort(key=lambda o: o["id"], reverse=True)
+        p = c.call(CMD_ORDER_PENDING, u, 0, 0, 100)
+        check(p["total"] == total and p["records"] == merged[:100], f"pending of every market of user {u}")
+
+
 def test_notify(c, n):
     """a change of a book is told once, in the next interval, with the
     version the depth then has; nothing is told while nothing changes"""
@@ -475,6 +524,7 @@ def main():
 
     users = list(range(100, 110))
     test_random(c, users, 3000)
+    check_pending_all(c, users)
     t = totals(c, [1, 2, 3, 20, 21, 22, 40, 41] + users)       # 20 to 22: test_market; 40, 41: test_max
     want = {"BTC": D(100) * len(users) + D(10) + D(200000),
             "USDT": D(1000000) * len(users) + D(105000) + D(100000) + D(20000000000),
@@ -493,6 +543,7 @@ def main():
     eng.start()
     c = Client("127.0.0.1", PORT)
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGTERM and start")
+    check_pending_all(c, all_users)
 
     # 2. a snapshot, more orders, killed: what was written comes back
     print(eng.cli("snapshot").strip())
@@ -505,6 +556,7 @@ def main():
     eng.start()
     c = Client("127.0.0.1", PORT)
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGKILL and start")
+    check_pending_all(c, all_users)
     check_snapshot_split(work)
     print(eng.cli("status").strip())
     c.close()

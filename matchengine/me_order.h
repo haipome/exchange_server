@@ -35,6 +35,8 @@ typedef struct order_t {
 extern uint64_t order_id_last;
 extern uint64_t trade_id_last;
 
+/* the markets each user has orders in, for order_pending_all */
+int init_order(void);
 /* the book of a market */
 int order_init_market(market_t *m);
 
@@ -66,6 +68,11 @@ const order_t *order_get(market_t *m, uint64_t order_id);
 
 /* the orders of a user in a market, newest first, from offset on */
 size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total);
+/* the orders of a user in every market, newest first, from offset on, *count
+ * of them; *total in all. It takes the read locks of the markets the user
+ * has orders in, all at once: the result is of one moment. -1 if memory
+ * ran out */
+int order_pending_all(uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *count, size_t *total);
 
 /*
  * Restore, from a snapshot and the binlog: put an order in its book, or

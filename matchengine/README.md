@@ -46,7 +46,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `order.put_market` | 202 | `user_id, market_id, side (1 卖 2 买), amount[, source[, option]]`；卖单的 `amount` 是要卖的 stock，买单的是要花的 money |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
 | `order.depth` | 205 | `market_id, limit (1 到 1000)[, interval[, version]]` |
-| `order.pending` | 206 | `user_id, market_id, offset, limit (1 到 100)` |
+| `order.pending` | 206 | `user_id, market_id, offset, limit (1 到 100)`；`market_id` 为 0 时是所有市场的挂单 |
 | `order.pending_detail` | 207 | `market_id, order_id` |
 | `market.list` | 301 | — |
 | `market.status` | 303 | `market_id` |
@@ -130,7 +130,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `asset.query` | `{"资产名": {"id", "available", "frozen"}, ...}`；带了资产 id 的都列出，没有余额的为 0；不带时列出用户有余额的资产 |
 | `asset.update` | `"success"` |
 | `order.depth` | `{"version", "time", "asks": [[价格, 数量], ...], "bids": [...]}`；带的 `version` 没变时是 `{"version", "time", "unchanged": true}` |
-| `order.pending` | `{"offset", "limit", "total", "records": [订单, ...]}`，新订单在前 |
+| `order.pending` | `{"offset", "limit", "total", "records": [订单, ...]}`，新订单在前；所有市场时按订单号跨市场排，`total` 是各市场之和 |
 | `market.status` | `{"id", "name", "status": "normal" 或 "suspended", "last", "ask", "bid", "orders"}`；`last` 是最新成交价，没有成交时为 0；`ask`、`bid` 是买一卖一价，没有挂单时为 `null`；`orders` 是挂单数 |
 
 ## cli

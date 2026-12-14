@@ -163,24 +163,30 @@ static void do_depth(const me_task *task)
 static void do_pending(const me_task *task)
 {
     order_t orders[ME_PENDING_LIMIT_MAX];
+    size_t count;
     size_t total;
     size_t offset = (size_t)task->pending.offset;
     size_t limit = (size_t)task->pending.limit;
-    market_lock_read(task->market);
-    size_t n = order_pending(task->market, task->user_id, offset, limit, orders, &total);
-    market_unlock(task->market);
+    if (task->market) {
+        market_lock_read(task->market);
+        count = order_pending(task->market, task->user_id, offset, limit, orders, &total);
+        market_unlock(task->market);
+    } else if (order_pending_all(task->user_id, offset, limit, orders, &count, &total) < 0) {
+        reply_error(task, ERR_INTERNAL);
+        return;
+    }
 
-    json_writer *w = reply_begin();
-    json_begin_obj(w);
-    json_add_uint(w, "offset", task->pending.offset);
-    json_add_uint(w, "limit", task->pending.limit);
-    json_add_uint(w, "total", total);
-    json_add_arr(w, "records");
-    for (size_t i = 0; i < n; i++)
-        write_order(w, &orders[i], true);
-    json_end_arr(w);
-    json_end_obj(w);
-    reply_end(task, w);
+    json_writer *json = reply_begin();
+    json_begin_obj(json);
+    json_add_uint(json, "offset", task->pending.offset);
+    json_add_uint(json, "limit", task->pending.limit);
+    json_add_uint(json, "total", total);
+    json_add_arr(json, "records");
+    for (size_t i = 0; i < count; i++)
+        write_order(json, &orders[i], true);
+    json_end_arr(json);
+    json_end_obj(json);
+    reply_end(task, json);
 }
 
 static void do_order_detail(const me_task *task)

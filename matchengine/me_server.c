@@ -605,10 +605,17 @@ static int check_pending(const json_val *params, me_task *task)
     if (get_uint32(params, 0, &task->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
 
-    /* market_id */
-    task->market = get_market(params, 1);
-    if (task->market == NULL)
+    /* market_id: 0 for every market */
+    uint32_t market_id;
+    if (get_uint32(params, 1, &market_id) < 0)
         return ERR_INVALID_ARGUMENT;
+    if (market_id == 0) {
+        task->market = NULL;
+    } else {
+        task->market = market_get_id(market_id);
+        if (task->market == NULL)
+            return ERR_INVALID_ARGUMENT;
+    }
 
     /* offset: the orders to skip, newest first */
     if (json_arr_get_uint(params, 2, &task->pending.offset) < 0)

@@ -13,6 +13,7 @@
 # include "me_fee.h"
 # include "me_message.h"
 # include "ut_misc.h"
+# include "ut_dict_mt.h"
 # include "ut_log.h"
 
 /* how a trade changes a balance, see settle */
@@ -39,8 +40,28 @@ typedef struct trade_info {
     const asset_t *bid_fee_asset;
 } trade_info;
 
+/*
+ * The markets a user has orders in, sorted by market id. It changes only
+ * when the user's first order goes into a market or its last one leaves,
+ * under the write lock of that market. Kept when it is empty: a user who
+ * has traded comes back, and the table lock is not taken each time.
+ */
+typedef struct user_markets {
+    size_t     count;
+    size_t     cap;
+    market_t **list;
+} user_markets;
+
+/* a market in order_pending_all: the orders of the user there, newest first */
+typedef struct pending_cursor {
+    skiplist_iter  iter;
+    const order_t *head;        /* the newest one not taken yet, NULL when none */
+} pending_cursor;
+
 uint64_t order_id_last;
 uint64_t trade_id_last;
+
+static dict_mt_t *dict_user_markets;    /* user_id -> user_markets */
 
 /*
  * The book.
@@ -87,6 +108,124 @@ static void skiplist_free(void *val)
     skiplist_release(val);
 }
 
+/*
+ * The markets of the users. Their entry lock is taken by a writer with the
+ * write lock of a market, and by a reader with no market lock; with it held,
+ * no other lock is taken.
+ */
+
+static void user_markets_free(void *val)
+{
+    user_markets *markets = val;
+    free(markets->list);
+    free(markets);
+}
+
+int init_order(void)
+{
+    dict_types type = { u64_hash, ptr_compare, NULL, NULL, NULL, user_markets_free };
+    dict_user_markets = dict_mt_create(&type, 1 << 16);
+    if (dict_user_markets == NULL)
+        return -1;
+    return 0;
+}
+
+/* the entry of a user, write locked; made if it is not there. NULL if
+ * memory ran out */
+static dict_mt_entry *user_markets_lock(uint32_t user_id)
+{
+    void *key = (void *)(uintptr_t)user_id;
+    dict_mt_entry *entry = dict_mt_get_wlock(dict_user_markets, key);
+    if (entry)
+        return entry;
+
+    /* made outside the lock: another thread may add the user first */
+    user_markets *markets = calloc(1, sizeof(user_markets));
+    if (markets == NULL)
+        return NULL;
+    bool exist;
+    entry = dict_mt_add_wlock(dict_user_markets, key, markets, &exist);
+    if (entry == NULL || exist)
+        free(markets);
+    return entry;
+}
+
+/* the first order of the user in the market. -1 if memory ran out */
+static int user_markets_add(market_t *market, uint32_t user_id)
+{
+    dict_mt_entry *entry = user_markets_lock(user_id);
+    if (entry == NULL)
+        return -1;
+    user_markets *markets = entry->val;
+    if (markets->count == markets->cap) {
+        size_t cap = markets->cap ? markets->cap * 2 : 4;
+        market_t **list = realloc(markets->list, cap * sizeof(market_t *));
+        if (list == NULL) {
+            dict_mt_restore(dict_user_markets, entry);
+            return -1;
+        }
+        markets->list = list;
+        markets->cap = cap;
+    }
+
+    /* kept sorted by id: a reader takes the locks of the markets in that order */
+    size_t pos = markets->count;
+    while (pos > 0 && markets->list[pos - 1]->id > market->id) {
+        markets->list[pos] = markets->list[pos - 1];
+        pos--;
+    }
+    markets->list[pos] = market;
+    markets->count++;
+    dict_mt_restore(dict_user_markets, entry);
+    return 0;
+}
+
+/* the last order of the user in the market is gone */
+static void user_markets_remove(market_t *market, uint32_t user_id)
+{
+    dict_mt_entry *entry = dict_mt_get_wlock(dict_user_markets, (void *)(uintptr_t)user_id);
+    if (entry == NULL)
+        return;
+    user_markets *markets = entry->val;
+    size_t pos = 0;
+    while (pos < markets->count && markets->list[pos] != market)
+        pos++;
+    if (pos < markets->count) {
+        memmove(&markets->list[pos], &markets->list[pos + 1], (markets->count - pos - 1) * sizeof(market_t *));
+        markets->count--;
+    }
+    if (markets->count == 0) {
+        free(markets->list);
+        markets->list = NULL;
+        markets->cap = 0;
+    }
+    dict_mt_restore(dict_user_markets, entry);
+}
+
+/* the markets of the user, copied into *copy (malloc'ed), *count of them;
+ * *copy NULL if it has none. -1 if memory ran out */
+static int user_markets_copy(uint32_t user_id, market_t ***copy, size_t *count)
+{
+    *copy = NULL;
+    *count = 0;
+    dict_mt_entry *entry = dict_mt_get_rlock(dict_user_markets, (void *)(uintptr_t)user_id);
+    if (entry == NULL)
+        return 0;
+    const user_markets *markets = entry->val;
+    int ret = 0;
+    if (markets->count > 0) {
+        *copy = malloc(markets->count * sizeof(market_t *));
+        if (*copy) {
+            memcpy(*copy, markets->list, markets->count * sizeof(market_t *));
+            *count = markets->count;
+        } else {
+            ret = -1;
+        }
+    }
+    dict_mt_restore(dict_user_markets, entry);
+    return ret;
+}
+
 int order_init_market(market_t *market)
 {
     skiplist_type ask = { NULL, NULL, ask_compare };
@@ -114,11 +253,14 @@ static void book_changed(market_t *m)
     __atomic_add_fetch(&m->book_version, 1, __ATOMIC_RELEASE);
 }
 
-/* the list of the orders of a user in the market, if it is empty: away */
-static void drop_empty_list(market_t *m, void *uid, dict_entry *e)
+/* the list of the orders of a user in the market, if it is empty: away, and
+ * the market from the markets of the user */
+static void drop_empty_list(market_t *market, void *uid, dict_entry *entry)
 {
-    if (skiplist_len((skiplist_t *)e->val) == 0)
-        dict_delete(m->user_orders, uid);
+    if (skiplist_len((skiplist_t *)entry->val) > 0)
+        return;
+    dict_delete(market->user_orders, uid);
+    user_markets_remove(market, (uint32_t)(uintptr_t)uid);
 }
 
 static int book_insert(market_t *market, order_t *order)
@@ -134,6 +276,11 @@ static int book_insert(market_t *market, order_t *order)
         entry = dict_add(market->user_orders, uid, list);
         if (entry == NULL) {
             skiplist_release(list);
+            return -1;
+        }
+        /* the first order of the user here */
+        if (user_markets_add(market, order->user_id) < 0) {
+            dict_delete(market->user_orders, uid);
             return -1;
         }
     }
@@ -714,6 +861,81 @@ size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit,
         n++;
     }
     return n;
+}
+
+/* the cursor whose next order is the newest of all, or -1 when all are done */
+static int newest_cursor(const pending_cursor *cursors, size_t count)
+{
+    int newest = -1;
+    for (size_t i = 0; i < count; i++) {
+        if (cursors[i].head == NULL)
+            continue;
+        if (newest < 0 || cursors[i].head->id > cursors[newest].head->id)
+            newest = (int)i;
+    }
+    return newest;
+}
+
+static void cursor_advance(pending_cursor *cursor)
+{
+    skiplist_node *node = skiplist_next(&cursor->iter);
+    if (node)
+        cursor->head = node->value;
+    else
+        cursor->head = NULL;
+}
+
+int order_pending_all(uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *count, size_t *total)
+{
+    *count = 0;
+    *total = 0;
+    market_t **markets;
+    size_t nmarkets;
+    if (user_markets_copy(user_id, &markets, &nmarkets) < 0)
+        return -1;
+    if (nmarkets == 0)
+        return 0;
+    pending_cursor *cursors = calloc(nmarkets, sizeof(pending_cursor));
+    if (cursors == NULL) {
+        free(markets);
+        return -1;
+    }
+
+    /* by market id: two readers that both wait for a market can't hold
+     * each other's, and a writer holds one market at a time */
+    for (size_t i = 0; i < nmarkets; i++)
+        market_lock_read(markets[i]);
+    for (size_t i = 0; i < nmarkets; i++) {
+        /* gone since the copy: it has no orders of the user now */
+        dict_entry *entry = dict_find(markets[i]->user_orders, (void *)(uintptr_t)user_id);
+        if (entry == NULL)
+            continue;
+        *total += skiplist_len((skiplist_t *)entry->val);
+        skiplist_iter_init(&cursors[i].iter, entry->val);
+        cursor_advance(&cursors[i]);
+    }
+
+    /* merged newest first: order ids are given in the order orders come */
+    size_t skipped = 0;
+    while (*count < limit) {
+        int newest = newest_cursor(cursors, nmarkets);
+        if (newest < 0)
+            break;
+        const order_t *order = cursors[newest].head;
+        cursor_advance(&cursors[newest]);
+        if (skipped < offset) {
+            skipped++;
+            continue;
+        }
+        out[*count] = *order;
+        (*count)++;
+    }
+
+    for (size_t i = nmarkets; i > 0; i--)
+        market_unlock(markets[i - 1]);
+    free(cursors);
+    free(markets);
+    return 0;
 }
 
 int order_restore(const order_t *order)
