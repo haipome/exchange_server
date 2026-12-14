@@ -1,6 +1,6 @@
 /*
- * The order books: limit orders, matching, settlement, and the queries of
- * a book. See doc/matchengine_design.md, 7.
+ * The order books: limit and market orders, matching, settlement, and the
+ * queries of a book. See doc/matchengine_design.md, 7.
  */
 
 # ifndef _ME_ORDER_H_
@@ -20,7 +20,7 @@ typedef struct order_t {
     uint32_t    option;         /* not used yet */
     double      create_time;
     double      update_time;
-    dec_t       price;          /* price_prec; of a market order: the worst it takes */
+    dec_t       price;          /* price_prec; of a market order: the worst price it takes */
     dec_t       amount;         /* amount_prec; of a market bid: the money to spend, money prec */
     dec_t       left;           /* as amount */
     dec_t       frozen;         /* ask: of stock, bid: of money, in its prec */
@@ -39,20 +39,24 @@ extern uint64_t trade_id_last;
 int order_init_market(market_t *m);
 
 /*
- * With the write lock of the market, in a writer thread. amount and price
- * are checked already (scale, minimum, maximum). Return 0 and the order as
- * it is after matching in *result, or an ERR_xxx code.
+ * Changes, with the write lock of the market, in a writer thread; what they
+ * are given is checked already (scale, minimum, maximum). Each returns 0
+ * and the order as it is after it in *result, or an ERR_ code.
  */
+
+/* a limit order: matched up to its price, the rest in the book */
 int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
         const char *source, uint32_t option, order_t *result);
 /* a market order: an ask sells amount of the stock (amount_prec), a bid
  * spends amount of the money (its prec), at the prices of the other side,
- * best first, as far as that side goes and no further than m->protect from
- * its best price (the order's price says how far); what is left is given
- * back. It is never in the book. ERR_NO_LIQUIDITY if the other side is
- * empty */
+ * best first, as far as that side goes and no worse than m->protect from
+ * its best price now: that worst price is the price of the order. What is
+ * left is given back; it is never in the book. ERR_NO_LIQUIDITY if the
+ * other side is empty */
 int order_put_market(market_t *m, uint32_t user_id, uint32_t side, dec_t amount,
         const char *source, uint32_t option, order_t *result);
+/* an order of the user out of the book, what it froze given back;
+ * ERR_ORDER_NOT_FOUND, ERR_USER_NOT_MATCH */
 int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result);
 
 /*

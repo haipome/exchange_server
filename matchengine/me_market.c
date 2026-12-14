@@ -97,7 +97,7 @@ static int load_one(const json_val *node, market_t *m, size_t i)
     }
     char where[MARKET_NAME_MAX_LEN + 64];
     snprintf(where, sizeof(where), "markets: %s.market_order_protect", m->name);
-    if (check_protect(where, m->protect) < 0)
+    if (config_check_protect(where, m->protect) < 0)
         goto out;
     if (dec_sign(m->min_amount) <= 0) {
         fprintf(stderr, "markets: %s: min_amount must be > 0\n", m->name);
@@ -180,11 +180,19 @@ int init_market(const char *path)
     }
     count = json_arr_size(root);
     markets = calloc(count, sizeof(market_t));
+    if (markets == NULL) {
+        fprintf(stderr, "markets: out of memory\n");
+        goto out;
+    }
     dict_types type = { str_hash, str_compare, NULL, NULL, NULL, NULL };
     by_name = dict_create(&type, (uint32_t)count);
+    if (by_name == NULL) {
+        fprintf(stderr, "markets: out of memory\n");
+        goto out;
+    }
     dict_types type_id = { id_hash, id_compare, NULL, NULL, NULL, NULL };
     by_id = dict_create(&type_id, (uint32_t)count);
-    if (markets == NULL || by_name == NULL || by_id == NULL) {
+    if (by_id == NULL) {
         fprintf(stderr, "markets: out of memory\n");
         goto out;
     }

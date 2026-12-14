@@ -26,8 +26,9 @@
  * The biggest coefficient of an amount or a value (price x amount) an order
  * may have, in the scale of its asset: 10^18, a ninth of what an int64
  * holds (10 billion of an asset of 8 decimals). What an order adds up
- * stays below it; a sum over orders (a level of the depth) may not, and is
- * capped there.
+ * stays within it: a maker trades at its own price, as checked, and a
+ * taker stops before a trade that would pass it (trade_init). A sum over
+ * orders (a level of the depth) may not, and is capped there.
  */
 # define ME_MAX_COEF 1000000000000000000LL
 

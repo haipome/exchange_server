@@ -25,6 +25,6 @@ void reader_post_all(const me_task *task);
 void fini_reader(void);
 
 /* tasks waiting in the queues, for the status */
-uint32_t reader_pending(void);
+uint32_t reader_queued(void);
 
 # endif

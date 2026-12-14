@@ -21,6 +21,15 @@
 # include "ut_define.h"
 # include "me_writer.h"
 
+/* the detail of a change from outside: the tail of its request */
+# define BALANCE_DETAIL_MAX ME_TASK_TAIL_MAX
+
+/* a writer that finds the queue full yields this many times, then sleeps
+ * between its tries: the output is not lost. It seldom has to: past
+ * MESSAGE_QUEUE_REFUSE_PCT of the queue new changes are refused (check_load
+ * in me_main.c), and what was taken before fits in the rest */
+# define MESSAGE_WAIT_SPINS 1000
+
 enum {
     EVENT_ORDER = 1,
     EVENT_TRADE,
@@ -68,19 +77,11 @@ typedef struct balance_event {
     char     detail[];
 } balance_event;
 
-# define BALANCE_DETAIL_MAX 4096
-
 static nw_exe  *exe;
 static dlog_t  *log_orders;
 static dlog_t  *log_trades;
 static dlog_t  *log_balances;
 static uint64_t dropped;
-
-/* a writer that finds the queue full yields this many times, then sleeps
- * between its tries: the output is not lost. It seldom has to: past 80% of
- * the queue new changes are refused (me_server.h), and what was taken
- * before fits in the rest */
-# define MESSAGE_WAIT_SPINS 1000
 
 void message_release(const void *ev, size_t size)
 {
@@ -191,28 +192,6 @@ uint64_t message_dropped(void)
  * The thread of the output.
  */
 
-static void text_order(json_writer *w, const order_t *o)
-{
-    json_begin_obj(w);
-    json_add_uint(w, "id", o->id);
-    json_add_uint(w, "market_id", o->market->id);
-    json_add_str(w, "market", o->market->name);
-    json_add_uint(w, "user", o->user_id);
-    json_add_int(w, "type", o->type);
-    json_add_int(w, "side", o->side);
-    json_add_real(w, "ctime", o->create_time);
-    json_add_real(w, "mtime", o->update_time);
-    json_add_str(w, "price", dec_str(o->price, false));
-    json_add_str(w, "amount", dec_str(o->amount, false));
-    json_add_str(w, "left", dec_str(o->left, false));
-    json_add_str(w, "filled_stock", dec_str(o->filled_stock, false));
-    json_add_str(w, "filled_money", dec_str(o->filled_money, false));
-    json_add_str(w, "money_fee", dec_str(o->money_fee, false));
-    json_add_str(w, "stock_fee", dec_str(o->stock_fee, false));
-    json_add_str(w, "source", o->source);
-    json_end_obj(w);
-}
-
 static int on_thread_start(nw_exe *e)
 {
     pthread_setname_np(pthread_self(), "me_message");
@@ -283,7 +262,7 @@ static void on_task(nw_exe *e, void *data, size_t size)
     case EVENT_ORDER: {
         const order_event *ev = data;
         log = log_orders;
-        text_order(&w, &ev->order);
+        write_order(&w, &ev->order, false);   /* done: nothing frozen */
         break;
     }
     case EVENT_TRADE:

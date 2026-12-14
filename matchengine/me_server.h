@@ -1,6 +1,7 @@
 /*
  * The rpc server: the IO threads read a request, check its parameters,
- * and hand it to a writer (by user) or a reader thread as a task.
+ * and hand it as a task to a writer (the writer of its market; asset.update
+ * a shared writer by user) or to a reader.
  */
 
 # ifndef _ME_SERVER_H_
@@ -14,11 +15,15 @@
 # include "me_market.h"
 # include "me_order.h"
 
+/* the most levels of a side order.depth gives, and orders order.pending */
+# define ME_DEPTH_LIMIT_MAX     1000
+# define ME_PENDING_LIMIT_MAX   100
+
 enum {
     TASK_REQUEST = 1,       /* a request of a client */
     TASK_FLUSH,             /* hand the binlog over: writers */
     TASK_SNAPSHOT,          /* wait at the barrier of a snapshot: writers and readers */
-    TASK_MARKET_STATUS,     /* suspend or resume a market (cli): a writer */
+    TASK_SET_MARKET_STATUS, /* suspend or resume a market (cli): its writer */
     TASK_DURABLE,           /* the binlog was written further: let go of what waits for it, writers */
 };
 
@@ -35,12 +40,12 @@ typedef struct task_funds {
     dec_t    amount;            /* the change, signed */
 } task_funds;
 
-/* order.put_limit */
+/* order.put_limit, order.put_market */
 typedef struct task_put {
     uint32_t side;
     uint32_t option;
-    dec_t    amount;
-    dec_t    price;
+    dec_t    amount;            /* of the stock; of a market bid: the money to spend */
+    dec_t    price;             /* a limit order only */
     char     source[SOURCE_MAX_LEN + 1];
 } task_put;
 
@@ -70,11 +75,10 @@ typedef struct task_query {
 
 /* TASK_FLUSH */
 typedef struct task_flush {
-    uint64_t round;
     bool     final;             /* the last one, before the stop */
 } task_flush;
 
-/* TASK_MARKET_STATUS */
+/* TASK_SET_MARKET_STATUS */
 typedef struct task_status {
     uint32_t status;
 } task_status;
@@ -127,9 +131,9 @@ void fini_server(void);
 /* whether the requests that change the state are refused, as busy, for the
  * binlog or the output is behind (why: for the log). The main thread looks
  * every flush tick; the IO threads read the answer, one flag */
-void server_refuse_writes(bool refuse, const char *why);
-/* the changes refused so, since the start */
-uint64_t server_refused(void);
+void server_refuse_changes(bool refuse, const char *why);
+/* how many changes were refused so, since the start */
+uint64_t server_changes_refused(void);
 
 /* a reply a writer kept until the binlog held its request (me_writer.h):
  * as it is, or as "service unavailable" when the binlog broke first */
@@ -137,16 +141,17 @@ void reply_release(const void *data, size_t size);
 void reply_release_failed(const void *data, size_t size);
 
 /*
- * Replies, from any thread. A result is written with the writer that
+ * Replies, from any thread. A result is written with the JSON writer that
  * reply_begin gives (of the calling thread), as one JSON value, and sent
- * by reply_end; reply_error, reply_success and reply_order hand the
- * values to the IO thread of the connection instead.
+ * by reply_end. reply_error, reply_success and reply_order hand the values
+ * to the IO thread of the connection instead; from a writer, once the
+ * binlog holds the request (writer_defer).
  */
 void reply_error(const me_task *task, int code);
 json_writer *reply_begin(void);
 void reply_end(const me_task *task, json_writer *w);
-/* the writer of reply_begin freed: called by a thread that replied, as it
- * ends */
+/* the JSON writer of reply_begin freed: called by a thread that replied,
+ * as it ends */
 void reply_thread_fini(void);
 /* "success", or an order: the values go to the IO thread of the
  * connection, which writes the JSON (writers send these: their time is the
@@ -154,7 +159,8 @@ void reply_thread_fini(void);
 void reply_success(const me_task *task);
 void reply_order(const me_task *task, const order_t *order);
 
-/* an order as JSON */
-void write_order(json_writer *w, const order_t *order);
+/* an order as JSON: in a reply with what it still holds frozen, in the
+ * output (done, nothing frozen) without */
+void write_order(json_writer *w, const order_t *order, bool with_frozen);
 
 # endif

@@ -39,7 +39,7 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     if (binlog_broken())
         nw_cli_printf(ses, "binlog: BROKEN, nothing more is written and changes are refused: restart\n");
     nw_cli_printf(ses, "snapshot: %"PRIu64"\n", snapshot_last());
-    nw_cli_printf(ses, "queues: writers %u, readers %u\n", writer_pending(), reader_pending());
+    nw_cli_printf(ses, "queues: writers %u, readers %u\n", writer_queued(), reader_queued());
     uint64_t waits, sleeps;
     rwlock_stats(&waits, &sleeps);
     nw_cli_printf(ses, "locks (markets, balances, business ids): %"PRIu64" waits, %"PRIu64" of them slept\n", waits, sleeps);
@@ -51,7 +51,7 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     nw_cli_printf(ses, "binlog behind: %"PRIu64" records, of %"PRIu64" at most\n", given - binlog_written(),
             settings.binlog_max_lag);
     nw_cli_printf(ses, "output queue: %zu of %u bytes used\n", message_queue_used(), settings.message_queue);
-    nw_cli_printf(ses, "changes refused for the binlog or the output behind: %"PRIu64"\n", server_refused());
+    nw_cli_printf(ses, "changes refused for the binlog or the output behind: %"PRIu64"\n", server_changes_refused());
     nw_cli_printf(ses, "messages dropped (the binlog broke before them): %"PRIu64"\n", message_dropped());
     nw_cli_printf(ses, "special fees: %zu\n", fee_special_count());
 }
@@ -90,7 +90,7 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
     /* a writer does it: the change goes to the binlog from there */
     me_task t;
     memset(&t, 0, sizeof(t));
-    t.type = TASK_MARKET_STATUS;
+    t.type = TASK_SET_MARKET_STATUS;
     t.market = m;
     t.status.status = strcmp(argv[1], "suspend") == 0 ? MARKET_STATUS_SUSPENDED : MARKET_STATUS_NORMAL;
     if (writer_post_market(m, &t, sizeof(t)) < 0) {

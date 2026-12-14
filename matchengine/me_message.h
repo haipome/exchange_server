@@ -62,4 +62,7 @@ uint64_t message_dropped(void);
 /* bytes of the queue of the output in use, of message_queue. Any thread */
 size_t message_queue_used(void);
 
+/* past this percent of message_queue in use, changes are refused */
+# define MESSAGE_QUEUE_REFUSE_PCT   80
+
 # endif

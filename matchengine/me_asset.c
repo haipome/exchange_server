@@ -58,11 +58,19 @@ int init_asset(const char *path)
 
     count = json_arr_size(root);
     assets = calloc(count, sizeof(asset_t));
+    if (assets == NULL) {
+        fprintf(stderr, "assets: out of memory\n");
+        goto out;
+    }
     dict_types tn = { str_hash, str_compare, NULL, NULL, NULL, NULL };
-    dict_types ti = { id_hash, id_compare, NULL, NULL, NULL, NULL };
     by_name = dict_create(&tn, (uint32_t)count);
+    if (by_name == NULL) {
+        fprintf(stderr, "assets: out of memory\n");
+        goto out;
+    }
+    dict_types ti = { id_hash, id_compare, NULL, NULL, NULL, NULL };
     by_id = dict_create(&ti, (uint32_t)count);
-    if (assets == NULL || by_name == NULL || by_id == NULL) {
+    if (by_id == NULL) {
         fprintf(stderr, "assets: out of memory\n");
         goto out;
     }
@@ -100,7 +108,11 @@ int init_asset(const char *path)
             fprintf(stderr, "assets: %s: the name or the id %u is there twice\n", a->name, a->id);
             goto out;
         }
-        if (!dict_add(by_name, a->name, a) || !dict_add(by_id, (void *)(uintptr_t)a->id, a)) {
+        if (dict_add(by_name, a->name, a) == NULL) {
+            fprintf(stderr, "assets: out of memory\n");
+            goto out;
+        }
+        if (dict_add(by_id, (void *)(uintptr_t)a->id, a) == NULL) {
             fprintf(stderr, "assets: out of memory\n");
             goto out;
         }

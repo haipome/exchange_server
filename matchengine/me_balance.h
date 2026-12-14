@@ -1,6 +1,6 @@
 /*
  * The balances of the users: for every user and every asset it holds,
- * available, frozen and locked.
+ * available and frozen.
  */
 
 # ifndef _ME_BALANCE_H_

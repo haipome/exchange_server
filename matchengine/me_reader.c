@@ -20,6 +20,19 @@
 # include "nw_exe.h"
 # include "ut_log.h"
 
+/* the balances asset.query gives */
+typedef struct asset_balance {
+    const asset_t *asset;
+    balance_t      b;
+} asset_balance;
+
+typedef struct balance_list {
+    asset_balance *items;
+    size_t         count;
+    size_t         cap;
+    bool           lost;        /* memory ran out: the list is not whole */
+} balance_list;
+
 static nw_exe **readers;
 
 static int on_reader_start(nw_exe *exe)
@@ -39,18 +52,6 @@ static void on_reader_stop(nw_exe *exe)
  * Readers. What they need is copied under the lock, the reply written
  * after it.
  */
-
-typedef struct asset_balance {
-    const asset_t *asset;
-    balance_t      b;
-} asset_balance;
-
-typedef struct balance_list {
-    asset_balance *items;
-    size_t         count;
-    size_t         cap;
-    bool           lost;        /* memory ran out: the list is not whole */
-} balance_list;
 
 static void collect_balance(const asset_t *asset, const balance_t *b, void *arg)
 {
@@ -128,8 +129,8 @@ static void write_levels(json_writer *w, const char *key, const depth_level *lev
 }
 
 /*
- * The depth, from a snapshot (me_depth.h): no lock of the market but now
- * and then. With the version the asker has, and nothing changed, only the
+ * The depth, from the snapshot there (me_depth.h): no lock of the market,
+ * the depth thread takes it to make the snapshots. With the version the asker has, and nothing changed, only the
  * version is told.
  */
 static void do_depth(const me_task *t)
@@ -146,7 +147,7 @@ static void do_depth(const me_task *t)
     if (t->depth.has_version && t->depth.version == s->version) {
         json_add_bool(w, "unchanged", true);
     } else {
-        static __thread depth_level out[1000];
+        static __thread depth_level out[ME_DEPTH_LIMIT_MAX];
         size_t n = depth_merge(s->levels, s->nasks, MARKET_ORDER_SIDE_ASK, t->depth.interval, out, t->depth.limit);
         write_levels(w, "asks", out, n);
         n = depth_merge(s->levels + s->nasks, s->nbids, MARKET_ORDER_SIDE_BID, t->depth.interval, out, t->depth.limit);
@@ -159,7 +160,7 @@ static void do_depth(const me_task *t)
 
 static void do_pending(const me_task *t)
 {
-    order_t orders[100];
+    order_t orders[ME_PENDING_LIMIT_MAX];
     size_t total;
     size_t offset = (size_t)t->pending.offset;
     size_t limit = (size_t)t->pending.limit;
@@ -174,7 +175,7 @@ static void do_pending(const me_task *t)
     json_add_uint(w, "total", total);
     json_add_arr(w, "records");
     for (size_t i = 0; i < n; i++)
-        write_order(w, &orders[i]);
+        write_order(w, &orders[i], true);
     json_end_arr(w);
     json_end_obj(w);
     reply_end(t, w);
@@ -191,7 +192,7 @@ static void do_order_detail(const me_task *t)
 
     json_writer *w = reply_begin();
     if (o)
-        write_order(w, &order);
+        write_order(w, &order, true);
     else
         json_put_null(w);
     reply_end(t, w);
@@ -329,7 +330,7 @@ void fini_reader(void)
         nw_exe_stop(readers[i]);
 }
 
-uint32_t reader_pending(void)
+uint32_t reader_queued(void)
 {
     uint32_t n = 0;
     for (int i = 0; readers && i < settings.reader_num; i++) {

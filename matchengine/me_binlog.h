@@ -55,8 +55,8 @@ void binlog_pack_funds(void **p, size_t *left, const struct funds_key *key, doub
 void binlog_pack_global(void **p, size_t *left);
 int binlog_apply(uint8_t type, void *p, size_t left);
 
-/* the buffer of a writer thread, `index` of `writer_num` */
-int binlog_thread_init(int index);
+/* the buffer of writer thread `writer`, 0 to writer_count() - 1 */
+int binlog_thread_init(int writer);
 void binlog_thread_fini(void);
 
 /*
@@ -78,11 +78,14 @@ int64_t binlog_replay(uint64_t from);
 int init_binlog(void);
 
 /*
- * In a writer thread, at the flush mark of round `round`: hand the buffer
- * over, with the watermark. The binlog thread writes a round when it has
- * the batches of every writer for it.
+ * In a writer thread, at a flush task: the id counters if they moved, then
+ * the buffer to the binlog thread with the watermark (the watermark alone
+ * if the buffer is empty). The binlog thread takes the batches of the
+ * writers in the order they came, a round once every writer has handed
+ * one; all the rounds that are ready go to the file in one write. With
+ * final, every record handed over is written.
  */
-void binlog_flush_thread(uint64_t round, bool final);
+void binlog_flush_round(bool final);
 
 /*
  * In a writer thread, right after the snapshot barrier: hand the buffer

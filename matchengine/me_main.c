@@ -50,7 +50,7 @@ static void check_load(void)
     uint64_t given = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     uint64_t lag = given - binlog_written();
     size_t used = message_queue_used();
-    size_t limit = (size_t)settings.message_queue / 10 * 8;
+    size_t limit = (size_t)settings.message_queue / 100 * MESSAGE_QUEUE_REFUSE_PCT;
     char why[128];
     bool refuse = false;
     if (lag > settings.binlog_max_lag) {
@@ -62,7 +62,7 @@ static void check_load(void)
     } else {
         why[0] = '\0';
     }
-    server_refuse_writes(refuse, why);
+    server_refuse_changes(refuse, why);
 }
 
 static void on_flush(nw_timer *t, void *privdata)

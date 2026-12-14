@@ -21,34 +21,34 @@
 # include "nw_exe.h"
 # include "ut_log.h"
 
-/* the w of a record whose request is still being done */
-# define PENDING_OPEN       UINT64_MAX
-# define PENDING_INIT       (64 << 10)
-# define PENDING_ALIGN(n)   (((n) + 7) & ~(size_t)7)
+/* the wait_index of an entry whose request is still being done */
+# define DEFER_OPEN       UINT64_MAX
+# define DEFER_INIT       (64 << 10)
+# define DEFER_ALIGN(n)   (((n) + 7) & ~(size_t)7)
 
-/* a reply or an output event that waits for the binlog to hold its
- * request, followed by its data */
-typedef struct pending_head {
-    uint64_t w;         /* binlog_index at the end of its request, PENDING_OPEN until then */
+/* an entry: a reply or an output event that waits for the binlog to hold
+ * its request, followed by its data */
+typedef struct defer_head {
+    uint64_t wait_index;    /* binlog_index at the end of its request, DEFER_OPEN until then */
     uint32_t kind;      /* WRITER_DEFER_ */
     uint32_t size;      /* of the data */
-} pending_head;
+} defer_head;
 
-/* the records of a writer that wait, in the order they came: appended at
- * end, let go from start. Not a ring: the records are of any size, and it
- * is empty most of the time (a round of the binlog a millisecond), when
- * both go back to 0; once start is past the half, what is left moves to
- * the front */
-typedef struct pending_buf {
+/* the entries of a writer that wait, in the order they came: appended at
+ * end, let go from start. Not a ring: the entries are of any size, and it
+ * is empty most of the time (a round of the binlog every
+ * binlog_flush_interval ms), when both go back to 0; once start is past the
+ * half, what is left moves to the front */
+typedef struct defer_buf {
     char   *data;
     size_t  start;
     size_t  end;
     size_t  cap;
-    size_t  request;    /* where the records of the request in hand begin */
-} pending_buf;
+    size_t  request;    /* where the entries of the request in hand begin */
+} defer_buf;
 
 static nw_exe **writers;
-static __thread pending_buf *tl_pending;   /* on a writer thread */
+static __thread defer_buf *tl_defer;   /* on a writer thread */
 
 /*
  * What waits for the binlog: the replies and the output of the requests,
@@ -57,11 +57,11 @@ static __thread pending_buf *tl_pending;   /* on a writer thread */
  * kept, a crash or not.
  */
 
-static int pending_reserve(pending_buf *p, size_t need)
+static int defer_reserve(defer_buf *p, size_t need)
 {
     if (p->end + need <= p->cap)
         return 0;
-    size_t cap = p->cap ? p->cap : PENDING_INIT;
+    size_t cap = p->cap ? p->cap : DEFER_INIT;
     while (cap < p->end + need)
         cap *= 2;
     char *data = realloc(p->data, cap);
@@ -74,17 +74,17 @@ static int pending_reserve(pending_buf *p, size_t need)
 
 bool writer_defer(uint32_t kind, const void *data, size_t size)
 {
-    pending_buf *p = tl_pending;
+    defer_buf *p = tl_defer;
     if (p == NULL)
         return false;       /* not a writer: at once */
-    size_t need = sizeof(pending_head) + PENDING_ALIGN(size);
-    if (pending_reserve(p, need) < 0) {
+    size_t need = sizeof(defer_head) + DEFER_ALIGN(size);
+    if (defer_reserve(p, need) < 0) {
         /* not sent at all rather than before its request is kept */
         log_fatal("out of memory: a reply or an event of kind %u is dropped", kind);
         return true;
     }
-    pending_head *h = (pending_head *)(p->data + p->end);
-    h->w = PENDING_OPEN;
+    defer_head *h = (defer_head *)(p->data + p->end);
+    h->wait_index = DEFER_OPEN;
     h->kind = kind;
     h->size = (uint32_t)size;
     memcpy(h + 1, data, size);
@@ -95,21 +95,21 @@ bool writer_defer(uint32_t kind, const void *data, size_t size)
 /* the request in hand is done: what it gave waits for the sequence number
  * of the binlog now, which covers its own records and those of the other
  * requests it may have read the results of */
-static void pending_seal(pending_buf *p)
+static void defer_seal(defer_buf *p)
 {
-    uint64_t w = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    uint64_t wait_index = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     size_t at = p->request;
     while (at < p->end) {
-        pending_head *h = (pending_head *)(p->data + at);
-        h->w = w;
-        at += sizeof(pending_head) + PENDING_ALIGN(h->size);
+        defer_head *h = (defer_head *)(p->data + at);
+        h->wait_index = wait_index;
+        at += sizeof(defer_head) + DEFER_ALIGN(h->size);
     }
     p->request = p->end;
 }
 
-/* a record goes: as it is if the binlog holds its request, failed if the
+/* an entry goes: as it is if the binlog holds its request, failed if the
  * binlog broke before */
-static void pending_deliver(const pending_head *h, bool kept)
+static void defer_deliver(const defer_head *h, bool kept)
 {
     const void *data = h + 1;
     switch (h->kind) {
@@ -132,17 +132,17 @@ static void pending_deliver(const pending_head *h, bool kept)
 
 /* let go of what the binlog holds now, from the start; all of it once the
  * binlog is broken, as failed */
-static void pending_release(pending_buf *p)
+static void defer_release(defer_buf *p)
 {
     uint64_t written = binlog_written();
     bool broken = binlog_broken();
     while (p->start < p->request) {
-        pending_head *h = (pending_head *)(p->data + p->start);
-        bool kept = h->w <= written;
+        defer_head *h = (defer_head *)(p->data + p->start);
+        bool kept = h->wait_index <= written;
         if (!kept && !broken)
             break;
-        pending_deliver(h, kept);
-        p->start += sizeof(pending_head) + PENDING_ALIGN(h->size);
+        defer_deliver(h, kept);
+        p->start += sizeof(defer_head) + DEFER_ALIGN(h->size);
     }
     if (p->start == p->end) {
         p->start = 0;
@@ -176,8 +176,8 @@ static void do_asset_update(const me_task *t)
         reply_success(t);
 }
 
-/* an order request: under the write lock of its market, the reply written
- * after the lock is let go */
+/* the reply of an order request, once the lock of its market is let go:
+ * it waits for the binlog (writer_defer) */
 static void reply_order_result(const me_task *t, int ret, const order_t *result)
 {
     if (ret)
@@ -240,7 +240,7 @@ static void do_request(const me_task *t)
  * The work of the server.
  */
 
-static void do_market_status(const me_task *t)
+static void do_set_market_status(const me_task *t)
 {
     market_lock_write(t->market);
     market_set_status(t->market, t->status.status);
@@ -263,13 +263,13 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
         do_request(t);
         break;
     case TASK_FLUSH:
-        binlog_flush_thread(t->flush.round, t->flush.final);
+        binlog_flush_round(t->flush.final);
         break;
     case TASK_SNAPSHOT:
         do_snapshot();
         break;
-    case TASK_MARKET_STATUS:
-        do_market_status(t);
+    case TASK_SET_MARKET_STATUS:
+        do_set_market_status(t);
         break;
     case TASK_DURABLE:
         break;              /* what it is for is just below */
@@ -278,8 +278,8 @@ static void on_writer_task(nw_exe *exe, void *data, size_t size)
     }
     /* what the task wrote to the binlog is one request: whole or nothing */
     binlog_request_end();
-    pending_seal(tl_pending);
-    pending_release(tl_pending);
+    defer_seal(tl_defer);
+    defer_release(tl_defer);
 }
 
 /* the dedicated market of a writer, NULL for a shared one */
@@ -295,8 +295,8 @@ static const market_t *dedicated_market(int index)
 
 static int on_writer_start(nw_exe *exe)
 {
-    tl_pending = calloc(1, sizeof(pending_buf));
-    if (tl_pending == NULL)
+    tl_defer = calloc(1, sizeof(defer_buf));
+    if (tl_defer == NULL)
         return -1;
     int index = (int)(intptr_t)exe->privdata;
     /* a dedicated one by its market, to be told apart in top -H */
@@ -307,7 +307,7 @@ static int on_writer_start(nw_exe *exe)
     else
         snprintf(name, sizeof(name), "me_writer%d", index);
     pthread_setname_np(pthread_self(), name);
-    return binlog_thread_init((int)(intptr_t)exe->privdata);
+    return binlog_thread_init(index);
 }
 
 /* the last tasks are done, the final round of the binlog is handed over:
@@ -315,15 +315,15 @@ static int on_writer_start(nw_exe *exe)
  * are stopped */
 static void on_writer_stop(nw_exe *exe)
 {
-    pending_buf *p = tl_pending;
-    pending_release(p);
+    defer_buf *p = tl_defer;
+    defer_release(p);
     while (p->end > 0) {
         usleep(100);
-        pending_release(p);
+        defer_release(p);
     }
     free(p->data);
     free(p);
-    tl_pending = NULL;
+    tl_defer = NULL;
     binlog_thread_fini();
 }
 
@@ -396,11 +396,9 @@ void writer_post_all(const me_task *task)
 
 void writer_flush_round(bool final)
 {
-    static uint64_t round;
     me_task t;
     memset(&t, 0, sizeof(t));
     t.type = TASK_FLUSH;
-    t.flush.round = ++round;
     t.flush.final = final;
     writer_post_all(&t);
 }
@@ -411,7 +409,7 @@ void fini_writer(void)
         nw_exe_stop(writers[i]);
 }
 
-uint32_t writer_pending(void)
+uint32_t writer_queued(void)
 {
     uint32_t n = 0;
     for (int i = 0; writers && i < writer_count(); i++) {

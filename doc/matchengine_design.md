@@ -276,6 +276,9 @@ typedef struct market_t {
     int             price_prec;
     int             amount_prec;
     dec_t           min_amount;
+    dec_t           protect;        /* 市价单的价格保护，第 7.1.1 节 */
+    bool            dedicated;      /* 是否独占一个写线程，第 4 节 */
+    int             writer;         /* 处理它的订单的写线程 */
 
     rwlock_t        lock;           /* 市场锁，第 6 节 */
 
@@ -301,13 +304,14 @@ typedef struct order_t {
     uint64_t    id;
     market_t   *market;
     uint32_t    user_id;
+    uint32_t    type;           /* 1 限价，2 市价 */
     uint32_t    side;           /* 1 卖，2 买 */
     uint32_t    option;         /* 预留 */
     double      create_time;
     double      update_time;
-    dec_t       price;          /* price_prec */
-    dec_t       amount;         /* amount_prec */
-    dec_t       left;           /* amount_prec */
+    dec_t       price;          /* price_prec；市价单是保护价 */
+    dec_t       amount;         /* amount_prec；市价买单是要花的 money */
+    dec_t       left;           /* 同 amount */
     dec_t       frozen;         /* 卖单是 stock，买单是 money，按其精度 */
     dec_t       filled_stock;   /* amount_prec */
     dec_t       filled_money;   /* money 的精度 */

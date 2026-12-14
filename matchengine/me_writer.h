@@ -60,6 +60,6 @@ void writer_flush_round(bool final);
 void fini_writer(void);
 
 /* tasks waiting in the queues, for the status */
-uint32_t writer_pending(void);
+uint32_t writer_queued(void);
 
 # endif

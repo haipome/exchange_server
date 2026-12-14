@@ -113,11 +113,6 @@ void balance_get(balance_user *u, const asset_t *asset, balance_t *b)
         zero(asset, b);
 }
 
-struct foreach_arg {
-    void (*fn)(const asset_t *, const balance_t *, void *);
-    void *arg;
-};
-
 void balance_foreach(balance_user *u, void (*fn)(const asset_t *asset, const balance_t *b, void *arg), void *arg)
 {
     dict_iterator iter;
@@ -163,8 +158,8 @@ static void flush_dirty(balance_user *u)
     u->ndirty = 0;
 }
 
-/* after a change: noted for the binlog */
-static void commit(balance_user *u, const asset_t *asset, balance_t *b)
+/* after a change: the asset is noted, to go to the binlog once (flush_dirty) */
+static void mark_dirty(balance_user *u, const asset_t *asset)
 {
     for (int i = 0; i < u->ndirty; i++) {
         if (u->dirty[i] == asset)
@@ -172,7 +167,8 @@ static void commit(balance_user *u, const asset_t *asset, balance_t *b)
     }
     if (u->ndirty == BALANCE_DIRTY_MAX)
         flush_dirty(u);
-    u->dirty[u->ndirty++] = asset;
+    u->dirty[u->ndirty] = asset;
+    u->ndirty++;
 }
 
 /* amount as a positive value of the scale of the asset */
@@ -250,7 +246,7 @@ static int move(balance_user *u, const asset_t *asset, dec_t amount, balance_fie
         *src = src_new;
     if (dst != NULL)
         *dst = dst_new;
-    commit(u, asset, b);
+    mark_dirty(u, asset);
     return 0;
 
 overflow:

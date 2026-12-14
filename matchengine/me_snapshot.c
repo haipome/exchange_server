@@ -39,28 +39,36 @@
 # include "ut_misc.h"
 
 # define SNAP_MAGIC "MESNAP01"
+# define ITEM_HEAD  5           /* of an item: its type u8 and size u32 */
 
-static char        snap_dir[1024];
-static pthread_barrier_t arrived;
-static pthread_barrier_t released;
-static uint64_t          barrier_index;     /* the sequence number at the barrier, set before it is let go */
-static pid_t       child;
-static uint64_t    child_index;
-static uint64_t    last_index;
-static nw_timer    timer;
-static nw_timer    reap_timer;
-
-/*
- * Writing, in the child: only the state and plain system calls (the other
- * threads are gone, their locks are let go: they waited at the barrier).
- */
-
+/* what the child writes, in memory first */
 typedef struct out_buf {
     char  *data;
     size_t size;
     size_t cap;
     bool   lost;            /* an item could not be put: the snapshot is not to be used */
 } out_buf;
+
+/* a snapshot in the directory */
+typedef struct snap_file {
+    uint64_t index;
+    char     path[1400];
+} snap_file;
+
+static char        snap_dir[1024];
+static pthread_barrier_t arrived;
+static pthread_barrier_t released;
+static uint64_t          barrier_index;     /* the sequence number at the barrier, set before it is let go */
+static pid_t       child;               /* the process writing a snapshot, 0 for none */
+static uint64_t    child_index;         /* the sequence number of what it writes */
+static uint64_t    last_index;          /* of the last snapshot written */
+static nw_timer    snapshot_timer;      /* a snapshot every snapshot_interval seconds */
+static nw_timer    reap_timer;          /* looks for the end of the child */
+
+/*
+ * Writing, in the child: only the state and plain system calls (the other
+ * threads are gone, their locks are let go: they waited at the barrier).
+ */
 
 static int out_reserve(out_buf *b, size_t need)
 {
@@ -77,26 +85,27 @@ static int out_reserve(out_buf *b, size_t need)
     return 0;
 }
 
-/* an item: type, size, then what fill packs */
+/* an item: type u8, size u32, then the payload the caller packs (with a
+ * binlog_pack_*) into the room returned; NULL and b->lost if memory ran out */
 static void *item_begin(out_buf *b, size_t *left)
 {
-    if (out_reserve(b, BINLOG_RECORD_MAX + 5) < 0) {
+    if (out_reserve(b, ITEM_HEAD + BINLOG_RECORD_MAX) < 0) {
         b->lost = true;
         return NULL;
     }
     *left = BINLOG_RECORD_MAX;
-    return b->data + b->size + 5;
+    return b->data + b->size + ITEM_HEAD;
 }
 
 static void item_end(out_buf *b, uint8_t type, void *end)
 {
     char *start = b->data + b->size;
-    uint32_t size = (uint32_t)((char *)end - (start + 5));
+    uint32_t size = (uint32_t)((char *)end - (start + ITEM_HEAD));
     void *p = start;
-    size_t left = 5;
+    size_t left = ITEM_HEAD;
     pack_char(&p, &left, type);
     pack_uint32_le(&p, &left, size);
-    b->size += 5 + size;
+    b->size += ITEM_HEAD + size;
 }
 
 static void put_balance(uint32_t user_id, const asset_t *asset, const balance_t *bal, void *arg)
@@ -181,9 +190,10 @@ static int write_snapshot(uint64_t index)
     binlog_pack_global(&q, &l);
     item_end(&b, BINLOG_GLOBAL, q);
 
-    if (out_reserve(&b, 5) < 0)
+    if (out_reserve(&b, 1 + 4) < 0)     /* the end mark, and the crc32 */
         return -1;
-    b.data[b.size++] = 0;
+    b.data[b.size] = 0;     /* the end of the items */
+    b.size++;
     uint32_t crc = ut_crc32(b.data, b.size);
     p = b.data + b.size;
     left = 4;
@@ -270,11 +280,6 @@ uint64_t snapshot_last(void)
  * The files.
  */
 
-typedef struct snap_file {
-    uint64_t index;
-    char     path[1400];
-} snap_file;
-
 static int snap_compare(const void *a, const void *b)
 {
     uint64_t x = ((const snap_file *)a)->index, y = ((const snap_file *)b)->index;
@@ -330,7 +335,7 @@ static int list_snapshots(snap_file **files, size_t *count)
 }
 
 /* keep the newest snapshot_keep, and the binlog they need */
-static void clean(void)
+static void clean_old_snapshots(void)
 {
     size_t count;
     snap_file *files;
@@ -357,7 +362,7 @@ static void on_reap(nw_timer *t, void *privdata)
     if (pid == child && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
         last_index = child_index;
         log_info("snapshot %"PRIu64" written", child_index);
-        clean();
+        clean_old_snapshots();
     } else {
         log_fatal("snapshot %"PRIu64" failed, status %d", child_index, status);
     }
@@ -481,8 +486,8 @@ int init_snapshot(void)
         return -1;
     if (pthread_barrier_init(&released, NULL, n) != 0)
         return -1;
-    nw_timer_set(&timer, settings.snapshot_interval, true, on_timer, NULL);
-    nw_timer_start(&timer);
+    nw_timer_set(&snapshot_timer, settings.snapshot_interval, true, on_timer, NULL);
+    nw_timer_start(&snapshot_timer);
     nw_timer_set(&reap_timer, 1.0, true, on_reap, NULL);
     nw_timer_start(&reap_timer);
     return 0;

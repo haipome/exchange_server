@@ -27,7 +27,7 @@ static char *resolve(const char *dir, const char *path)
     return full;
 }
 
-int check_protect(const char *where, dec_t protect)
+int config_check_protect(const char *where, dec_t protect)
 {
     dec_t one = DEC_INIT(1, 0);
     if (dec_sign(protect) <= 0 || dec_cmp(protect, one) >= 0) {
@@ -149,7 +149,7 @@ int init_config(const char *path)
                 "message_keep_days must be positive\n");
         goto out;
     }
-    if (check_protect("config: market_order_protect", settings.market_order_protect) < 0)
+    if (config_check_protect("config: market_order_protect", settings.market_order_protect) < 0)
         goto out;
     if (check_fee("default_taker_fee", settings.default_taker_fee) < 0)
         goto out;

@@ -14,6 +14,10 @@
 # include "ut_dict.h"
 # include "nw_timer.h"
 
+/* seconds a table stays after it was replaced: a reader holds it for a
+ * lookup, microseconds */
+# define FEE_RETIRE_DELAY 10.0
+
 /* the special rates: never changed once published */
 typedef struct fee_table {
     dict_t   *dict;         /* user_id -> fee_rate * */
@@ -27,10 +31,6 @@ static fee_table *retired;
 static nw_timer   retire_timer;
 static bool       retire_timer_set;
 static char      *fee_path;
-
-/* seconds a table stays after it was replaced: a reader holds it for a
- * lookup, microseconds */
-# define FEE_RETIRE_DELAY 10.0
 
 static uint32_t id_hash(const void *key)
 {

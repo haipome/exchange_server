@@ -42,7 +42,7 @@ typedef struct me_settings {
 
     dec_t           default_taker_fee;
     dec_t           default_maker_fee;
-    dec_t           market_order_protect;   /* how far from the best price a market order goes, 0.05 for 5% */
+    dec_t           market_order_protect;   /* the default of a market's: how far from the best price a market order goes, 0.05 for 5% */
 
     char           *data_dir;           /* binlog/ and snapshot/ below it */
     int             binlog_flush_interval;  /* ms: replies wait for the binlog, half of it on average */
@@ -54,7 +54,7 @@ typedef struct me_settings {
     int             update_keep_days;   /* business ids remembered */
 
     char           *message_dir;        /* orders, trades, balances */
-    uint32_t        message_queue;      /* bytes of the queue of the output; changes are refused (busy) past 80% */
+    uint32_t        message_queue;      /* bytes of the queue of the output; changes are refused (busy) past MESSAGE_QUEUE_REFUSE_PCT */
     int             message_keep_days;
 } me_settings;
 
@@ -66,6 +66,6 @@ int init_config(const char *path);
 
 /* a market_order_protect in (0, 1); -1 if not, said on stderr after where
  * ("config: market_order_protect") */
-int check_protect(const char *where, dec_t protect);
+int config_check_protect(const char *where, dec_t protect);
 
 # endif
