@@ -69,25 +69,25 @@ static int read_rate(const json_val *node, uint32_t *user_id, fee_rate *r)
 /* a new table from the file, or NULL and a message */
 static fee_table *table_load(const char *path, char *err, size_t err_size)
 {
-    fee_table *t = calloc(1, sizeof(fee_table));
-    if (t == NULL) {
+    fee_table *table = calloc(1, sizeof(fee_table));
+    if (table == NULL) {
         snprintf(err, err_size, "out of memory");
         return NULL;
     }
     dict_types type = { id_hash, id_compare, NULL, NULL, NULL, NULL };
-    t->dict = dict_create(&type, 64);
-    if (t->dict == NULL) {
+    table->dict = dict_create(&type, 64);
+    if (table->dict == NULL) {
         snprintf(err, err_size, "out of memory");
-        table_free(t);
+        table_free(table);
         return NULL;
     }
     if (access(path, F_OK) != 0)
-        return t;   /* no file: nobody has special rates */
+        return table;   /* no file: nobody has special rates */
 
     json_val *root = cfg_load_file(path);
     if (root == NULL) {
         snprintf(err, err_size, "%s can't be read: see stderr", path);
-        table_free(t);
+        table_free(table);
         return NULL;
     }
     if (!json_is_arr(root)) {
@@ -95,47 +95,47 @@ static fee_table *table_load(const char *path, char *err, size_t err_size)
         goto fail;
     }
     size_t n = json_arr_size(root);
-    t->rates = calloc(n ? n : 1, sizeof(fee_rate));
-    if (t->rates == NULL) {
+    table->rates = calloc(n ? n : 1, sizeof(fee_rate));
+    if (table->rates == NULL) {
         snprintf(err, err_size, "out of memory");
         goto fail;
     }
     for (size_t i = 0; i < n; i++) {
         const json_val *node = json_arr_get(root, i);
         uint32_t user_id;
-        fee_rate *r = &t->rates[i];
+        fee_rate *rate = &table->rates[i];
         if (!json_is_obj(node)) {
             snprintf(err, err_size, "item %zu: not an object", i);
             goto fail;
         }
-        if (read_rate(node, &user_id, r) < 0) {
+        if (read_rate(node, &user_id, rate) < 0) {
             snprintf(err, err_size, "item %zu is wrong: see stderr", i);
             goto fail;
         }
-        if (check_rate(r->taker) < 0) {
+        if (check_rate(rate->taker) < 0) {
             snprintf(err, err_size, "user %u: the taker rate is not in [0, 1)", user_id);
             goto fail;
         }
-        if (check_rate(r->maker) < 0) {
+        if (check_rate(rate->maker) < 0) {
             snprintf(err, err_size, "user %u: the maker rate is not in [0, 1)", user_id);
             goto fail;
         }
-        if (dict_find(t->dict, (void *)(uintptr_t)user_id)) {
+        if (dict_find(table->dict, (void *)(uintptr_t)user_id)) {
             snprintf(err, err_size, "user %u is there twice", user_id);
             goto fail;
         }
-        if (dict_add(t->dict, (void *)(uintptr_t)user_id, r) == NULL) {
+        if (dict_add(table->dict, (void *)(uintptr_t)user_id, rate) == NULL) {
             snprintf(err, err_size, "out of memory");
             goto fail;
         }
-        t->count++;
+        table->count++;
     }
     json_free(root);
-    return t;
+    return table;
 
 fail:
     json_free(root);
-    table_free(t);
+    table_free(table);
     return NULL;
 }
 

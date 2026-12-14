@@ -57,38 +57,38 @@ static __thread defer_buf *tl_defer;   /* on a writer thread */
  * kept, a crash or not.
  */
 
-static int defer_reserve(defer_buf *p, size_t need)
+static int defer_reserve(defer_buf *buf, size_t need)
 {
-    if (p->end + need <= p->cap)
+    if (buf->end + need <= buf->cap)
         return 0;
-    size_t cap = p->cap ? p->cap : DEFER_INIT;
-    while (cap < p->end + need)
+    size_t cap = buf->cap ? buf->cap : DEFER_INIT;
+    while (cap < buf->end + need)
         cap *= 2;
-    char *data = realloc(p->data, cap);
+    char *data = realloc(buf->data, cap);
     if (data == NULL)
         return -1;
-    p->data = data;
-    p->cap = cap;
+    buf->data = data;
+    buf->cap = cap;
     return 0;
 }
 
 bool writer_defer(uint32_t kind, const void *data, size_t size)
 {
-    defer_buf *p = tl_defer;
-    if (p == NULL)
+    defer_buf *buf = tl_defer;
+    if (buf == NULL)
         return false;       /* not a writer: at once */
     size_t need = sizeof(defer_head) + DEFER_ALIGN(size);
-    if (defer_reserve(p, need) < 0) {
+    if (defer_reserve(buf, need) < 0) {
         /* not sent at all rather than before its request is kept */
         log_fatal("out of memory: a reply or an event of kind %u is dropped", kind);
         return true;
     }
-    defer_head *h = (defer_head *)(p->data + p->end);
+    defer_head *h = (defer_head *)(buf->data + buf->end);
     h->wait_index = DEFER_OPEN;
     h->kind = kind;
     h->size = (uint32_t)size;
     memcpy(h + 1, data, size);
-    p->end += need;
+    buf->end += need;
     return true;
 }
 
@@ -109,19 +109,19 @@ static void defer_seal(defer_buf *p)
 
 /* an entry goes: as it is if the binlog holds its request, failed if the
  * binlog broke before */
-static void defer_deliver(const defer_head *h, bool kept)
+static void defer_deliver(const defer_head *head, bool kept)
 {
-    const void *data = h + 1;
-    switch (h->kind) {
+    const void *data = head + 1;
+    switch (head->kind) {
     case WRITER_DEFER_REPLY:
         if (kept)
-            reply_release(data, h->size);
+            reply_release(data, head->size);
         else
-            reply_release_failed(data, h->size);
+            reply_release_failed(data, head->size);
         break;
     case WRITER_DEFER_EVENT:
         if (kept)
-            message_release(data, h->size);
+            message_release(data, head->size);
         else
             message_discard();
         break;
@@ -132,30 +132,30 @@ static void defer_deliver(const defer_head *h, bool kept)
 
 /* let go of what the binlog holds now, from the start; all of it once the
  * binlog is broken, as failed */
-static void defer_release(defer_buf *p)
+static void defer_release(defer_buf *buf)
 {
     uint64_t written = binlog_written();
     bool broken = binlog_broken();
-    while (p->start < p->request) {
-        defer_head *h = (defer_head *)(p->data + p->start);
+    while (buf->start < buf->request) {
+        defer_head *h = (defer_head *)(buf->data + buf->start);
         bool kept = h->wait_index <= written;
         if (!kept && !broken)
             break;
         defer_deliver(h, kept);
-        p->start += sizeof(defer_head) + DEFER_ALIGN(h->size);
+        buf->start += sizeof(defer_head) + DEFER_ALIGN(h->size);
     }
-    if (p->start == p->end) {
-        p->start = 0;
-        p->end = 0;
-        p->request = 0;
+    if (buf->start == buf->end) {
+        buf->start = 0;
+        buf->end = 0;
+        buf->request = 0;
         return;
     }
-    if (p->start > p->cap / 2) {
-        size_t left = p->end - p->start;
-        memmove(p->data, p->data + p->start, left);
-        p->request -= p->start;
-        p->end = left;
-        p->start = 0;
+    if (buf->start > buf->cap / 2) {
+        size_t left = buf->end - buf->start;
+        memmove(buf->data, buf->data + buf->start, left);
+        buf->request -= buf->start;
+        buf->end = left;
+        buf->start = 0;
     }
 }
 
@@ -215,23 +215,23 @@ static void do_cancel(const me_task *t)
     reply_order_result(t, ret, &result);
 }
 
-static void do_request(const me_task *t)
+static void do_request(const me_task *task)
 {
-    switch (t->command) {
+    switch (task->command) {
     case CMD_ASSET_UPDATE:
-        do_asset_update(t);
+        do_asset_update(task);
         break;
     case CMD_ORDER_PUT_LIMIT:
-        do_put_limit(t);
+        do_put_limit(task);
         break;
     case CMD_ORDER_PUT_MARKET:
-        do_put_market(t);
+        do_put_market(task);
         break;
     case CMD_ORDER_CANCEL:
-        do_cancel(t);
+        do_cancel(task);
         break;
     default:
-        reply_error(t, ERR_METHOD_NOT_FOUND);
+        reply_error(task, ERR_METHOD_NOT_FOUND);
         break;
     }
 }
@@ -257,19 +257,19 @@ static void do_snapshot(void)
 
 static void on_writer_task(nw_exe *exe, void *data, size_t size)
 {
-    const me_task *t = data;
-    switch (t->type) {
+    const me_task *task = data;
+    switch (task->type) {
     case TASK_REQUEST:
-        do_request(t);
+        do_request(task);
         break;
     case TASK_FLUSH:
-        binlog_flush_round(t->flush.final);
+        binlog_flush_round(task->flush.final);
         break;
     case TASK_SNAPSHOT:
         do_snapshot();
         break;
     case TASK_SET_MARKET_STATUS:
-        do_set_market_status(t);
+        do_set_market_status(task);
         break;
     case TASK_DURABLE:
         break;              /* what it is for is just below */
@@ -338,8 +338,8 @@ int writer_count(void)
 
 int init_writer(void)
 {
-    int n = writer_count();
-    writers = calloc((size_t)n, sizeof(nw_exe *));
+    int count = writer_count();
+    writers = calloc((size_t)count, sizeof(nw_exe *));
     if (writers == NULL)
         return -1;
     nw_exe_cfg cfg;
@@ -351,7 +351,7 @@ int init_writer(void)
     type.on_task = on_writer_task;
     type.on_thread_start = on_writer_start;
     type.on_thread_stop = on_writer_stop;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < count; i++) {
         writers[i] = nw_exe_create(&cfg, &type, (void *)(intptr_t)i);
         if (writers[i] == NULL)
             return -1;

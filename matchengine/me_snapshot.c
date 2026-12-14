@@ -70,18 +70,18 @@ static nw_timer    reap_timer;          /* looks for the end of the child */
  * threads are gone, their locks are let go: they waited at the barrier).
  */
 
-static int out_reserve(out_buf *b, size_t need)
+static int out_reserve(out_buf *buf, size_t need)
 {
-    if (b->cap - b->size >= need)
+    if (buf->cap - buf->size >= need)
         return 0;
-    size_t cap = b->cap ? b->cap : (1 << 20);
-    while (cap - b->size < need)
+    size_t cap = buf->cap ? buf->cap : (1 << 20);
+    while (cap - buf->size < need)
         cap *= 2;
-    char *d = realloc(b->data, cap);
+    char *d = realloc(buf->data, cap);
     if (d == NULL)
         return -1;
-    b->data = d;
-    b->cap = cap;
+    buf->data = d;
+    buf->cap = cap;
     return 0;
 }
 
@@ -156,49 +156,49 @@ static int write_all(int fd, const char *data, size_t size)
 /* the whole snapshot of index into its file; 0 or -1 */
 static int write_snapshot(uint64_t index)
 {
-    out_buf b = { NULL, 0, 0, false };
-    if (out_reserve(&b, 64) < 0)
+    out_buf buf = { NULL, 0, 0, false };
+    if (out_reserve(&buf, 64) < 0)
         return -1;
-    memcpy(b.data, SNAP_MAGIC, 8);
-    b.size = 8;
-    void *p = b.data + b.size;
+    memcpy(buf.data, SNAP_MAGIC, 8);
+    buf.size = 8;
+    void *cursor = buf.data + buf.size;
     size_t left = 8;
-    pack_uint64_le(&p, &left, index);
-    b.size += 8;
+    pack_uint64_le(&cursor, &left, index);
+    buf.size += 8;
 
     for (size_t i = 0; i < market_count(); i++) {
-        size_t l;
-        void *q = item_begin(&b, &l);
-        if (q == NULL)
+        size_t room;
+        void *item = item_begin(&buf, &room);
+        if (item == NULL)
             return -1;
-        binlog_pack_market(&q, &l, market_at(i));
-        item_end(&b, BINLOG_MARKET, q);
+        binlog_pack_market(&item, &room, market_at(i));
+        item_end(&buf, BINLOG_MARKET, item);
     }
     /* a snapshot without some of the state would be taken for a whole one:
      * a walk that could not begin, or an item lost, and there is none */
-    if (balance_walk(put_balance, &b) < 0)
+    if (balance_walk(put_balance, &buf) < 0)
         return -1;
-    order_walk(put_order, &b);
-    if (funds_walk(put_funds, &b) < 0)
+    order_walk(put_order, &buf);
+    if (funds_walk(put_funds, &buf) < 0)
         return -1;
-    if (b.lost)
+    if (buf.lost)
         return -1;
-    size_t l;
-    void *q = item_begin(&b, &l);
-    if (q == NULL)
+    size_t room;
+    void *item = item_begin(&buf, &room);
+    if (item == NULL)
         return -1;
-    binlog_pack_global(&q, &l);
-    item_end(&b, BINLOG_GLOBAL, q);
+    binlog_pack_global(&item, &room);
+    item_end(&buf, BINLOG_GLOBAL, item);
 
-    if (out_reserve(&b, 1 + 4) < 0)     /* the end mark, and the crc32 */
+    if (out_reserve(&buf, 1 + 4) < 0)     /* the end mark, and the crc32 */
         return -1;
-    b.data[b.size] = 0;     /* the end of the items */
-    b.size++;
-    uint32_t crc = ut_crc32(b.data, b.size);
-    p = b.data + b.size;
+    buf.data[buf.size] = 0;     /* the end of the items */
+    buf.size++;
+    uint32_t crc = ut_crc32(buf.data, buf.size);
+    cursor = buf.data + buf.size;
     left = 4;
-    pack_uint32_le(&p, &left, crc);
-    b.size += 4;
+    pack_uint32_le(&cursor, &left, crc);
+    buf.size += 4;
 
     char tmp[1400], path[1400];
     snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".snap.tmp", snap_dir, index);
@@ -206,7 +206,7 @@ static int write_snapshot(uint64_t index)
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return -1;
-    if (write_all(fd, b.data, b.size) < 0) {
+    if (write_all(fd, buf.data, buf.size) < 0) {
         close(fd);
         unlink(tmp);
         return -1;
@@ -380,9 +380,9 @@ static void on_timer(nw_timer *t, void *privdata)
 
 /* 0 and the index if the file is a good snapshot and was applied, -1 if it
  * is damaged (nothing applied) */
-static int load_file(const snap_file *f, uint64_t *index)
+static int load_file(const snap_file *file, uint64_t *index)
 {
-    int fd = open(f->path, O_RDONLY);
+    int fd = open(file->path, O_RDONLY);
     if (fd < 0)
         return -1;
     struct stat st;
@@ -404,42 +404,42 @@ static int load_file(const snap_file *f, uint64_t *index)
         free(data);
         return -1;
     }
-    void *p = data + size - 4;
+    void *cursor = data + size - 4;
     size_t left = 4;
     uint32_t crc;
-    unpack_uint32_le(&p, &left, &crc);
+    unpack_uint32_le(&cursor, &left, &crc);
     if (ut_crc32(data, size - 4) != crc) {
-        log_error("snapshot: %s: checksum", f->path);
+        log_error("snapshot: %s: checksum", file->path);
         free(data);
         return -1;
     }
 
-    p = data + 8;
+    cursor = data + 8;
     left = size - 8 - 4;
-    unpack_uint64_le(&p, &left, index);
+    unpack_uint64_le(&cursor, &left, index);
     for (;;) {
         uint8_t type;
         uint32_t item;
-        if (unpack_char(&p, &left, &type) < 0)
+        if (unpack_char(&cursor, &left, &type) < 0)
             break;
         if (type == 0) {
             free(data);
             return 0;
         }
-        if (unpack_uint32_le(&p, &left, &item) < 0)
+        if (unpack_uint32_le(&cursor, &left, &item) < 0)
             break;
         if (item > left)
             break;
-        if (binlog_apply(type, p, item) < 0) {
-            log_error("snapshot: %s: an item of type %u can't be applied", f->path, type);
+        if (binlog_apply(type, cursor, item) < 0) {
+            log_error("snapshot: %s: an item of type %u can't be applied", file->path, type);
             break;
         }
-        p = (char *)p + item;
+        cursor = (char *)cursor + item;
         left -= item;
     }
     /* the checksum was right, so this is a bug: the state is half loaded */
     free(data);
-    log_fatal("snapshot: %s can't be loaded", f->path);
+    log_fatal("snapshot: %s can't be loaded", file->path);
     exit(EXIT_FAILURE);
 }
 

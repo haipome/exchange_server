@@ -81,34 +81,34 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
     funds_key_make(&key, user_id, asset->id, business, business_id);
     double now = current_timestamp();
     bool exist = false;
-    dict_mt_entry *e = take_key(&key, now, &exist);
-    if (e == NULL)
+    dict_mt_entry *entry = take_key(&key, now, &exist);
+    if (entry == NULL)
         return exist ? ERR_REPEAT_UPDATE : ERR_INTERNAL;
 
-    balance_user u;
-    if (balance_lock_write(&u, user_id) < 0) {
-        dict_mt_delete_locked(dict_funds, e);
+    balance_user user;
+    if (balance_lock_write(&user, user_id) < 0) {
+        dict_mt_delete_locked(dict_funds, entry);
         return ERR_INTERNAL;
     }
     int ret;
     if (dec_sign(change) > 0) {
-        ret = balance_add(&u, asset, change);
+        ret = balance_add(&user, asset, change);
     } else {
         dec_t out = { -change.coef, change.scale };    /* checked at the entry: far from INT64_MIN */
-        ret = balance_sub(&u, asset, out);
+        ret = balance_sub(&user, asset, out);
     }
     balance_t after;
-    balance_get(&u, asset, &after);
+    balance_get(&user, asset, &after);
     if (ret == 0)
         binlog_funds(&key, now);
-    balance_unlock(&u);
+    balance_unlock(&user);
 
     if (ret < 0) {
         /* not done: the id may come again */
-        dict_mt_delete_locked(dict_funds, e);
+        dict_mt_delete_locked(dict_funds, entry);
         return ret == -1 ? ERR_BALANCE_NOT_ENOUGH : ERR_INTERNAL;
     }
-    dict_mt_restore(dict_funds, e);
+    dict_mt_restore(dict_funds, entry);
     balance_line line;
     line.time = now;
     line.user_id = user_id;

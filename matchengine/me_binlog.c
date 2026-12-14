@@ -172,18 +172,18 @@ static int broken;
  * Records.
  */
 
-static int buf_reserve(binlog_buf *b, size_t need)
+static int buf_reserve(binlog_buf *buf, size_t need)
 {
-    if (b->cap - b->size >= need)
+    if (buf->cap - buf->size >= need)
         return 0;
-    size_t cap = b->cap ? b->cap : BUF_INIT;
-    while (cap - b->size < need)
+    size_t cap = buf->cap ? buf->cap : BUF_INIT;
+    while (cap - buf->size < need)
         cap *= 2;
-    char *data = realloc(b->data, cap);
+    char *data = realloc(buf->data, cap);
     if (data == NULL)
         return -1;
-    b->data = data;
-    b->cap = cap;
+    buf->data = data;
+    buf->cap = cap;
     return 0;
 }
 
@@ -198,18 +198,18 @@ static int buf_append(binlog_buf *b, const char *data, size_t len)
 }
 
 /* a request of b ends at offset end: 0, or -1 if memory ran out */
-static int buf_add_end(binlog_buf *b, size_t end)
+static int buf_add_end(binlog_buf *buf, size_t end)
 {
-    if (b->nends == b->ends_cap) {
-        size_t cap = b->ends_cap ? b->ends_cap * 2 : 256;
-        size_t *more = realloc(b->ends, cap * sizeof(size_t));
+    if (buf->nends == buf->ends_cap) {
+        size_t cap = buf->ends_cap ? buf->ends_cap * 2 : 256;
+        size_t *more = realloc(buf->ends, cap * sizeof(size_t));
         if (more == NULL)
             return -1;
-        b->ends = more;
-        b->ends_cap = cap;
+        buf->ends = more;
+        buf->ends_cap = cap;
     }
-    b->ends[b->nends] = end;
-    b->nends++;
+    buf->ends[buf->nends] = end;
+    buf->nends++;
     return 0;
 }
 
@@ -299,54 +299,54 @@ void binlog_balance(uint32_t user_id, uint32_t asset_id, const balance_t *b)
     record_end(BINLOG_BALANCE, p);
 }
 
-void binlog_pack_order(void **p, size_t *left, const order_t *o)
+void binlog_pack_order(void **cursor, size_t *left, const order_t *order)
 {
-    pack_uint64_le(p, left, o->id);
-    pack_uint32_le(p, left, o->market->id);
-    pack_uint32_le(p, left, o->user_id);
-    pack_uint32_le(p, left, o->side);
-    pack_uint32_le(p, left, o->option);
-    pack_double_le(p, left, o->create_time);
-    pack_double_le(p, left, o->update_time);
-    pack_dec(p, left, o->price);
-    pack_dec(p, left, o->amount);
-    pack_dec(p, left, o->left);
-    pack_dec(p, left, o->frozen);
-    pack_dec(p, left, o->filled_stock);
-    pack_dec(p, left, o->filled_money);
-    pack_dec(p, left, o->money_fee);
-    pack_dec(p, left, o->stock_fee);
-    pack_varstr(p, left, o->source, strlen(o->source));
+    pack_uint64_le(cursor, left, order->id);
+    pack_uint32_le(cursor, left, order->market->id);
+    pack_uint32_le(cursor, left, order->user_id);
+    pack_uint32_le(cursor, left, order->side);
+    pack_uint32_le(cursor, left, order->option);
+    pack_double_le(cursor, left, order->create_time);
+    pack_double_le(cursor, left, order->update_time);
+    pack_dec(cursor, left, order->price);
+    pack_dec(cursor, left, order->amount);
+    pack_dec(cursor, left, order->left);
+    pack_dec(cursor, left, order->frozen);
+    pack_dec(cursor, left, order->filled_stock);
+    pack_dec(cursor, left, order->filled_money);
+    pack_dec(cursor, left, order->money_fee);
+    pack_dec(cursor, left, order->stock_fee);
+    pack_varstr(cursor, left, order->source, strlen(order->source));
 }
 
 /* an order as binlog_pack_order wrote it; market NULL if it is not configured */
-static int unpack_order(void **p, size_t *left, order_t *o)
+static int unpack_order(void **cursor, size_t *left, order_t *order)
 {
     const char *source;
     size_t source_len;
     uint32_t market_id;
-    memset(o, 0, sizeof(*o));
-    ERR_RET_LN(unpack_uint64_le(p, left, &o->id));
-    ERR_RET_LN(unpack_uint32_le(p, left, &market_id));
-    ERR_RET_LN(unpack_uint32_le(p, left, &o->user_id));
-    ERR_RET_LN(unpack_uint32_le(p, left, &o->side));
-    ERR_RET_LN(unpack_uint32_le(p, left, &o->option));
-    ERR_RET_LN(unpack_double_le(p, left, &o->create_time));
-    ERR_RET_LN(unpack_double_le(p, left, &o->update_time));
-    ERR_RET_LN(unpack_dec(p, left, &o->price));
-    ERR_RET_LN(unpack_dec(p, left, &o->amount));
-    ERR_RET_LN(unpack_dec(p, left, &o->left));
-    ERR_RET_LN(unpack_dec(p, left, &o->frozen));
-    ERR_RET_LN(unpack_dec(p, left, &o->filled_stock));
-    ERR_RET_LN(unpack_dec(p, left, &o->filled_money));
-    ERR_RET_LN(unpack_dec(p, left, &o->money_fee));
-    ERR_RET_LN(unpack_dec(p, left, &o->stock_fee));
-    ERR_RET_LN(unpack_varstr(p, left, &source, &source_len));
-    o->type = MARKET_ORDER_TYPE_LIMIT;     /* only limit orders are in a book */
-    o->market = market_get_id(market_id);
-    if (o->market == NULL)
-        log_error("restore: market id %u is not in markets.json, order %"PRIu64" is dropped", market_id, o->id);
-    sstrncpy(o->source, source, sizeof(o->source));
+    memset(order, 0, sizeof(*order));
+    ERR_RET_LN(unpack_uint64_le(cursor, left, &order->id));
+    ERR_RET_LN(unpack_uint32_le(cursor, left, &market_id));
+    ERR_RET_LN(unpack_uint32_le(cursor, left, &order->user_id));
+    ERR_RET_LN(unpack_uint32_le(cursor, left, &order->side));
+    ERR_RET_LN(unpack_uint32_le(cursor, left, &order->option));
+    ERR_RET_LN(unpack_double_le(cursor, left, &order->create_time));
+    ERR_RET_LN(unpack_double_le(cursor, left, &order->update_time));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->price));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->amount));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->left));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->frozen));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->filled_stock));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->filled_money));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->money_fee));
+    ERR_RET_LN(unpack_dec(cursor, left, &order->stock_fee));
+    ERR_RET_LN(unpack_varstr(cursor, left, &source, &source_len));
+    order->type = MARKET_ORDER_TYPE_LIMIT;     /* only limit orders are in a book */
+    order->market = market_get_id(market_id);
+    if (order->market == NULL)
+        log_error("restore: market id %u is not in markets.json, order %"PRIu64" is dropped", market_id, order->id);
+    sstrncpy(order->source, source, sizeof(order->source));
     return 0;
 }
 
@@ -464,11 +464,11 @@ void binlog_request_end(void)
 static int apply_balance(void *p, size_t left)
 {
     uint32_t user_id, asset_id;
-    balance_t b;
+    balance_t balance;
     ERR_RET_LN(unpack_uint32_le(&p, &left, &user_id));
     ERR_RET_LN(unpack_uint32_le(&p, &left, &asset_id));
-    ERR_RET_LN(unpack_dec(&p, &left, &b.available));
-    ERR_RET_LN(unpack_dec(&p, &left, &b.frozen));
+    ERR_RET_LN(unpack_dec(&p, &left, &balance.available));
+    ERR_RET_LN(unpack_dec(&p, &left, &balance.frozen));
 
     const asset_t *asset = asset_get_id(asset_id);
     if (asset == NULL) {
@@ -478,7 +478,7 @@ static int apply_balance(void *p, size_t left)
     balance_user u;
     if (balance_lock_write(&u, user_id) < 0)
         return -1;
-    int ret = balance_set(&u, asset, &b);
+    int ret = balance_set(&u, asset, &balance);
     balance_unlock(&u);
     return ret;
 }
@@ -546,21 +546,21 @@ static int apply_global(void *p, size_t left)
     return 0;
 }
 
-int binlog_apply(uint8_t type, void *p, size_t left)
+int binlog_apply(uint8_t type, void *payload, size_t left)
 {
     switch (type) {
     case BINLOG_BALANCE:
-        return apply_balance(p, left);
+        return apply_balance(payload, left);
     case BINLOG_ORDER:
-        return apply_order(p, left);
+        return apply_order(payload, left);
     case BINLOG_ORDER_DEL:
-        return apply_order_del(p, left);
+        return apply_order_del(payload, left);
     case BINLOG_MARKET:
-        return apply_market(p, left);
+        return apply_market(payload, left);
     case BINLOG_FUNDS:
-        return apply_funds(p, left);
+        return apply_funds(payload, left);
     case BINLOG_GLOBAL:
-        return apply_global(p, left);
+        return apply_global(payload, left);
     default:
         return -1;
     }
@@ -650,7 +650,7 @@ static ssize_t read_at(int fd, const char *path, char *buf, size_t n, off_t off)
  * (logged). A read that fails is an error, never a file shorter than it is
  */
 static int read_segment(int fd, const char *path, size_t size, size_t pos, binlog_buf *buf,
-        segment_view *s, const char **why)
+        segment_view *seg, const char **why)
 {
     if (size - pos < SEGMENT_HEAD) {
         *why = "cut short";
@@ -661,10 +661,10 @@ static int read_segment(int fd, const char *path, size_t size, size_t pos, binlo
         log_error("binlog: out of memory for a segment of %s", path);
         return -1;
     }
-    ssize_t n = read_at(fd, path, buf->data, SEGMENT_HEAD, (off_t)pos);
-    if (n < 0)
+    ssize_t got = read_at(fd, path, buf->data, SEGMENT_HEAD, (off_t)pos);
+    if (got < 0)
         return -1;
-    if (n < SEGMENT_HEAD) {
+    if (got < SEGMENT_HEAD) {
         log_error("binlog: read %s: it got shorter", path);
         return -1;
     }
@@ -675,9 +675,9 @@ static int read_segment(int fd, const char *path, size_t size, size_t pos, binlo
     uint32_t crc;
     unpack_uint32_le(&p, &left, &records_size);
     unpack_uint32_le(&p, &left, &crc);
-    unpack_uint64_le(&p, &left, &s->first);
-    unpack_uint64_le(&p, &left, &s->last);
-    unpack_uint32_le(&p, &left, &s->count);
+    unpack_uint64_le(&p, &left, &seg->first);
+    unpack_uint64_le(&p, &left, &seg->last);
+    unpack_uint32_le(&p, &left, &seg->count);
     if (records_size > SEGMENT_MAX) {
         *why = "a damaged size";
         return 1;
@@ -691,10 +691,10 @@ static int read_segment(int fd, const char *path, size_t size, size_t pos, binlo
         log_error("binlog: out of memory for a segment of %s, %u bytes", path, records_size);
         return -1;
     }
-    n = read_at(fd, path, buf->data + SEGMENT_HEAD, records_size, (off_t)(pos + SEGMENT_HEAD));
-    if (n < 0)
+    got = read_at(fd, path, buf->data + SEGMENT_HEAD, records_size, (off_t)(pos + SEGMENT_HEAD));
+    if (got < 0)
         return -1;
-    if ((size_t)n < records_size) {
+    if ((size_t)got < records_size) {
         log_error("binlog: read %s: it got shorter", path);
         return -1;
     }
@@ -702,31 +702,31 @@ static int read_segment(int fd, const char *path, size_t size, size_t pos, binlo
         *why = "checksum";
         return 1;
     }
-    s->records = buf->data + SEGMENT_HEAD;
-    s->records_size = records_size;
-    s->size = SEGMENT_HEAD + (size_t)records_size;
+    seg->records = buf->data + SEGMENT_HEAD;
+    seg->records_size = records_size;
+    seg->size = SEGMENT_HEAD + (size_t)records_size;
     return 0;
 }
 
 /* the record at pos of the records of a segment: 0, or -1 if it does not
  * fit in them */
-static int read_record(const segment_view *s, size_t pos, record_view *r)
+static int read_record(const segment_view *s, size_t pos, record_view *rec)
 {
-    void *p = s->records + pos;
+    void *cursor = s->records + pos;
     size_t left = s->records_size - pos;
     uint32_t body;
-    if (unpack_uint32_le(&p, &left, &body) < 0)
+    if (unpack_uint32_le(&cursor, &left, &body) < 0)
         return -1;
     if (body < RECORD_META)
         return -1;
     if (body > left)
         return -1;
     size_t rest = body;
-    unpack_uint64_le(&p, &rest, &r->index);
-    unpack_char(&p, &rest, &r->type);
-    r->payload = p;
-    r->payload_size = rest;
-    r->size = RECORD_HEAD + body;
+    unpack_uint64_le(&cursor, &rest, &rec->index);
+    unpack_char(&cursor, &rest, &rec->type);
+    rec->payload = cursor;
+    rec->payload_size = rest;
+    rec->size = RECORD_HEAD + body;
     return 0;
 }
 
@@ -736,42 +736,42 @@ static int read_record(const segment_view *s, size_t pos, record_view *r)
  * segment was right, so a record that does not fit is damage it missed,
  * or a bug, and nothing after it can be trusted.
  */
-static int64_t apply_segment(const file_info *f, const segment_view *s, uint64_t from, uint64_t *last)
+static int64_t apply_segment(const file_info *file, const segment_view *seg, uint64_t from, uint64_t *last)
 {
-    if (s->first != *last + 1) {
-        log_error("binlog: %s: segment %"PRIu64" after %"PRIu64": a gap", f->path, s->first, *last);
+    if (seg->first != *last + 1) {
+        log_error("binlog: %s: segment %"PRIu64" after %"PRIu64": a gap", file->path, seg->first, *last);
         return -1;
     }
     int64_t applied = 0;
     uint32_t seen = 0;
     size_t pos = 0;
-    while (pos < s->records_size) {
-        record_view r;
-        if (read_record(s, pos, &r) < 0) {
-            log_error("binlog: %s: segment %"PRIu64": a record at byte %zu does not fit", f->path, s->first, pos);
+    while (pos < seg->records_size) {
+        record_view rec;
+        if (read_record(seg, pos, &rec) < 0) {
+            log_error("binlog: %s: segment %"PRIu64": a record at byte %zu does not fit", file->path, seg->first, pos);
             return -1;
         }
-        if (r.index != *last + 1) {
-            log_error("binlog: %s: record %"PRIu64" after %"PRIu64": a gap", f->path, r.index, *last);
+        if (rec.index != *last + 1) {
+            log_error("binlog: %s: record %"PRIu64" after %"PRIu64": a gap", file->path, rec.index, *last);
             return -1;
         }
-        *last = r.index;
-        if (r.index > from) {
-            if (binlog_apply(r.type, r.payload, r.payload_size) < 0) {
-                log_error("binlog: %s: record %"PRIu64" of type %u can't be applied", f->path, r.index, r.type);
+        *last = rec.index;
+        if (rec.index > from) {
+            if (binlog_apply(rec.type, rec.payload, rec.payload_size) < 0) {
+                log_error("binlog: %s: record %"PRIu64" of type %u can't be applied", file->path, rec.index, rec.type);
                 return -1;
             }
             applied++;
         }
         seen++;
-        pos += r.size;
+        pos += rec.size;
     }
-    if (seen != s->count) {
-        log_error("binlog: %s: segment %"PRIu64" has %u records, not %u", f->path, s->first, seen, s->count);
+    if (seen != seg->count) {
+        log_error("binlog: %s: segment %"PRIu64" has %u records, not %u", file->path, seg->first, seen, seg->count);
         return -1;
     }
-    if (*last != s->last) {
-        log_error("binlog: %s: segment %"PRIu64" ends at %"PRIu64", not %"PRIu64, f->path, s->first, *last, s->last);
+    if (*last != seg->last) {
+        log_error("binlog: %s: segment %"PRIu64" ends at %"PRIu64", not %"PRIu64, file->path, seg->first, *last, seg->last);
         return -1;
     }
     return applied;
@@ -784,7 +784,7 @@ static int64_t apply_segment(const file_info *f, const segment_view *s, uint64_t
  * the end of the last file is cut off the file, anywhere else it is an
  * error.
  */
-static int64_t replay_file(const file_info *f, bool is_last, uint64_t from, uint64_t *last)
+static int64_t replay_file(const file_info *file, bool is_last, uint64_t from, uint64_t *last)
 {
     int64_t result = -1;
     int64_t applied = 0;
@@ -792,26 +792,26 @@ static int64_t replay_file(const file_info *f, bool is_last, uint64_t from, uint
     memset(&buf, 0, sizeof(buf));
     size_t pos = 0;
     const char *bad = NULL;     /* why the segment at pos can't be read */
-    int fd = open(f->path, O_RDWR);
+    int fd = open(file->path, O_RDWR);
     if (fd < 0) {
-        log_error("binlog: open %s: %s", f->path, strerror(errno));
+        log_error("binlog: open %s: %s", file->path, strerror(errno));
         return -1;
     }
     struct stat st;
     if (fstat(fd, &st) < 0) {
-        log_error("binlog: stat %s: %s", f->path, strerror(errno));
+        log_error("binlog: stat %s: %s", file->path, strerror(errno));
         goto done;
     }
     size_t size = (size_t)st.st_size;
 
     while (pos < size) {
         segment_view s;
-        int ret = read_segment(fd, f->path, size, pos, &buf, &s, &bad);
+        int ret = read_segment(fd, file->path, size, pos, &buf, &s, &bad);
         if (ret < 0)
             goto done;
         if (ret > 0)
             break;
-        int64_t n = apply_segment(f, &s, from, last);
+        int64_t n = apply_segment(file, &s, from, last);
         if (n < 0)
             goto done;
         applied += n;
@@ -820,12 +820,12 @@ static int64_t replay_file(const file_info *f, bool is_last, uint64_t from, uint
 
     if (bad != NULL) {
         if (!is_last) {
-            log_error("binlog: %s: %s at byte %zu, and files follow it", f->path, bad, pos);
+            log_error("binlog: %s: %s at byte %zu, and files follow it", file->path, bad, pos);
             goto done;
         }
-        log_error("binlog: %s: %s at byte %zu, the end of the file is cut off", f->path, bad, pos);
+        log_error("binlog: %s: %s at byte %zu, the end of the file is cut off", file->path, bad, pos);
         if (ftruncate(fd, (off_t)pos) < 0) {
-            log_error("binlog: ftruncate %s: %s", f->path, strerror(errno));
+            log_error("binlog: ftruncate %s: %s", file->path, strerror(errno));
             goto done;
         }
     }
@@ -914,22 +914,22 @@ static int open_file(uint64_t start)
 {
     char path[1400];
     snprintf(path, sizeof(path), "%s/%020"PRIu64".bin", binlog_dir, start);
-    int f = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
-    if (f < 0) {
+    int new_fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    if (new_fd < 0) {
         log_fatal("binlog: open %s: %s", path, strerror(errno));
         return -1;
     }
     /* its size: a torn write is cut back to it, so it must be right */
     struct stat st;
-    if (fstat(f, &st) < 0) {
+    if (fstat(new_fd, &st) < 0) {
         log_fatal("binlog: stat %s: %s", path, strerror(errno));
-        close(f);
+        close(new_fd);
         return -1;
     }
     file_size = (uint64_t)st.st_size;
     if (write_fd >= 0)
         close(write_fd);
-    write_fd = f;
+    write_fd = new_fd;
     return 0;
 }
 
@@ -957,8 +957,8 @@ static int write_out(void)
     }
     size_t done = 0;
     while (done < out.size) {
-        ssize_t n = write(write_fd, out.data + done, out.size - done);
-        if (n < 0) {
+        ssize_t written = write(write_fd, out.data + done, out.size - done);
+        if (written < 0) {
             if (errno == EINTR)
                 continue;
             char why[300];
@@ -973,7 +973,7 @@ static int write_out(void)
             out.size = 0;
             return -1;
         }
-        done += (size_t)n;
+        done += (size_t)written;
     }
     file_size += out.size;
     out.size = 0;
@@ -1092,12 +1092,12 @@ static int absorb_batch(binlog_buf *kept, binlog_buf *batch)
 
 /* the requests of the records of b, with the sequence numbers of the first
  * and the last record of each: 0, or -1 if memory ran out */
-static int list_requests(const binlog_buf *b, request_list *list)
+static int list_requests(const binlog_buf *buf, request_list *list)
 {
     list->count = 0;
     size_t start = 0;
-    for (size_t k = 0; k < b->nends; k++) {
-        size_t end = b->ends[k];
+    for (size_t k = 0; k < buf->nends; k++) {
+        size_t end = buf->ends[k];
         if (list->count == list->cap) {
             size_t cap = list->cap ? list->cap * 2 : 256;
             request_span *more = realloc(list->items, cap * sizeof(request_span));
@@ -1108,14 +1108,14 @@ static int list_requests(const binlog_buf *b, request_list *list)
         }
         /* the last record is the one that ends at end */
         size_t pos = start;
-        size_t len = record_len(b->data + pos);
+        size_t len = record_len(buf->data + pos);
         while (pos + len < end) {
             pos += len;
-            len = record_len(b->data + pos);
+            len = record_len(buf->data + pos);
         }
         request_span *r = &list->items[list->count];
-        r->first = record_index(b->data + start);
-        r->last = record_index(b->data + pos);
+        r->first = record_index(buf->data + start);
+        r->last = record_index(buf->data + pos);
         r->end = end;
         list->count++;
         start = end;
@@ -1125,14 +1125,14 @@ static int list_requests(const binlog_buf *b, request_list *list)
 
 /* the request of list with a record at or below x and one above it, or
  * NULL. The requests of a writer are in order, one after the other */
-static const request_span *straddling(const request_list *list, uint64_t x)
+static const request_span *straddling(const request_list *list, uint64_t cut)
 {
     /* how many start at or below x */
     size_t lo = 0;
     size_t hi = list->count;
     while (lo < hi) {
         size_t mid = lo + (hi - lo) / 2;
-        if (list->items[mid].first <= x)
+        if (list->items[mid].first <= cut)
             lo = mid + 1;
         else
             hi = mid;
@@ -1140,7 +1140,7 @@ static const request_span *straddling(const request_list *list, uint64_t x)
     if (lo == 0)
         return NULL;
     const request_span *r = &list->items[lo - 1];
-    if (r->last > x)
+    if (r->last > cut)
         return r;
     return NULL;
 }
@@ -1153,19 +1153,19 @@ static const request_span *straddling(const request_list *list, uint64_t x)
  */
 static uint64_t request_cut(uint64_t watermark)
 {
-    uint64_t x = watermark;
+    uint64_t cut = watermark;
     bool moved = true;
     while (moved) {
         moved = false;
         for (int i = 0; i < writer_count(); i++) {
-            const request_span *r = straddling(&requests[i], x);
+            const request_span *r = straddling(&requests[i], cut);
             if (r == NULL)
                 continue;
-            x = r->first - 1;
+            cut = r->first - 1;
             moved = true;
         }
     }
-    return x;
+    return cut;
 }
 
 /* the bytes of the records of a writer that are whole requests up to x */
@@ -1190,37 +1190,37 @@ static void merge_prefixes(const size_t *prefix, uint64_t *last, uint64_t *count
     for (int i = 0; i < writer_count(); i++)
         reader_init(&readers[i], pending[i].data, prefix[i]);
     for (;;) {
-        rec_reader *r = lowest_reader(readers, writer_count());
-        if (r == NULL)
+        rec_reader *reader = lowest_reader(readers, writer_count());
+        if (reader == NULL)
             break;
-        if (r->index != *last + 1)
-            log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, r->index, *last);
-        if (buf_append(&out, r->data + r->pos, r->len) < 0) {
+        if (reader->index != *last + 1)
+            log_fatal("bug: binlog record %"PRIu64" after %"PRIu64, reader->index, *last);
+        if (buf_append(&out, reader->data + reader->pos, reader->len) < 0) {
             break_binlog("out of memory for the records of a round");
             return;
         }
-        *last = r->index;
+        *last = reader->index;
         (*count)++;
-        r->pos += r->len;
-        reader_peek(r);
+        reader->pos += reader->len;
+        reader_peek(reader);
     }
 }
 
 /* the records of a writer up to prefix are in out: away */
-static void drop_prefix(binlog_buf *b, size_t prefix)
+static void drop_prefix(binlog_buf *buf, size_t prefix)
 {
     if (prefix == 0)
         return;
-    memmove(b->data, b->data + prefix, b->size - prefix);
-    b->size -= prefix;
+    memmove(buf->data, buf->data + prefix, buf->size - prefix);
+    buf->size -= prefix;
     size_t kept = 0;
-    for (size_t k = 0; k < b->nends; k++) {
-        if (b->ends[k] <= prefix)
+    for (size_t k = 0; k < buf->nends; k++) {
+        if (buf->ends[k] <= prefix)
             continue;
-        b->ends[kept] = b->ends[k] - prefix;
+        buf->ends[kept] = buf->ends[k] - prefix;
         kept++;
     }
-    b->nends = kept;
+    buf->nends = kept;
 }
 
 /* the head of the segment in out, with its crc32 */

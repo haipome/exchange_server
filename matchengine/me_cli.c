@@ -60,13 +60,13 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
 {
     if (argc == 1) {
         for (size_t i = 0; i < market_count(); i++) {
-            market_t *m = market_at(i);
-            market_lock_read(m);
-            const char *status = m->status == MARKET_STATUS_NORMAL ? "normal" : "suspended";
-            const char *kind = m->dedicated ? "dedicated" : "shared";
-            nw_cli_printf(ses, "%-6u %-16s %-9s writer %-3d %-9s last %-20s orders %u\n", m->id, m->name, status,
-                    m->writer, kind, dec_str(m->last, false), dict_size(m->orders));
-            market_unlock(m);
+            market_t *market = market_at(i);
+            market_lock_read(market);
+            const char *status = market->status == MARKET_STATUS_NORMAL ? "normal" : "suspended";
+            const char *kind = market->dedicated ? "dedicated" : "shared";
+            nw_cli_printf(ses, "%-6u %-16s %-9s writer %-3d %-9s last %-20s orders %u\n", market->id, market->name, status,
+                    market->writer, kind, dec_str(market->last, false), dict_size(market->orders));
+            market_unlock(market);
         }
         return;
     }
@@ -78,12 +78,12 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
     char *end;
     unsigned long id = strtoul(argv[2], &end, 10);
     bool is_id = end != argv[2] && *end == '\0';
-    market_t *m;
+    market_t *market;
     if (is_id)
-        m = market_get_id((uint32_t)id);
+        market = market_get_id((uint32_t)id);
     else
-        m = market_get(argv[2]);
-    if (m == NULL) {
+        market = market_get(argv[2]);
+    if (market == NULL) {
         nw_cli_printf(ses, "no market %s\n", argv[2]);
         return;
     }
@@ -91,13 +91,13 @@ static void on_market(nw_ses *ses, int argc, char *argv[])
     me_task t;
     memset(&t, 0, sizeof(t));
     t.type = TASK_SET_MARKET_STATUS;
-    t.market = m;
+    t.market = market;
     t.status.status = strcmp(argv[1], "suspend") == 0 ? MARKET_STATUS_SUSPENDED : MARKET_STATUS_NORMAL;
-    if (writer_post_market(m, &t, sizeof(t)) < 0) {
+    if (writer_post_market(market, &t, sizeof(t)) < 0) {
         nw_cli_printf(ses, "the writer is busy, try again\n");
         return;
     }
-    log_info("cli: market %s %u %s", argv[1], m->id, m->name);
+    log_info("cli: market %s %u %s", argv[1], market->id, market->name);
     nw_cli_printf(ses, "ok\n");
 }
 

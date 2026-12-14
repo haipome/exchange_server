@@ -118,7 +118,7 @@ void message_order(const order_t *order)
     put(&ev, sizeof(ev));
 }
 
-void message_trade(double time, uint64_t trade_id, const market_t *m, uint32_t taker_side,
+void message_trade(double time, uint64_t trade_id, const market_t *market, uint32_t taker_side,
         const order_t *ask, const order_t *bid, dec_t price, dec_t amount, dec_t money,
         dec_t ask_fee, const asset_t *ask_fee_asset, dec_t bid_fee, const asset_t *bid_fee_asset)
 {
@@ -129,7 +129,7 @@ void message_trade(double time, uint64_t trade_id, const market_t *m, uint32_t t
     ev.taker_side = taker_side;
     ev.time = time;
     ev.id = trade_id;
-    ev.market = m;
+    ev.market = market;
     ev.ask_id = ask->id;
     ev.bid_id = bid->id;
     ev.ask_user = ask->user_id;
@@ -198,62 +198,62 @@ static int on_thread_start(nw_exe *e)
     return 0;
 }
 
-static void text_trade(json_writer *w, const trade_event *ev)
+static void text_trade(json_writer *json, const trade_event *ev)
 {
-    json_begin_obj(w);
-    json_add_uint(w, "id", ev->id);
-    json_add_real(w, "time", ev->time);
-    json_add_uint(w, "market_id", ev->market->id);
-    json_add_str(w, "market", ev->market->name);
-    json_add_int(w, "taker_side", ev->taker_side);
-    json_add_str(w, "price", dec_str(ev->price, false));
-    json_add_str(w, "amount", dec_str(ev->amount, false));
-    json_add_str(w, "money", dec_str(ev->money, false));
-    json_add_uint(w, "ask_id", ev->ask_id);
-    json_add_uint(w, "ask_user", ev->ask_user);
-    json_add_str(w, "ask_fee", dec_str(ev->ask_fee, false));
-    json_add_uint(w, "ask_fee_asset_id", ev->ask_fee_asset->id);
-    json_add_str(w, "ask_fee_asset", ev->ask_fee_asset->name);
-    json_add_uint(w, "bid_id", ev->bid_id);
-    json_add_uint(w, "bid_user", ev->bid_user);
-    json_add_str(w, "bid_fee", dec_str(ev->bid_fee, false));
-    json_add_uint(w, "bid_fee_asset_id", ev->bid_fee_asset->id);
-    json_add_str(w, "bid_fee_asset", ev->bid_fee_asset->name);
-    json_end_obj(w);
+    json_begin_obj(json);
+    json_add_uint(json, "id", ev->id);
+    json_add_real(json, "time", ev->time);
+    json_add_uint(json, "market_id", ev->market->id);
+    json_add_str(json, "market", ev->market->name);
+    json_add_int(json, "taker_side", ev->taker_side);
+    json_add_str(json, "price", dec_str(ev->price, false));
+    json_add_str(json, "amount", dec_str(ev->amount, false));
+    json_add_str(json, "money", dec_str(ev->money, false));
+    json_add_uint(json, "ask_id", ev->ask_id);
+    json_add_uint(json, "ask_user", ev->ask_user);
+    json_add_str(json, "ask_fee", dec_str(ev->ask_fee, false));
+    json_add_uint(json, "ask_fee_asset_id", ev->ask_fee_asset->id);
+    json_add_str(json, "ask_fee_asset", ev->ask_fee_asset->name);
+    json_add_uint(json, "bid_id", ev->bid_id);
+    json_add_uint(json, "bid_user", ev->bid_user);
+    json_add_str(json, "bid_fee", dec_str(ev->bid_fee, false));
+    json_add_uint(json, "bid_fee_asset_id", ev->bid_fee_asset->id);
+    json_add_str(json, "bid_fee_asset", ev->bid_fee_asset->name);
+    json_end_obj(json);
 }
 
-static void text_balance(json_writer *w, const balance_event *ev)
+static void text_balance(json_writer *json, const balance_event *ev)
 {
-    json_begin_obj(w);
-    json_add_real(w, "time", ev->time);
-    json_add_uint(w, "user", ev->user_id);
-    json_add_uint(w, "asset_id", ev->asset->id);
-    json_add_str(w, "asset", ev->asset->name);
-    json_add_str(w, "business", ev->business);
-    json_add_str(w, "change", dec_str(ev->change, false));
-    json_add_str(w, "balance", dec_str(ev->balance, false));
+    json_begin_obj(json);
+    json_add_real(json, "time", ev->time);
+    json_add_uint(json, "user", ev->user_id);
+    json_add_uint(json, "asset_id", ev->asset->id);
+    json_add_str(json, "asset", ev->asset->name);
+    json_add_str(json, "business", ev->business);
+    json_add_str(json, "change", dec_str(ev->change, false));
+    json_add_str(json, "balance", dec_str(ev->balance, false));
     if (ev->detail_len) {
-        json_add_raw(w, "detail", ev->detail, ev->detail_len);
+        json_add_raw(json, "detail", ev->detail, ev->detail_len);
     } else if (ev->market) {
-        json_add_obj(w, "detail");
-        json_add_uint(w, "mi", ev->market->id);
-        json_add_str(w, "m", ev->market->name);
-        json_add_uint(w, "i", ev->order_id);
-        json_add_uint(w, "t", ev->trade_id);
-        json_end_obj(w);
+        json_add_obj(json, "detail");
+        json_add_uint(json, "mi", ev->market->id);
+        json_add_str(json, "m", ev->market->name);
+        json_add_uint(json, "i", ev->order_id);
+        json_add_uint(json, "t", ev->trade_id);
+        json_end_obj(json);
     }
-    json_end_obj(w);
+    json_end_obj(json);
 }
 
 static void on_task(nw_exe *e, void *data, size_t size)
 {
-    static __thread json_writer w;
+    static __thread json_writer json;
     static __thread bool ready;
     if (!ready) {
-        json_writer_init(&w, 0);
+        json_writer_init(&json, 0);
         ready = true;
     }
-    json_writer_reset(&w);
+    json_writer_reset(&json);
 
     uint32_t type;
     memcpy(&type, data, sizeof(type));
@@ -262,24 +262,24 @@ static void on_task(nw_exe *e, void *data, size_t size)
     case EVENT_ORDER: {
         const order_event *ev = data;
         log = log_orders;
-        write_order(&w, &ev->order, false);   /* done: nothing frozen */
+        write_order(&json, &ev->order, false);   /* done: nothing frozen */
         break;
     }
     case EVENT_TRADE:
         log = log_trades;
-        text_trade(&w, data);
+        text_trade(&json, data);
         break;
     case EVENT_BALANCE:
         log = log_balances;
-        text_balance(&w, data);
+        text_balance(&json, data);
         break;
     default:
         return;
     }
     size_t len;
-    const char *text = json_writer_data(&w, &len);
+    const char *text = json_writer_data(&json, &len);
     if (text == NULL) {
-        log_error("message: can't make the text of an event of type %u: %d", type, json_writer_error(&w));
+        log_error("message: can't make the text of an event of type %u: %d", type, json_writer_error(&json));
         return;
     }
     dlog(log, "%.*s", (int)len, text);

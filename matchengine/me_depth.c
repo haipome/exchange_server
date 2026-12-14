@@ -72,27 +72,27 @@ static size_t levels_of(market_t *m, uint32_t side, depth_level *levels, size_t 
 {
     skiplist_iter iter;
     skiplist_node *node;
-    size_t n = 0, orders = 0;
+    size_t nlevels = 0, orders = 0;
     skiplist_iter_init(&iter, side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids);
     while ((node = skiplist_next(&iter)) != NULL) {
-        const order_t *o = node->value;
+        const order_t *order = node->value;
         if (orders == max_orders) {
             /* the last level may have more orders than were added up: not
              * told rather than told wrong */
-            if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0)
-                n--;
+            if (nlevels > 0 && dec_cmp(levels[nlevels - 1].price, order->price) == 0)
+                nlevels--;
             break;
         }
         orders++;
-        if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0) {
-            level_add(&levels[n - 1].amount, o->left);
+        if (nlevels > 0 && dec_cmp(levels[nlevels - 1].price, order->price) == 0) {
+            level_add(&levels[nlevels - 1].amount, order->left);
             continue;
         }
-        levels[n].price = o->price;
-        levels[n].amount = o->left;
-        n++;
+        levels[nlevels].price = order->price;
+        levels[nlevels].amount = order->left;
+        nlevels++;
     }
-    return n;
+    return nlevels;
 }
 
 /* the levels of both sides, under the read lock, into a snapshot of their
@@ -136,24 +136,24 @@ static void publish(market_t *m, depth_snap *s)
 /* a new snapshot of a market whose book changed since the last one, told
  * in notify_body. Nothing if it did not change; if memory ran out, it is
  * tried again in the next interval, the version still being older */
-static void refresh(market_t *m)
+static void refresh(market_t *market)
 {
-    uint64_t version = __atomic_load_n(&m->book_version, __ATOMIC_ACQUIRE);
-    if (m->depth->version == version)
+    uint64_t version = __atomic_load_n(&market->book_version, __ATOMIC_ACQUIRE);
+    if (market->depth->version == version)
         return;             /* m->depth is changed on this thread only */
 
-    depth_snap *s = make(m);
-    if (s == NULL) {
-        log_error("depth of %s: out of memory", m->name);
+    depth_snap *snap = make(market);
+    if (snap == NULL) {
+        log_error("depth of %s: out of memory", market->name);
         return;
     }
     json_begin_arr(&notify_body);
-    json_put_uint(&notify_body, m->id);
-    json_put_uint(&notify_body, s->version);
-    json_put_real(&notify_body, s->time);
+    json_put_uint(&notify_body, market->id);
+    json_put_uint(&notify_body, snap->version);
+    json_put_real(&notify_body, snap->time);
     json_end_arr(&notify_body);
     notify_count++;
-    publish(m, s);
+    publish(market, snap);
 }
 
 /*

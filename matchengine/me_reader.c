@@ -53,66 +53,66 @@ static void on_reader_stop(nw_exe *exe)
  * after it.
  */
 
-static void collect_balance(const asset_t *asset, const balance_t *b, void *arg)
+static void collect_balance(const asset_t *asset, const balance_t *balance, void *arg)
 {
-    balance_list *l = arg;
-    if (l->count == l->cap) {
-        size_t cap = l->cap ? l->cap * 2 : 16;
-        asset_balance *more = realloc(l->items, cap * sizeof(asset_balance));
+    balance_list *list = arg;
+    if (list->count == list->cap) {
+        size_t cap = list->cap ? list->cap * 2 : 16;
+        asset_balance *more = realloc(list->items, cap * sizeof(asset_balance));
         if (more == NULL) {
-            l->lost = true;
+            list->lost = true;
             return;
         }
-        l->items = more;
-        l->cap = cap;
+        list->items = more;
+        list->cap = cap;
     }
-    l->items[l->count] = (asset_balance){ asset, *b };
-    l->count++;
+    list->items[list->count] = (asset_balance){ asset, *balance };
+    list->count++;
 }
 
-static void do_asset_query(const me_task *t)
+static void do_asset_query(const me_task *task)
 {
     balance_list list = { NULL, 0, 0, false };
-    const uint32_t *ids = (const uint32_t *)t->tail;
-    balance_user u;
-    bool found = balance_lock_read(&u, t->user_id) == 0;
-    if (t->query.count) {
-        list.items = calloc(t->query.count, sizeof(asset_balance));
+    const uint32_t *ids = (const uint32_t *)task->tail;
+    balance_user user;
+    bool found = balance_lock_read(&user, task->user_id) == 0;
+    if (task->query.count) {
+        list.items = calloc(task->query.count, sizeof(asset_balance));
         if (list.items == NULL)
             list.lost = true;
-        for (uint32_t i = 0; list.items && i < t->query.count; i++) {
-            const asset_t *a = asset_get_id(ids[i]);
-            list.items[list.count].asset = a;
+        for (uint32_t i = 0; list.items && i < task->query.count; i++) {
+            const asset_t *asset = asset_get_id(ids[i]);
+            list.items[list.count].asset = asset;
             if (found)
-                balance_get(&u, a, &list.items[list.count].b);
+                balance_get(&user, asset, &list.items[list.count].b);
             else
                 memset(&list.items[list.count].b, 0, sizeof(balance_t));
             list.count++;
         }
     } else if (found) {
-        balance_foreach(&u, collect_balance, &list);
+        balance_foreach(&user, collect_balance, &list);
     }
     if (found)
-        balance_unlock(&u);
+        balance_unlock(&user);
 
     /* some balances only would look like all of them */
     if (list.lost) {
         free(list.items);
-        reply_error(t, ERR_INTERNAL);
+        reply_error(task, ERR_INTERNAL);
         return;
     }
-    json_writer *w = reply_begin();
-    json_begin_obj(w);
+    json_writer *json = reply_begin();
+    json_begin_obj(json);
     for (size_t i = 0; i < list.count; i++) {
-        const asset_t *a = list.items[i].asset;
-        json_add_obj(w, a->name);
-        json_add_uint(w, "id", a->id);
-        json_add_str(w, "available", asset_str(a, list.items[i].b.available));
-        json_add_str(w, "frozen", asset_str(a, list.items[i].b.frozen));
-        json_end_obj(w);
+        const asset_t *asset = list.items[i].asset;
+        json_add_obj(json, asset->name);
+        json_add_uint(json, "id", asset->id);
+        json_add_str(json, "available", asset_str(asset, list.items[i].b.available));
+        json_add_str(json, "frozen", asset_str(asset, list.items[i].b.frozen));
+        json_end_obj(json);
     }
-    json_end_obj(w);
-    reply_end(t, w);
+    json_end_obj(json);
+    reply_end(task, json);
     free(list.items);
 }
 
@@ -133,122 +133,124 @@ static void write_levels(json_writer *w, const char *key, const depth_level *lev
  * the depth thread takes it to make the snapshots. With the version the asker has, and nothing changed, only the
  * version is told.
  */
-static void do_depth(const me_task *t)
+static void do_depth(const me_task *task)
 {
-    depth_snap *s = depth_get(t->market);
-    if (s == NULL) {
-        reply_error(t, ERR_INTERNAL);
+    depth_snap *snap = depth_get(task->market);
+    if (snap == NULL) {
+        reply_error(task, ERR_INTERNAL);
         return;
     }
-    json_writer *w = reply_begin();
-    json_begin_obj(w);
-    json_add_uint(w, "version", s->version);
-    json_add_real(w, "time", s->time);
-    if (t->depth.has_version && t->depth.version == s->version) {
-        json_add_bool(w, "unchanged", true);
+    json_writer *json = reply_begin();
+    json_begin_obj(json);
+    json_add_uint(json, "version", snap->version);
+    json_add_real(json, "time", snap->time);
+    if (task->depth.has_version && task->depth.version == snap->version) {
+        json_add_bool(json, "unchanged", true);
     } else {
         static __thread depth_level out[ME_DEPTH_LIMIT_MAX];
-        size_t n = depth_merge(s->levels, s->nasks, MARKET_ORDER_SIDE_ASK, t->depth.interval, out, t->depth.limit);
-        write_levels(w, "asks", out, n);
-        n = depth_merge(s->levels + s->nasks, s->nbids, MARKET_ORDER_SIDE_BID, t->depth.interval, out, t->depth.limit);
-        write_levels(w, "bids", out, n);
+        dec_t interval = task->depth.interval;
+        uint32_t limit = task->depth.limit;
+        size_t n = depth_merge(snap->levels, snap->nasks, MARKET_ORDER_SIDE_ASK, interval, out, limit);
+        write_levels(json, "asks", out, n);
+        n = depth_merge(snap->levels + snap->nasks, snap->nbids, MARKET_ORDER_SIDE_BID, interval, out, limit);
+        write_levels(json, "bids", out, n);
     }
-    json_end_obj(w);
-    reply_end(t, w);
-    depth_put(s);
+    json_end_obj(json);
+    reply_end(task, json);
+    depth_put(snap);
 }
 
-static void do_pending(const me_task *t)
+static void do_pending(const me_task *task)
 {
     order_t orders[ME_PENDING_LIMIT_MAX];
     size_t total;
-    size_t offset = (size_t)t->pending.offset;
-    size_t limit = (size_t)t->pending.limit;
-    market_lock_read(t->market);
-    size_t n = order_pending(t->market, t->user_id, offset, limit, orders, &total);
-    market_unlock(t->market);
+    size_t offset = (size_t)task->pending.offset;
+    size_t limit = (size_t)task->pending.limit;
+    market_lock_read(task->market);
+    size_t n = order_pending(task->market, task->user_id, offset, limit, orders, &total);
+    market_unlock(task->market);
 
     json_writer *w = reply_begin();
     json_begin_obj(w);
-    json_add_uint(w, "offset", t->pending.offset);
-    json_add_uint(w, "limit", t->pending.limit);
+    json_add_uint(w, "offset", task->pending.offset);
+    json_add_uint(w, "limit", task->pending.limit);
     json_add_uint(w, "total", total);
     json_add_arr(w, "records");
     for (size_t i = 0; i < n; i++)
         write_order(w, &orders[i], true);
     json_end_arr(w);
     json_end_obj(w);
-    reply_end(t, w);
+    reply_end(task, w);
 }
 
-static void do_order_detail(const me_task *t)
+static void do_order_detail(const me_task *task)
 {
     order_t order;
-    market_lock_read(t->market);
-    const order_t *o = order_get(t->market, t->order.order_id);
+    market_lock_read(task->market);
+    const order_t *o = order_get(task->market, task->order.order_id);
     if (o)
         order = *o;
-    market_unlock(t->market);
+    market_unlock(task->market);
 
     json_writer *w = reply_begin();
     if (o)
         write_order(w, &order, true);
     else
         json_put_null(w);
-    reply_end(t, w);
+    reply_end(task, w);
 }
 
-static void do_market_status(const me_task *t)
+static void do_market_status(const me_task *task)
 {
-    market_t *m = t->market;
-    market_lock_read(m);
-    uint32_t status = m->status;
-    dec_t last = m->last;
-    size_t orders = dict_size(m->orders);
-    skiplist_node *ask = skiplist_first(m->asks), *bid = skiplist_first(m->bids);
+    market_t *market = task->market;
+    market_lock_read(market);
+    uint32_t status = market->status;
+    dec_t last = market->last;
+    size_t orders = dict_size(market->orders);
+    skiplist_node *ask = skiplist_first(market->asks), *bid = skiplist_first(market->bids);
     dec_t ask_price = ask ? ((order_t *)ask->value)->price : (dec_t){ 0, 0 };
     dec_t bid_price = bid ? ((order_t *)bid->value)->price : (dec_t){ 0, 0 };
-    market_unlock(m);
+    market_unlock(market);
 
-    json_writer *w = reply_begin();
-    json_begin_obj(w);
-    json_add_uint(w, "id", m->id);
-    json_add_str(w, "name", m->name);
-    json_add_str(w, "status", status == MARKET_STATUS_NORMAL ? "normal" : "suspended");
-    json_add_str(w, "last", dec_str(last, false));
+    json_writer *json = reply_begin();
+    json_begin_obj(json);
+    json_add_uint(json, "id", market->id);
+    json_add_str(json, "name", market->name);
+    json_add_str(json, "status", status == MARKET_STATUS_NORMAL ? "normal" : "suspended");
+    json_add_str(json, "last", dec_str(last, false));
     if (ask)
-        json_add_str(w, "ask", dec_str(ask_price, false));
+        json_add_str(json, "ask", dec_str(ask_price, false));
     else
-        json_add_null(w, "ask");
+        json_add_null(json, "ask");
     if (bid)
-        json_add_str(w, "bid", dec_str(bid_price, false));
+        json_add_str(json, "bid", dec_str(bid_price, false));
     else
-        json_add_null(w, "bid");
-    json_add_uint(w, "orders", orders);
-    json_end_obj(w);
-    reply_end(t, w);
+        json_add_null(json, "bid");
+    json_add_uint(json, "orders", orders);
+    json_end_obj(json);
+    reply_end(task, json);
 }
 
-static void do_request(const me_task *t)
+static void do_request(const me_task *task)
 {
-    switch (t->command) {
+    switch (task->command) {
     case CMD_ASSET_QUERY:
-        do_asset_query(t);
+        do_asset_query(task);
         break;
     case CMD_ORDER_DEPTH:
-        do_depth(t);
+        do_depth(task);
         break;
     case CMD_ORDER_PENDING:
-        do_pending(t);
+        do_pending(task);
         break;
     case CMD_ORDER_PENDING_DETAIL:
-        do_order_detail(t);
+        do_order_detail(task);
         break;
     case CMD_MARKET_STATUS:
-        do_market_status(t);
+        do_market_status(task);
         break;
     default:
-        reply_error(t, ERR_METHOD_NOT_FOUND);
+        reply_error(task, ERR_METHOD_NOT_FOUND);
         break;
     }
 }
@@ -274,8 +276,8 @@ static void on_reader_task(nw_exe *exe, void *data, size_t size)
 
 int init_reader(void)
 {
-    int n = settings.reader_num;
-    readers = calloc((size_t)n, sizeof(nw_exe *));
+    int count = settings.reader_num;
+    readers = calloc((size_t)count, sizeof(nw_exe *));
     if (readers == NULL)
         return -1;
     nw_exe_cfg cfg;
@@ -287,7 +289,7 @@ int init_reader(void)
     type.on_task = on_reader_task;
     type.on_thread_start = on_reader_start;
     type.on_thread_stop = on_reader_stop;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < count; i++) {
         readers[i] = nw_exe_create(&cfg, &type, (void *)(intptr_t)i);
         if (readers[i] == NULL)
             return -1;

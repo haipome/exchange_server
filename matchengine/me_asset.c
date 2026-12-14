@@ -77,13 +77,13 @@ int init_asset(const char *path)
 
     for (size_t i = 0; i < count; i++) {
         const json_val *node = json_arr_get(root, i);
-        asset_t *a = &assets[i];
+        asset_t *asset = &assets[i];
         char *name = NULL;
         if (!json_is_obj(node)) {
             fprintf(stderr, "assets: item %zu: not an object\n", i);
             goto out;
         }
-        if (read_asset(node, a, &name) < 0) {
+        if (read_asset(node, asset, &name) < 0) {
             fprintf(stderr, "assets: item %zu is wrong\n", i);
             free(name);
             goto out;
@@ -94,25 +94,25 @@ int init_asset(const char *path)
             free(name);
             goto out;
         }
-        memcpy(a->name, name, len + 1);
+        memcpy(asset->name, name, len + 1);
         free(name);
-        if (a->id == 0) {
-            fprintf(stderr, "assets: %s: id must be > 0\n", a->name);
+        if (asset->id == 0) {
+            fprintf(stderr, "assets: %s: id must be > 0\n", asset->name);
             goto out;
         }
-        if (a->prec < 0 || a->prec > DEC_MAX_SCALE) {
-            fprintf(stderr, "assets: %s: prec %d is not in [0, %d]\n", a->name, a->prec, DEC_MAX_SCALE);
+        if (asset->prec < 0 || asset->prec > DEC_MAX_SCALE) {
+            fprintf(stderr, "assets: %s: prec %d is not in [0, %d]\n", asset->name, asset->prec, DEC_MAX_SCALE);
             goto out;
         }
-        if (dict_find(by_name, a->name) || dict_find(by_id, (void *)(uintptr_t)a->id)) {
-            fprintf(stderr, "assets: %s: the name or the id %u is there twice\n", a->name, a->id);
+        if (dict_find(by_name, asset->name) || dict_find(by_id, (void *)(uintptr_t)asset->id)) {
+            fprintf(stderr, "assets: %s: the name or the id %u is there twice\n", asset->name, asset->id);
             goto out;
         }
-        if (dict_add(by_name, a->name, a) == NULL) {
+        if (dict_add(by_name, asset->name, asset) == NULL) {
             fprintf(stderr, "assets: out of memory\n");
             goto out;
         }
-        if (dict_add(by_id, (void *)(uintptr_t)a->id, a) == NULL) {
+        if (dict_add(by_id, (void *)(uintptr_t)asset->id, asset) == NULL) {
             fprintf(stderr, "assets: out of memory\n");
             goto out;
         }

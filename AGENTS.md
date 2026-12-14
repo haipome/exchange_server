@@ -18,17 +18,17 @@
 
 ```c
 /* 不要 */
-if ((write ? writer_post(t->user_id, t, size) : reader_post(t, size)) < 0)
-    reply_error(t, ERR_SERVICE_BUSY);
+if ((write ? writer_post(task->user_id, task, size) : reader_post(task, size)) < 0)
+    reply_error(task, ERR_SERVICE_BUSY);
 
 /* 要 */
 int posted;
 if (write)
-    posted = writer_post(t->user_id, t, size);
+    posted = writer_post(task->user_id, task, size);
 else
-    posted = reader_post(t, size);
+    posted = reader_post(task, size);
 if (posted < 0)
-    reply_error(t, ERR_SERVICE_BUSY);
+    reply_error(task, ERR_SERVICE_BUSY);
 ```
 
 ### 2. 按顺序执行的步骤，每步单独判断
@@ -65,9 +65,9 @@ static int read_asset(const json_val *node, asset_t *a, char **name)
 
 ```c
 /* side: 1 ask, 2 bid */
-if (get_uint32(params, 2, &t->put.side) < 0)
+if (get_uint32(params, 2, &task->put.side) < 0)
     return ERR_INVALID_ARGUMENT;
-if (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID)
+if (task->put.side != MARKET_ORDER_SIDE_ASK && task->put.side != MARKET_ORDER_SIDE_BID)
     return ERR_INVALID_ARGUMENT;
 ```
 
@@ -89,6 +89,7 @@ if (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID
 
 - utils 下的文件以 `ut_` 开头，matchengine 下的以 `me_` 开头。
 - 模块对外的函数以模块名做前缀：`order_put_limit`、`market_get_id`、`depth_get`、`binlog_order`。
+- 变量名单字母只用在十行以内的小作用域，以及循环下标 `i`、`j`、`k`。用得更久的变量取有含义的名字，一般就是类型名：`market`、`order`、`task`、`user`、`json`、`buf`。
 - 请求里资产和市场一律用 id；名字保留在配置、回包、输出流水和日志里，给人看和查询用。
 
 ### 9. 出错时不要假装成功

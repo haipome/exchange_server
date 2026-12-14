@@ -41,23 +41,23 @@ static int id_compare(const void *a, const void *b)
 }
 
 /* the fields of a market; < 0 at the first that is wrong (minus its line), said on stderr */
-static int read_market(const json_val *node, market_t *m, char **name, char **stock, char **money)
+static int read_market(const json_val *node, market_t *market, char **name, char **stock, char **money)
 {
-    ERR_RET_LN(read_cfg_uint32(node, "id", &m->id, true, 0));
+    ERR_RET_LN(read_cfg_uint32(node, "id", &market->id, true, 0));
     ERR_RET_LN(read_cfg_str(node, "name", name, true, NULL));
     ERR_RET_LN(read_cfg_str(node, "stock", stock, true, NULL));
     ERR_RET_LN(read_cfg_str(node, "money", money, true, NULL));
-    ERR_RET_LN(read_cfg_int(node, "price_prec", &m->price_prec, true, 0));
-    ERR_RET_LN(read_cfg_int(node, "amount_prec", &m->amount_prec, true, 0));
-    ERR_RET_LN(read_cfg_dec(node, "min_amount", &m->min_amount, m->amount_prec, true, NULL));
-    ERR_RET_LN(read_cfg_bool(node, "dedicated", &m->dedicated, false, false));
+    ERR_RET_LN(read_cfg_int(node, "price_prec", &market->price_prec, true, 0));
+    ERR_RET_LN(read_cfg_int(node, "amount_prec", &market->amount_prec, true, 0));
+    ERR_RET_LN(read_cfg_dec(node, "min_amount", &market->min_amount, market->amount_prec, true, NULL));
+    ERR_RET_LN(read_cfg_bool(node, "dedicated", &market->dedicated, false, false));
     char def[64];
     snprintf(def, sizeof(def), "%s", dec_str(settings.market_order_protect, false));
-    ERR_RET_LN(read_cfg_dec(node, "market_order_protect", &m->protect, PROTECT_PREC, false, def));
+    ERR_RET_LN(read_cfg_dec(node, "market_order_protect", &market->protect, PROTECT_PREC, false, def));
     return 0;
 }
 
-static int load_one(const json_val *node, market_t *m, size_t i)
+static int load_one(const json_val *node, market_t *market, size_t i)
 {
     char *name = NULL, *stock = NULL, *money = NULL;
     int ret = -1;
@@ -65,7 +65,7 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: item %zu: not an object\n", i);
         return -1;
     }
-    if (read_market(node, m, &name, &stock, &money) < 0) {
+    if (read_market(node, market, &name, &stock, &money) < 0) {
         fprintf(stderr, "markets: item %zu is wrong\n", i);
         goto out;
     }
@@ -74,58 +74,58 @@ static int load_one(const json_val *node, market_t *m, size_t i)
         fprintf(stderr, "markets: item %zu: name \"%s\" is empty or longer than %d\n", i, name, MARKET_NAME_MAX_LEN);
         goto out;
     }
-    memcpy(m->name, name, len + 1);
-    if (m->id == 0) {
-        fprintf(stderr, "markets: %s: id must be > 0\n", m->name);
+    memcpy(market->name, name, len + 1);
+    if (market->id == 0) {
+        fprintf(stderr, "markets: %s: id must be > 0\n", market->name);
         goto out;
     }
-    m->stock = asset_get(stock);
-    m->money = asset_get(money);
-    if (m->stock == NULL || m->money == NULL || m->stock == m->money) {
+    market->stock = asset_get(stock);
+    market->money = asset_get(money);
+    if (market->stock == NULL || market->money == NULL || market->stock == market->money) {
         fprintf(stderr, "markets: %s: stock %s and money %s must be two assets of assets.json\n",
-                m->name, stock, money);
+                market->name, stock, money);
         goto out;
     }
-    if (m->amount_prec < 0 || m->amount_prec > m->stock->prec) {
+    if (market->amount_prec < 0 || market->amount_prec > market->stock->prec) {
         fprintf(stderr, "markets: %s: amount_prec %d is not in [0, %d], the prec of %s\n",
-                m->name, m->amount_prec, m->stock->prec, m->stock->name);
+                market->name, market->amount_prec, market->stock->prec, market->stock->name);
         goto out;
     }
-    if (m->price_prec < 0 || m->price_prec > DEC_MAX_SCALE) {
-        fprintf(stderr, "markets: %s: price_prec %d is not in [0, %d]\n", m->name, m->price_prec, DEC_MAX_SCALE);
+    if (market->price_prec < 0 || market->price_prec > DEC_MAX_SCALE) {
+        fprintf(stderr, "markets: %s: price_prec %d is not in [0, %d]\n", market->name, market->price_prec, DEC_MAX_SCALE);
         goto out;
     }
     char where[MARKET_NAME_MAX_LEN + 64];
-    snprintf(where, sizeof(where), "markets: %s.market_order_protect", m->name);
-    if (config_check_protect(where, m->protect) < 0)
+    snprintf(where, sizeof(where), "markets: %s.market_order_protect", market->name);
+    if (config_check_protect(where, market->protect) < 0)
         goto out;
-    if (dec_sign(m->min_amount) <= 0) {
-        fprintf(stderr, "markets: %s: min_amount must be > 0\n", m->name);
+    if (dec_sign(market->min_amount) <= 0) {
+        fprintf(stderr, "markets: %s: min_amount must be > 0\n", market->name);
         goto out;
     }
-    if (dict_find(by_name, m->name) || dict_find(by_id, (void *)(uintptr_t)m->id)) {
-        fprintf(stderr, "markets: %s: the name or the id %u is there twice\n", m->name, m->id);
+    if (dict_find(by_name, market->name) || dict_find(by_id, (void *)(uintptr_t)market->id)) {
+        fprintf(stderr, "markets: %s: the name or the id %u is there twice\n", market->name, market->id);
         goto out;
     }
 
-    rwlock_init(&m->lock);
-    pthread_spin_init(&m->depth_lock, PTHREAD_PROCESS_PRIVATE);
+    rwlock_init(&market->lock);
+    pthread_spin_init(&market->depth_lock, PTHREAD_PROCESS_PRIVATE);
     /* the microseconds of now: the versions of a book never repeat across
      * restarts, and keep growing as long as it changes less than a
      * million times a second */
-    m->book_version = (uint64_t)(current_timestamp() * 1e6);
-    m->status = MARKET_STATUS_NORMAL;
-    dec_make(&m->last, 0, m->price_prec);
-    if (order_init_market(m) < 0) {
-        fprintf(stderr, "markets: %s: out of memory for its book\n", m->name);
+    market->book_version = (uint64_t)(current_timestamp() * 1e6);
+    market->status = MARKET_STATUS_NORMAL;
+    dec_make(&market->last, 0, market->price_prec);
+    if (order_init_market(market) < 0) {
+        fprintf(stderr, "markets: %s: out of memory for its book\n", market->name);
         goto out;
     }
-    if (dict_add(by_name, m->name, m) == NULL) {
-        fprintf(stderr, "markets: %s: out of memory\n", m->name);
+    if (dict_add(by_name, market->name, market) == NULL) {
+        fprintf(stderr, "markets: %s: out of memory\n", market->name);
         goto out;
     }
-    if (dict_add(by_id, (void *)(uintptr_t)m->id, m) == NULL) {
-        fprintf(stderr, "markets: %s: out of memory\n", m->name);
+    if (dict_add(by_id, (void *)(uintptr_t)market->id, market) == NULL) {
+        fprintf(stderr, "markets: %s: out of memory\n", market->name);
         goto out;
     }
     ret = 0;
