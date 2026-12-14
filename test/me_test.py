@@ -165,6 +165,15 @@ def test_basic(c, n, eng):
             check(e.code == code, f"code {e.code} for {params}, {code} expected")
     check(avail(c, 1, "USDT") == D("100000"), "balance after deposit")
 
+    # an amount is at most 10^18 in the scale of its asset: 10 billion USDT
+    # (8 decimals), and not a unit more
+    check(c.call(CMD_ASSET_UPDATE, 30, A["USDT"], "deposit", 30, "10000000000", None) == "success", "10^18")
+    try:
+        c.call(CMD_ASSET_UPDATE, 30, A["USDT"], "deposit", 31, "10000000000.00000001", None)
+        check(False, "past 10^18 must be refused")
+    except RpcError as e:
+        check(e.code == 1, f"past 10^18: code {e.code}")
+
     # a bid of user 1: 1 BTC at 50000, frozen 50000 USDT
     o1 = c.call(CMD_ORDER_PUT_LIMIT, 1, M["BTCUSDT"], BID, "1", "50000", "test")
     b = balances(c, 1, "USDT")["USDT"]

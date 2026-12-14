@@ -24,10 +24,12 @@
 
 /*
  * The biggest coefficient of an amount or a value (price x amount) an order
- * may have, in the scale of its asset: 10^17, a tenth of what an int64
- * holds, so that sums of them stay far from an overflow.
+ * may have, in the scale of its asset: 10^18, a ninth of what an int64
+ * holds (10 billion of an asset of 8 decimals). What an order adds up
+ * stays below it; a sum over orders (a level of the depth) may not, and is
+ * capped there.
  */
-# define ME_MAX_COEF 100000000000000000LL
+# define ME_MAX_COEF 1000000000000000000LL
 
 typedef struct market_t {
     /* configuration */

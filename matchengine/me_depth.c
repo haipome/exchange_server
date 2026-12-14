@@ -4,6 +4,7 @@
  */
 
 # define _GNU_SOURCE
+# include <stdint.h>
 # include <stdlib.h>
 # include <string.h>
 # include <pthread.h>
@@ -55,6 +56,15 @@ void depth_put(depth_snap *s)
         free(s);
 }
 
+/* a += b for the amount of a level, which adds up orders: past what a dec_t
+ * holds, the most it holds, an amount "at least this" rather than a wrong
+ * one */
+static void level_add(dec_t *a, dec_t b)
+{
+    if (dec_add(a, *a, b) < 0)
+        a->coef = INT64_MAX;
+}
+
 /* the price levels of a side, best first, made of its first max_orders
  * orders at most: a last level that may have more orders than these is
  * left out. levels has room for max_orders. Under the lock of the market */
@@ -75,7 +85,7 @@ static size_t levels_of(market_t *m, uint32_t side, depth_level *levels, size_t 
         }
         orders++;
         if (n > 0 && dec_cmp(levels[n - 1].price, o->price) == 0) {
-            dec_add(&levels[n - 1].amount, levels[n - 1].amount, o->left);
+            level_add(&levels[n - 1].amount, o->left);
             continue;
         }
         levels[n].price = o->price;
@@ -331,7 +341,7 @@ size_t depth_merge(const depth_level *levels, size_t n, uint32_t side, dec_t int
             price.coef = c;
         }
         if (k > 0 && dec_cmp(out[k - 1].price, price) == 0) {
-            dec_add(&out[k - 1].amount, out[k - 1].amount, levels[i].amount);
+            level_add(&out[k - 1].amount, levels[i].amount);
             continue;
         }
         if (k == limit)
