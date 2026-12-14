@@ -58,7 +58,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(load_cfg_rpc_svr(root, "depth_notify", &settings.depth_notify));
     ERR_RET_LN(read_cfg_int(root, "writer_num", &settings.writer_num, false, 4));
     ERR_RET_LN(read_cfg_int(root, "reader_num", &settings.reader_num, false, 2));
-    ERR_RET_LN(read_cfg_uint32(root, "writer_queue", &settings.writer_queue, false, 4 << 20));
+    ERR_RET_LN(read_cfg_uint32(root, "worker_queue", &settings.worker_queue, false, 4 << 20));
     ERR_RET_LN(read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20));
     ERR_RET_LN(read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0));
     ERR_RET_LN(read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false));
@@ -71,7 +71,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_dec(root, "default_maker_fee", &settings.default_maker_fee, FEE_PREC, true, NULL));
     ERR_RET_LN(read_cfg_dec(root, "market_order_protect", &settings.market_order_protect, PROTECT_PREC, false, "0.05"));
     ERR_RET_LN(read_cfg_str(root, "data_dir", data_dir, true, NULL));
-    ERR_RET_LN(read_cfg_int(root, "binlog_flush_interval", &settings.binlog_flush_interval, false, 1));
+    ERR_RET_LN(read_cfg_int(root, "binlog_flush_interval_ms", &settings.binlog_flush_interval_ms, false, 1));
     ERR_RET_LN(read_cfg_uint64(root, "binlog_max_lag", &settings.binlog_max_lag, false, 1000000));
     ERR_RET_LN(read_cfg_bool(root, "binlog_fsync", &settings.binlog_fsync, false, false));
     ERR_RET_LN(read_cfg_uint64(root, "binlog_file_size", &settings.binlog_file_size, false, 1ULL << 30));
@@ -131,8 +131,8 @@ int init_config(const char *path)
         fprintf(stderr, "config: svr.thread_count: at least 1, the IO threads\n");
         goto out;
     }
-    if (settings.binlog_flush_interval < 1 || settings.binlog_flush_interval > 1000) {
-        fprintf(stderr, "config: binlog_flush_interval is 1 to 1000 (ms)\n");
+    if (settings.binlog_flush_interval_ms < 1 || settings.binlog_flush_interval_ms > 1000) {
+        fprintf(stderr, "config: binlog_flush_interval_ms is 1 to 1000 (ms)\n");
         goto out;
     }
     if (settings.binlog_max_lag < 100) {

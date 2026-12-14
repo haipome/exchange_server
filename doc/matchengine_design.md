@@ -101,7 +101,7 @@ exchange_server/
     },
     "writer_num": 4,
     "reader_num": 2,
-    "writer_queue": 4194304,
+    "worker_queue": 4194304,
     "lock_spin_us": 20,
     "worker_spin_us": 0,
     "rpc_checksum": false,
@@ -114,7 +114,7 @@ exchange_server/
     "default_maker_fee": "0.001",
     "market_order_protect": "0.05",
     "data_dir": "/var/lib/matchengine",
-    "binlog_flush_interval": 1,
+    "binlog_flush_interval_ms": 1,
     "binlog_max_lag": 1000000,
     "binlog_fsync": false,
     "binlog_file_size": 1073741824,
@@ -130,7 +130,7 @@ exchange_server/
 |---|---|
 | `svr.thread_count` | IO 线程数 |
 | `writer_num`、`reader_num` | 共享写线程数、读线程数，各 1 到 256。写线程总数是独占市场数加 `writer_num`，不超过 256（第 4 节） |
-| `writer_queue` | 每个写线程、读线程的任务队列字节数 |
+| `worker_queue` | 每个写线程、读线程的任务队列字节数（和 `worker_spin_us` 一样，写线程和读线程共用） |
 | `lock_spin_us` | 市场锁和 `ut_dict_mt` 的锁（用户资产、业务 id）被占用时，先自旋这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `worker_spin_us` | 写线程、读线程的队列空了以后，先空转这么久（微秒）再睡眠；0 表示直接睡眠 |
 | `rpc_checksum` | 回包是否带 crc32。请求带了 crc32 的照样校验，没带的不校验 |
@@ -141,7 +141,7 @@ exchange_server/
 | `default_taker_fee`、`default_maker_fee` | 默认费率 |
 | `market_order_protect` | 市价单最多吃到离对手方最优价多远，默认 0.05（5%），0 到 1 之间，不含两端；市场可以在 `markets.json` 里单独设置（第 7.1.1 节） |
 | `data_dir` | 数据目录：`binlog/`、`snapshot/`、`message/` |
-| `binlog_flush_interval` | binlog 每隔多少毫秒刷一次，1 到 1000，默认 1。写请求的回包等 binlog 写入后才发出，平均多等半个周期（第 9 节） |
+| `binlog_flush_interval_ms` | binlog 每隔多少毫秒刷一次，1 到 1000，默认 1。写请求的回包等 binlog 写入后才发出，平均多等半个周期（第 9 节） |
 | `binlog_fsync` | binlog 每次写入后是否 `fdatasync` |
 | `binlog_file_size` | binlog 文件到这个大小后换新文件 |
 | `snapshot_interval`、`snapshot_keep` | 每隔多少秒做一次快照，保留最近几个（第 10 节） |
@@ -483,7 +483,7 @@ typedef struct order_t {
 ### 9.2 写入
 
 1. 每个写线程有自己的 binlog 缓冲；一次请求的所有记录（包括挂单方的结算）都写在执行它的线程的缓冲里。写线程每处理完一个任务，在缓冲里标记一次"请求结束"（`binlog_request_end`）。这个标记只在内存里，不写进文件。
-2. 每隔 `binlog_flush_interval` 毫秒，主线程向每个写线程投递一个刷新任务。缓冲是空的写线程只交水位线，不交缓冲。已分配的序号都已写进文件时（空闲），这一轮跳过，不唤醒任何线程：没有要写的记录，也没有在等的回包。写线程处理到它时正处在请求之间，交出缓冲，并带上水位线：当时全局序号计数器的值。
+2. 每隔 `binlog_flush_interval_ms` 毫秒，主线程向每个写线程投递一个刷新任务。缓冲是空的写线程只交水位线，不交缓冲。已分配的序号都已写进文件时（空闲），这一轮跳过，不唤醒任何线程：没有要写的记录，也没有在等的回包。写线程处理到它时正处在请求之间，交出缓冲，并带上水位线：当时全局序号计数器的值。
 3. binlog 线程收齐每个写线程的一个批次，就是一轮。每个写线程还没写进文件的记录各自保存，保持这个线程的顺序和请求边界。binlog 线程一次取走所有已经收齐的轮次，水位线取最后一轮的（组提交）：上一次写入、`fdatasync` 正在进行时到达的轮次，下一次一起写，磁盘越慢，一次写得越多。
 4. 切点：先取 `C` = 各线程水位线的最小值。`C` 可能落在另一个写线程某个请求的中间，这时切点退到这个请求的第一条记录之前；反复检查，直到没有请求被切开（`request_cut`）。
 5. 各写线程在切点之前的记录按序号多路归并，写成一个 segment，一次 write；切点之后的留到下一次。没有可写的记录就不写。

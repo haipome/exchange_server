@@ -37,7 +37,7 @@ typedef struct defer_head {
 /* the entries of a writer that wait, in the order they came: appended at
  * end, let go from start. Not a ring: the entries are of any size, and it
  * is empty most of the time (a round of the binlog every
- * binlog_flush_interval ms), when both go back to 0; once start is past the
+ * binlog_flush_interval_ms ms), when both go back to 0; once start is past the
  * half, what is left moves to the front */
 typedef struct defer_buf {
     char   *data;
@@ -344,7 +344,7 @@ int init_writer(void)
         return -1;
     nw_exe_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.queue_size = settings.writer_queue;
+    cfg.queue_size = settings.worker_queue;
     cfg.spin_timeout = settings.worker_spin_us / 1e6;
     nw_exe_type type;
     memset(&type, 0, sizeof(type));

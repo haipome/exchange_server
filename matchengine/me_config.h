@@ -28,7 +28,7 @@ typedef struct me_settings {
 
     int             writer_num;         /* shared writer threads: the markets not dedicated, and asset.update */
     int             reader_num;
-    uint32_t        writer_queue;       /* bytes of the queue of a writer or reader thread */
+    uint32_t        worker_queue;       /* bytes of the queue of each writer and reader thread */
     int             lock_spin_us;       /* a thread spins this long on a taken lock (market, balances, business ids), then sleeps */
     int             worker_spin_us;     /* a writer or reader looks at its empty queue this long, then sleeps */
     bool            rpc_checksum;       /* replies carry a crc32 (requests are checked when they carry one) */
@@ -45,7 +45,7 @@ typedef struct me_settings {
     dec_t           market_order_protect;   /* the default of a market's: how far from the best price a market order goes, 0.05 for 5% */
 
     char           *data_dir;           /* binlog/ and snapshot/ below it */
-    int             binlog_flush_interval;  /* ms: replies wait for the binlog, half of it on average */
+    int             binlog_flush_interval_ms;  /* ms: replies wait for the binlog, half of it on average */
     uint64_t        binlog_max_lag;     /* records given and not written yet past which changes are refused (busy) */
     bool            binlog_fsync;
     uint64_t        binlog_file_size;   /* a new file from this size on */

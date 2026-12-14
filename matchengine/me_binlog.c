@@ -1402,7 +1402,7 @@ static void hand_over(bool final, bool snapshot, uint64_t watermark)
     task.buf = tl_buf;
 
     /* nothing in it: the watermark alone goes, the buffer stays. A round
-     * comes every binlog_flush_interval ms while anything is unwritten,
+     * comes every binlog_flush_interval_ms ms while anything is unwritten,
      * often empty on a writer with little to do */
     if (tl_buf->size == 0) {
         task.buf = NULL;

@@ -280,7 +280,7 @@ int init_reader(void)
         return -1;
     nw_exe_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.queue_size = settings.writer_queue;
+    cfg.queue_size = settings.worker_queue;
     cfg.spin_timeout = settings.worker_spin_us / 1e6;
     nw_exe_type type;
     memset(&type, 0, sizeof(type));
