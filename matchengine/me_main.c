@@ -44,6 +44,11 @@ static nw_timer log_timer;
 
 static void on_flush(nw_timer *t, void *privdata)
 {
+    /* every number given is written: no record to hand over, and no reply
+     * waits (one waits for a number given), so no thread is woken up. The
+     * next record given makes the two differ, and the next tick flushes */
+    if (__atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST) == binlog_written())
+        return;
     writer_flush_round(false);
 }
 
