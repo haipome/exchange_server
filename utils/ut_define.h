@@ -15,6 +15,7 @@
 # define CMD_ASSET_UPDATE           104
 
 # define CMD_ORDER_PUT_LIMIT        201
+# define CMD_ORDER_PUT_MARKET       202
 # define CMD_ORDER_CANCEL           203
 # define CMD_ORDER_DEPTH            205
 # define CMD_ORDER_PENDING          206
@@ -38,12 +39,19 @@
 # define ERR_USER_NOT_MATCH         13
 # define ERR_REPEAT_UPDATE          14  /* the business id was done already */
 # define ERR_MARKET_SUSPENDED       15
+# define ERR_NO_LIQUIDITY           16  /* a market order and nothing on the other side */
 
 /*
  * Sides of an order.
  */
 # define MARKET_ORDER_SIDE_ASK      1
 # define MARKET_ORDER_SIDE_BID      2
+
+/*
+ * Types of an order.
+ */
+# define MARKET_ORDER_TYPE_LIMIT    1
+# define MARKET_ORDER_TYPE_MARKET   2   /* takes what the other side has, never rests */
 
 /*
  * Limits of names in requests.

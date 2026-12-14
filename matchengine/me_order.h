@@ -15,13 +15,14 @@ typedef struct order_t {
     uint64_t    id;
     market_t   *market;
     uint32_t    user_id;
+    uint32_t    type;           /* MARKET_ORDER_TYPE_LIMIT or _MARKET */
     uint32_t    side;           /* MARKET_ORDER_SIDE_ASK or _BID */
     uint32_t    option;         /* not used yet */
     double      create_time;
     double      update_time;
-    dec_t       price;          /* price_prec */
-    dec_t       amount;         /* amount_prec */
-    dec_t       left;           /* amount_prec */
+    dec_t       price;          /* price_prec; 0 for a market order */
+    dec_t       amount;         /* amount_prec; of a market bid: the money to spend, money prec */
+    dec_t       left;           /* as amount */
     dec_t       frozen;         /* ask: of stock, bid: of money, in its prec */
     dec_t       filled_stock;   /* amount_prec */
     dec_t       filled_money;   /* money prec */
@@ -43,6 +44,12 @@ int order_init_market(market_t *m);
  * it is after matching in *result, or an ERR_xxx code.
  */
 int order_put_limit(market_t *m, uint32_t user_id, uint32_t side, dec_t amount, dec_t price,
+        const char *source, uint32_t option, order_t *result);
+/* a market order: an ask sells amount of the stock (amount_prec), a bid
+ * spends amount of the money (its prec), at the prices of the other side,
+ * best first, as far as that side goes; what is left is given back. It is
+ * never in the book. ERR_NO_LIQUIDITY if the other side is empty */
+int order_put_market(market_t *m, uint32_t user_id, uint32_t side, dec_t amount,
         const char *source, uint32_t option, order_t *result);
 int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *result);
 

@@ -55,6 +55,7 @@ static const char *error_message(int code)
     case ERR_USER_NOT_MATCH:        return "user not match";
     case ERR_REPEAT_UPDATE:         return "repeat update";
     case ERR_MARKET_SUSPENDED:      return "market suspended";
+    case ERR_NO_LIQUIDITY:          return "no liquidity";
     default:                        return "error";
     }
 }
@@ -272,6 +273,7 @@ void write_order(json_writer *w, const order_t *o)
     json_add_uint(w, "market_id", o->market->id);
     json_add_str(w, "market", o->market->name);
     json_add_uint(w, "user", o->user_id);
+    json_add_int(w, "type", o->type);
     json_add_int(w, "side", o->side);
     json_add_real(w, "ctime", o->create_time);
     json_add_real(w, "mtime", o->update_time);
@@ -456,6 +458,63 @@ static int check_put_limit(const json_val *params, me_task *t)
     if (dec_mul(&value, t->put.price, t->put.amount, m->money->prec, DEC_ROUND_UP) < 0)
         return ERR_INVALID_ARGUMENT;
     if (value.coef > ME_MAX_COEF)
+        return ERR_INVALID_ARGUMENT;
+    return 0;
+}
+
+static int check_put_market(const json_val *params, me_task *t)
+{
+    /* user_id, market_id, side, amount[, source[, option]] */
+
+    /* user_id: not the system user, who gets the fees */
+    if (get_uint32(params, 0, &t->user_id) < 0)
+        return ERR_INVALID_ARGUMENT;
+    if (t->user_id == SYSTEM_USER)
+        return ERR_INVALID_ARGUMENT;
+
+    /* market_id: a market of markets.json */
+    market_t *m = get_market(params, 1);
+    if (m == NULL)
+        return ERR_INVALID_ARGUMENT;
+    t->market = m;
+
+    /* side: 1 ask, 2 bid */
+    if (get_uint32(params, 2, &t->put.side) < 0)
+        return ERR_INVALID_ARGUMENT;
+    if (t->put.side != MARKET_ORDER_SIDE_ASK && t->put.side != MARKET_ORDER_SIDE_BID)
+        return ERR_INVALID_ARGUMENT;
+
+    /* amount: an ask sells this much of the stock (amount_prec decimals, at
+     * least min_amount); a bid spends this much of the money (its decimals,
+     * > 0). Either far from an overflow */
+    if (t->put.side == MARKET_ORDER_SIDE_ASK) {
+        if (get_dec(params, 3, m->amount_prec, &t->put.amount) < 0)
+            return ERR_INVALID_ARGUMENT;
+        if (dec_sign(t->put.amount) <= 0)
+            return ERR_INVALID_ARGUMENT;
+        if (dec_cmp(t->put.amount, m->min_amount) < 0)
+            return ERR_AMOUNT_TOO_SMALL;
+        dec_t stock;
+        if (dec_rescale(&stock, t->put.amount, m->stock->prec, DEC_ROUND_DOWN) < 0)
+            return ERR_INVALID_ARGUMENT;
+        if (stock.coef > ME_MAX_COEF)
+            return ERR_INVALID_ARGUMENT;
+    } else {
+        if (get_dec(params, 3, m->money->prec, &t->put.amount) < 0)
+            return ERR_INVALID_ARGUMENT;
+        if (dec_sign(t->put.amount) <= 0)
+            return ERR_INVALID_ARGUMENT;
+        if (t->put.amount.coef > ME_MAX_COEF)
+            return ERR_INVALID_ARGUMENT;
+    }
+    dec_make(&t->put.price, 0, m->price_prec);
+
+    /* source: optional, a name, kept in the order */
+    if (has_param(params, 4) && get_name(params, 4, t->put.source, sizeof(t->put.source)) < 0)
+        return ERR_INVALID_ARGUMENT;
+
+    /* option: optional, for later */
+    if (has_param(params, 5) && get_uint32(params, 5, &t->put.option) < 0)
         return ERR_INVALID_ARGUMENT;
     return 0;
 }
@@ -671,6 +730,10 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
         break;
     case CMD_ORDER_PUT_LIMIT:
         ret = check_put_limit(params, t);
+        write = true;
+        break;
+    case CMD_ORDER_PUT_MARKET:
+        ret = check_put_market(params, t);
         write = true;
         break;
     case CMD_ORDER_CANCEL:

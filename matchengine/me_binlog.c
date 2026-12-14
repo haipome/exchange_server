@@ -342,6 +342,7 @@ static int unpack_order(void **p, size_t *left, order_t *o)
     ERR_RET_LN(unpack_dec(p, left, &o->money_fee));
     ERR_RET_LN(unpack_dec(p, left, &o->stock_fee));
     ERR_RET_LN(unpack_varstr(p, left, &source, &source_len));
+    o->type = MARKET_ORDER_TYPE_LIMIT;     /* only limit orders are in a book */
     o->market = market_get_id(market_id);
     if (o->market == NULL)
         log_error("restore: market id %u is not in markets.json, order %"PRIu64" is dropped", market_id, o->id);

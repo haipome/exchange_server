@@ -198,6 +198,7 @@ static void text_order(json_writer *w, const order_t *o)
     json_add_uint(w, "market_id", o->market->id);
     json_add_str(w, "market", o->market->name);
     json_add_uint(w, "user", o->user_id);
+    json_add_int(w, "type", o->type);
     json_add_int(w, "side", o->side);
     json_add_real(w, "ctime", o->create_time);
     json_add_real(w, "mtime", o->update_time);

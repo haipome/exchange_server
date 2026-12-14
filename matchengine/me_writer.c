@@ -196,6 +196,16 @@ static void do_put_limit(const me_task *t)
     reply_order_result(t, ret, &result);
 }
 
+static void do_put_market(const me_task *t)
+{
+    order_t result;
+    market_lock_write(t->market);
+    int ret = order_put_market(t->market, t->user_id, t->put.side, t->put.amount, t->put.source, t->put.option,
+            &result);
+    market_unlock(t->market);
+    reply_order_result(t, ret, &result);
+}
+
 static void do_cancel(const me_task *t)
 {
     order_t result;
@@ -213,6 +223,9 @@ static void do_request(const me_task *t)
         break;
     case CMD_ORDER_PUT_LIMIT:
         do_put_limit(t);
+        break;
+    case CMD_ORDER_PUT_MARKET:
+        do_put_market(t);
         break;
     case CMD_ORDER_CANCEL:
         do_cancel(t);

@@ -194,6 +194,7 @@ def test_basic(c, n, eng):
 
     test_depth(c, n)
     test_notify(c, n)
+    test_market(c)
 
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
@@ -269,6 +270,57 @@ def test_depth(c, n):
         c.call(CMD_ORDER_CANCEL, 9, btc, oid)
     settle(n)
     check(c.call(CMD_ORDER_DEPTH, btc, 10)["bids"] == [["50000.00", "0.600000"]], "depth after the cancels")
+
+
+def test_market(c):
+    """market orders: none on an empty side; a bid spends money over two
+    levels and gets back what pays for no unit; an ask takes what there is
+    and gets back the rest; never in the book, nothing left frozen"""
+    eth = M["ETHUSDT"]
+    c.call(CMD_ASSET_UPDATE, 20, A["ETH"], "deposit", 2000, "10", None)
+    c.call(CMD_ASSET_UPDATE, 21, A["USDT"], "deposit", 2001, "100000", None)
+    c.call(CMD_ASSET_UPDATE, 22, A["ETH"], "deposit", 2002, "5", None)
+    try:
+        c.call(CMD_ORDER_PUT_MARKET, 22, eth, ASK, "1")
+        check(False, "a market ask on an empty side")
+    except RpcError as e:
+        check(e.code == 16, f"no liquidity: code {e.code}")
+
+    def settled(user, o):
+        b = balances(c, user, "ETH", "USDT")
+        check(b["ETH"]["frozen"] == 0 and b["USDT"]["frozen"] == 0, f"nothing frozen after a market order {b}")
+        return b
+
+    # a bid of 4500 USDT: 1 ETH at 3000, then 1500 / 3010 = 0.49833 ETH at 3010
+    a1 = c.call(CMD_ORDER_PUT_LIMIT, 20, eth, ASK, "1", "3000", "test")
+    a2 = c.call(CMD_ORDER_PUT_LIMIT, 20, eth, ASK, "1", "3010", "test")
+    o = c.call(CMD_ORDER_PUT_MARKET, 21, eth, BID, "4500", "test")
+    check(o["type"] == 2 and D(o["price"]) == 0 and D(o["amount"]) == D("4500"), f"a market bid {o}")
+    check(D(o["filled_stock"]) == D("1.49833") and D(o["filled_money"]) == D("4499.9733"), f"what it took {o}")
+    check(D(o["left"]) == D("0.0267") and D(o["frozen"]) == 0, f"the money it did not spend {o}")
+    b = settled(21, o)
+    check(b["USDT"]["available"] == D("100000") - D(o["filled_money"]) - D(o["money_fee"]), f"USDT of the bidder {b}")
+    check(b["ETH"]["available"] == D(o["filled_stock"]) - D(o["stock_fee"]), f"ETH of the bidder {b}")
+    check(c.call(CMD_ORDER_PENDING, 21, eth, 0, 10)["total"] == 0, "a market order is never in the book")
+    left = c.call(CMD_ORDER_PENDING_DETAIL, eth, a2["id"])
+    check(D(left["left"]) == D("0.50167"), f"the second ask after it {left}")
+
+    # too little money for one unit at the best price: no trade
+    small = c.call(CMD_ORDER_PUT_MARKET, 21, eth, BID, "0.01", "test")
+    check(D(small["filled_stock"]) == 0 and D(small["left"]) == D("0.01"), f"a bid that buys nothing {small}")
+    check(settled(21, small)["USDT"] == b["USDT"], "nothing spent")
+
+    # an ask of 5 ETH into bids of 0.8 ETH: 0.8 sold, 4.2 back
+    c.call(CMD_ORDER_CANCEL, 20, eth, a2["id"])
+    c.call(CMD_ORDER_PUT_LIMIT, 21, eth, BID, "0.5", "2990", "test")
+    c.call(CMD_ORDER_PUT_LIMIT, 21, eth, BID, "0.3", "2980", "test")
+    s = c.call(CMD_ORDER_PUT_MARKET, 22, eth, ASK, "5", "test")
+    check(D(s["filled_stock"]) == D("0.8") and D(s["filled_money"]) == D("2389"), f"a market ask {s}")
+    check(D(s["left"]) == D("4.2"), f"what it did not sell {s}")
+    b = settled(22, s)
+    check(b["ETH"]["available"] == D("4.2"), f"ETH of the seller {b}")
+    check(b["USDT"]["available"] == D(s["filled_money"]) - D(s["money_fee"]), f"USDT of the seller {b}")
+    check(c.call(CMD_ORDER_PENDING, 21, eth, 0, 10)["total"] == 0, "the bids are taken")
 
 
 def test_notify(c, n):
@@ -374,12 +426,12 @@ def main():
 
     users = list(range(100, 110))
     test_random(c, users, 3000)
-    t = totals(c, [1, 2, 3] + users)
-    want = {"BTC": D(100) * len(users) + D(10), "USDT": D(1000000) * len(users) + D(105000),
+    t = totals(c, [1, 2, 3, 20, 21, 22] + users)       # 20 to 22: test_market
+    want = {"BTC": D(100) * len(users) + D(10), "USDT": D(1000000) * len(users) + D(105000) + D(100000),
             "SHIB": D(100000000000) * len(users)}
     for a in want:
         check(t[a] == want[a], f"total of {a}: {t[a]}, {want[a]} expected")
-    all_users = [0, 1, 2, 3] + users
+    all_users = [0, 1, 2, 3, 20, 21, 22] + users
     markets = ["BTCUSDT", "ETHUSDT", "SHIBUSDT"]
     before = state(c, all_users, ["BTC", "USDT", "SHIB"], markets)
     c.close()

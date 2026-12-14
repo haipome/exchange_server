@@ -1,6 +1,6 @@
 # matchengine
 
-现货撮合引擎 demo：限价单、用户资产（可用、冻结）、按用户的费率，状态变化 binlog 加本地快照持久化。设计见 [`doc/matchengine_design.md`](../doc/matchengine_design.md)。
+现货撮合引擎 demo：限价单和市价单、用户资产（可用、冻结）、按用户的费率，状态变化 binlog 加本地快照持久化。设计见 [`doc/matchengine_design.md`](../doc/matchengine_design.md)。
 
 ## 编译
 
@@ -43,6 +43,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 | `asset.query` | 103 | `user_id[, asset_id ...]` |
 | `asset.update` | 104 | `user_id, asset_id, business, business_id, change[, detail]` |
 | `order.put_limit` | 201 | `user_id, market_id, side (1 卖 2 买), amount, price[, source[, option]]` |
+| `order.put_market` | 202 | `user_id, market_id, side (1 卖 2 买), amount[, source[, option]]`；卖单的 `amount` 是要卖的 stock，买单的是要花的 money |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
 | `order.depth` | 205 | `market_id, limit (1 到 1000)[, interval[, version]]` |
 | `order.pending` | 206 | `user_id, market_id, offset, limit (1 到 100)` |
@@ -56,6 +57,7 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 - 数量、价格、金额一律写成字符串（`"0.001"`），按对应的精度读：精度之外有非 0 小数的请求会被拒绝，不做截断；精度之外只有 0 可以（价格精度 2 位时，`"100.00000"` 等于 `"100.00"`）。
 - `asset.update` 的 `change` 有正负，不能为 0；`business` 加 `business_id` 相同的请求只执行一次（保留 `update_keep_days` 天），重复的回 `repeat update`；`detail` 可选，任意 JSON，原样写进余额流水。
 - 下单的 `user_id` 不能是 0，0 是收手续费的系统用户。
+- 市价单按对手方的价格逐档成交，吃完对手方或者花完钱为止，不挂进订单簿，剩余的冻结额退回；对手方为空时回错误码 16。没有价格保护：对手方很薄时，大单会吃到很差的价格。
 - binlog 落后超过 `binlog_max_lag` 条、或者输出队列用到 `message_queue` 的 80% 时，写请求直接回"服务忙"（错误码 8），稍后重试即可；查询不受影响。
 - 写请求（下单、撤单、`asset.update`）的回包，在 binlog 写下这个请求之后才发出：收到成功回包的，进程崩溃后一定还在（`binlog_fsync` 打开时断电也在）。binlog 每 `binlog_flush_interval` 毫秒（默认 1）刷新一次，回包平均多等半个周期。没有收到回包的请求结果不确定：`asset.update` 可以用同一个 `business_id` 重试，下单重试可能重复下单。查询不等 binlog，可能看到还没写下的状态。
 - 顺序：同一个市场的下单、撤单按到达顺序执行。不同市场的订单、充值和下单可能由不同的写线程处理，不保证顺序；后一个请求依赖前一个的结果时（比如先卖 A、再用得到的钱买 B，或者先充值、再下单），要等前一个的回包再发。
@@ -72,17 +74,18 @@ ut_rpc 协议，请求体是参数的 JSON 数组，回包是 `{"error": null | 
 
 一笔**成交**（trade）是一个 taker 和一个 maker 之间的一次撮合，同时涉及买卖双方；订单的 **filled** 是从这张订单的角度看，它已经成交的部分。数值字段都是字符串，按资产或市场的精度写出全部小数位。
 
-**订单**：`order.put_limit`、`order.cancel` 的回包，`order.pending` 的 `records`，`order.pending_detail` 的回包（订单不存在时为 `null`），以及输出文件 `orders`。
+**订单**：`order.put_limit`、`order.put_market`、`order.cancel` 的回包，`order.pending` 的 `records`，`order.pending_detail` 的回包（订单不存在时为 `null`），以及输出文件 `orders`。
 
 | 字段 | 含义 |
 |------|------|
 | `id` | 订单号 |
 | `market_id`、`market` | 市场 |
 | `user` | 用户 |
+| `type` | 1 限价单，2 市价单 |
 | `side` | 1 卖，2 买 |
 | `ctime`、`mtime` | 创建时间、最后更新时间（Unix 秒，带小数） |
-| `price`、`amount` | 下单价格、下单数量 |
-| `left` | 还没成交的数量 |
+| `price`、`amount` | 下单价格、下单数量；市价单的价格为 0，市价买单的 `amount` 是要花的 money |
+| `left` | 还没成交的数量；市价买单是还没花的 money |
 | `frozen` | 还冻结着的资产：卖单是 stock，买单是 money。只在回包里有，`orders` 文件里没有（订单结束时冻结已全部退回） |
 | `filled_stock`、`filled_money` | 累计成交的数量（stock）和成交额（money） |
 | `money_fee`、`stock_fee` | 累计付的手续费，按付费资产分开：卖方总是付 money；买方可用 money 够时付 money，不够时从收到的 stock 里扣 |
