@@ -16,6 +16,9 @@
  *                              no rate, every connection keeps --window
  *                              requests in flight)
  *     -u, --users N            users, funded first (10000)
+ *     -U, --split-users        each market has users of its own: the users
+ *                              are split evenly over the markets (off: any
+ *                              user trades on any market)
  *     -x, --cross PCT          percent of the orders that cross the book; -1
  *                              (default): prices around the middle, about
  *                              half of the orders trade
@@ -23,8 +26,9 @@
  *     -d, --depth N            resting orders to keep on each side of a
  *                              market, with cancels (0: never cancel)
  *     -D, --depth-other N      the same for the markets but the first (--depth)
- *     -H, --hot PCT            percent of the orders on the first market, the
- *                              rest even on the others (-1: all even)
+ *     -H, --hot PCT[,PCT...]   percent of the orders on the first market, the
+ *                              second ..., the rest even on the others (-1:
+ *                              all even)
  *     -Z, --zipf S             orders spread on the markets by Zipf's law:
  *                              market k (from 0) has a share as 1 / (k + 1)^S,
  *                              and keeps a depth from --depth (the first) down
@@ -106,6 +110,7 @@
 
 # define FUND_WINDOW            1000    /* deposits in flight */
 # define MARKETS_MAX            4096
+# define HOT_MAX                16      /* percents of --hot */
 # define BAND_MIN               10      /* with --prices: prices on a side of the middle, at least */
 # define FUND_MIN_AMOUNTS       1000000 /* with --prices: what a user is given of a stock, in min_amounts */
 
@@ -123,11 +128,13 @@ typedef struct bench_opts {
     int         window;
     double      rate;
     int         users;
+    bool        split_users;
     int         cross;
     int         markets;
     int         depth;
     int         depth_other;
-    int         hot;
+    double      hot[HOT_MAX];   /* percents of the first markets */
+    int         hot_count;      /* 0: all even */
     double      zipf;
     int         sweep;
     const char *prices;
@@ -149,7 +156,7 @@ typedef struct bench_market {
     unsigned amin;          /* the range of the amount, in units of prec decimals */
     unsigned amax;
     int      depth;         /* resting orders kept on a side, of all connections */
-    double   share_end;     /* with --zipf: the share of the markets up to this one */
+    double   share_end;     /* with --zipf or --hot: the share of the markets up to this one */
 } bench_market;
 
 /* a coin that every user is given at the start */
@@ -272,7 +279,7 @@ typedef struct control {
 static bench_opts opts = {
     .host = "127.0.0.1", .port = 7316, .connections = 4, .threads = 0, .seconds = 10, .warmup = -1,
     .window = 100, .users = 10000, .cross = -1, .markets = 0, .depth = 0, .depth_other = -1,
-    .hot = -1, .sweep = 1,
+    .sweep = 1,
 };
 
 /* the markets without --prices; the depth and the share are set by make_markets */
@@ -383,8 +390,8 @@ static uint32_t rnd(uint64_t *s)
  * What to ask next.
  */
 
-/* with --zipf: the first market whose share_end is past a random point */
-static uint32_t pick_zipf_market(uint64_t *seed)
+/* with --zipf or --hot: the first market whose share_end is past a random point */
+static uint32_t pick_by_share(uint64_t *seed)
 {
     double point = (double)rnd(seed) / 4294967296.0;
     uint32_t lo = 0;
@@ -401,13 +408,9 @@ static uint32_t pick_zipf_market(uint64_t *seed)
 
 static uint32_t pick_market(uint64_t *seed)
 {
-    if (opts.zipf > 0)
-        return pick_zipf_market(seed);
-    if (opts.hot < 0 || opts.markets == 1)
-        return rnd(seed) % (uint32_t)opts.markets;
-    if (rnd(seed) % 100 < (uint32_t)opts.hot)
-        return 0;
-    return 1 + rnd(seed) % (uint32_t)(opts.markets - 1);
+    if (opts.zipf > 0 || opts.hot_count > 0)
+        return pick_by_share(seed);
+    return rnd(seed) % (uint32_t)opts.markets;
 }
 
 /* the resting orders a connection keeps on a side of a market */
@@ -565,6 +568,14 @@ static void queue_pkg(conn *c, uint32_t command, uint32_t seq, const char *body)
     out_append(c, data, size);
 }
 
+static uint32_t pick_user(uint64_t *seed, uint32_t market)
+{
+    if (!opts.split_users)
+        return 1 + rnd(seed) % (uint32_t)opts.users;
+    uint32_t group = (uint32_t)(opts.users / opts.markets);
+    return 1 + market * group + rnd(seed) % group;
+}
+
 static void next_request(conn *c, double t)
 {
     c->seq++;
@@ -574,7 +585,7 @@ static void next_request(conn *c, double t)
     f->seq = c->seq;
     f->market = pick_market(&c->seed);
     f->side = 1 + (rnd(&c->seed) & 1);
-    f->user = 1 + rnd(&c->seed) % (uint32_t)opts.users;
+    f->user = pick_user(&c->seed, f->market);
 
     resting_list *book = book_of(c, f->market, f->side);
     f->kind = opts.depth && book->count > share_of(f->market) ? REQ_CANCEL : REQ_PUT;
@@ -1304,15 +1315,43 @@ static void usage(void)
         "  -w, --window N           requests in flight on a connection; with --rate, at most (100)\n"
         "  -r, --rate N             requests a second in all, at a fixed rate (0: closed loop)\n"
         "  -u, --users N            users (10000)\n"
+        "  -U, --split-users        each market has users of its own, the users split evenly (off)\n"
         "  -x, --cross PCT          percent of orders that cross; -1: around the middle (-1)\n"
         "  -m, --markets N          markets (1)\n"
         "  -d, --depth N            resting orders kept on a side of a market, with cancels (0)\n"
         "  -D, --depth-other N      the same for the markets but the first (--depth)\n"
-        "  -H, --hot PCT            percent of orders on the first market (-1: all even)\n"
+        "  -H, --hot PCT[,PCT...]   percent of orders on the first market, the second ... (-1: all even)\n"
         "  -Z, --zipf S             market k has a share as 1 / (k + 1)^S, depth too (0: off)\n"
         "  -S, --sweep N            orders that cross are N times bigger (1)\n"
         "  -P, --prices FILE        use the markets of FILE, with their prices: all, or the first --markets\n"
         "  -C, --checksum           send packets with a checksum (off)\n");
+}
+
+/* "12,12": the percents of the first markets; "-1" is none */
+static int parse_hot(const char *arg)
+{
+    opts.hot_count = 0;
+    if (strcmp(arg, "-1") == 0)
+        return 0;
+    double sum = 0;
+    const char *p = arg;
+    while (true) {
+        char *end;
+        double percent = strtod(p, &end);
+        if (end == p || !(percent >= 0) || opts.hot_count == HOT_MAX)
+            return -1;
+        opts.hot[opts.hot_count] = percent;
+        opts.hot_count++;
+        sum += percent;
+        if (*end == '\0')
+            break;
+        if (*end != ',')
+            return -1;
+        p = end + 1;
+    }
+    if (sum > 100)
+        return -1;
+    return 0;
 }
 
 static int parse_options(int argc, char *argv[])
@@ -1327,6 +1366,7 @@ static int parse_options(int argc, char *argv[])
         { "window",      required_argument, NULL, 'w' },
         { "rate",        required_argument, NULL, 'r' },
         { "users",       required_argument, NULL, 'u' },
+        { "split-users", no_argument,       NULL, 'U' },
         { "cross",       required_argument, NULL, 'x' },
         { "markets",     required_argument, NULL, 'm' },
         { "depth",       required_argument, NULL, 'd' },
@@ -1340,7 +1380,7 @@ static int parse_options(int argc, char *argv[])
         { NULL, 0, NULL, 0 },
     };
     int ch;
-    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:x:m:d:D:H:Z:S:P:C", longs, NULL)) != -1) {
+    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:Ux:m:d:D:H:Z:S:P:C", longs, NULL)) != -1) {
         switch (ch) {
         case 'h': opts.host = optarg; break;
         case 'p': opts.port = atoi(optarg); break;
@@ -1351,11 +1391,17 @@ static int parse_options(int argc, char *argv[])
         case 'w': opts.window = atoi(optarg); break;
         case 'r': opts.rate = atof(optarg); break;
         case 'u': opts.users = atoi(optarg); break;
+        case 'U': opts.split_users = true; break;
         case 'x': opts.cross = atoi(optarg); break;
         case 'm': opts.markets = atoi(optarg); break;
         case 'd': opts.depth = atoi(optarg); break;
         case 'D': opts.depth_other = atoi(optarg); break;
-        case 'H': opts.hot = atoi(optarg); break;
+        case 'H':
+            if (parse_hot(optarg) < 0) {
+                fprintf(stderr, "me_bench: --hot %s is wrong\n", optarg);
+                return -1;
+            }
+            break;
         case 'Z': opts.zipf = atof(optarg); break;
         case 'S': opts.sweep = atoi(optarg); break;
         case 'P': opts.prices = optarg; break;
@@ -1378,7 +1424,7 @@ static int parse_options(int argc, char *argv[])
     if (opts.warmup < 0)
         opts.warmup = opts.depth ? 2 : 0;
     if (opts.port <= 0 || opts.connections < 1 || opts.seconds <= 0 || opts.window < 1 || opts.users < 1 ||
-            opts.cross > 100 || opts.markets < 0 || opts.markets > MARKETS_MAX || opts.depth < 0 || opts.hot > 100 ||
+            opts.cross > 100 || opts.markets < 0 || opts.markets > MARKETS_MAX || opts.depth < 0 ||
             opts.zipf < 0 || opts.sweep < 1 || opts.rate < 0) {
         fprintf(stderr, "me_bench: an option is out of range\n");
         return -1;
@@ -1408,6 +1454,30 @@ static void spread_zipf(void)
     printf("zipf %.2f: the first market has %.1f%% of the orders, the first 5 %.1f%%, the first 10 %.1f%%\n",
             opts.zipf, markets[0].share_end * 100, markets[top5 - 1].share_end * 100,
             markets[top10 - 1].share_end * 100);
+}
+
+/* with --hot: the first markets have the percents given, the others the
+ * rest, even. With no other market, the last one takes the rest */
+static int spread_hot(void)
+{
+    if (opts.hot_count > opts.markets) {
+        fprintf(stderr, "me_bench: --hot has %d percents for %d markets\n", opts.hot_count, opts.markets);
+        return -1;
+    }
+    double rest = 1.0;
+    for (int k = 0; k < opts.hot_count; k++)
+        rest -= opts.hot[k] / 100;
+
+    double end = 0;
+    for (int k = 0; k < opts.markets; k++) {
+        if (k < opts.hot_count)
+            end += opts.hot[k] / 100;
+        else
+            end += rest / (opts.markets - opts.hot_count);
+        markets[k].share_end = end;
+    }
+    markets[opts.markets - 1].share_end = 1.0;
+    return 0;
 }
 
 /* the markets and prices of the --prices file */
@@ -1474,6 +1544,10 @@ static int make_markets(void)
         ret = copy_templates();
     if (ret < 0)
         return -1;
+    if (opts.split_users && opts.users < opts.markets) {
+        fprintf(stderr, "me_bench: --split-users needs a user for each market\n");
+        return -1;
+    }
     for (int k = 0; k < opts.markets; k++) {
         if (k == 0)
             markets[k].depth = opts.depth;
@@ -1482,6 +1556,8 @@ static int make_markets(void)
     }
     if (opts.zipf > 0)
         spread_zipf();
+    else if (opts.hot_count > 0)
+        return spread_hot();
     return 0;
 }
 
