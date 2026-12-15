@@ -2,13 +2,13 @@
 
 A demo of a spot matching engine. It implements only a limited, incomplete set of features. Its purpose is an experiment: **can a matching engine handle a million requests per second while keeping full persistence?**
 
-The result is yes. On a machine with 32 Graviton5 cores, with the benchmark tool on a second machine in the same subnet, the matching engine handled **3.25 million requests/s** with 12 writer threads (1.63 million order placements/s and 1.62 million cancellations/s). Every reply was sent only after its request had been written to the binlog, and nothing was lost. At that point the limit was the machine's network bandwidth, not its CPU. A single market is handled by one writer, and reached 852,000 requests/s. On a 64-core machine shared with the benchmark tool, with 96 markets and 96 assets per user, it handled **4.02 million requests/s** with 16 writer threads. See "Benchmark report" below.
+The result is yes. On a machine with 32 Graviton5 cores, with the benchmark tool on a second machine in the same subnet, the matching engine handled **3.25 million requests/s** with 12 writer threads (1.63 million order placements/s and 1.62 million cancellations/s). Every reply was sent only after its request had been written to the binlog, and nothing was lost. At that point the limit was the machine's network bandwidth, not its CPU. A single market is handled by one writer, and reached 852,000 requests/s. On a 64-core machine shared with the benchmark tool, it handled **4 million requests/s** with about 100 markets and 16 writer threads, and **5.4 million requests/s** on average with 16 markets, each with a writer thread of its own. See "Benchmark report" below.
 
 This is not a trading system that can go to production as is. See "Not implemented" below.
 
 ## Benchmark report
 
-There are two sets of runs: the engine and the benchmark tool on two 32-core machines, and both on one 64-core machine with more markets and assets.
+There are two sets of runs: the engine and the benchmark tool on two 32-core machines, and both on one 64-core machine, with up to 100 markets.
 
 ### Two 32-core machines, up to 24 markets
 
@@ -59,40 +59,69 @@ Commands (the numbers of writer threads and IO threads are set by `writer_num` a
 ./me_bench -h ENGINE_IP -c 64 -t 16 -w 200 -s 20 -W 5 -x 1 -m 1 -d 5000    # 1 market
 ```
 
-### One 64-core machine, 96 markets and 96 assets
+### One 64-core machine, up to 100 markets
 
 **What differs from the runs above:**
 
-- **Machine:** one AWS c9g instance with 64 cores of Graviton5 in two NUMA nodes of 32, 123 GB memory. `me_bench` runs on the same machine, over loopback, so the network card is not a limit, but the two share the machine. Except in the "not pinned" rows, the engine is pinned to the first cores and `me_bench` to the rest.
-- **Engine:** the same engine code, `27df936`, from before writer groups: all markets are on shared writers.
-- **Markets:** the 96 markets of `markets.json` (95 against USDT, and ETHBTC), with the middle prices of `test/prices.json`. Orders are spread evenly; each writer has 8 markets (12 writers) or 6 (16 writers). About 985,000 orders rest in all.
-- **Users:** 10,000, each with a balance in all 96 assets.
-- **Load:** 64 connections on 16 threads, 400 requests in flight on each (25,600 in all).
+- **Machine:** one AWS c9g.16xlarge, 64 cores of Graviton5 in two NUMA nodes of 32, 123 GB memory. `me_bench` runs on the same machine, over loopback, so the network card is not a limit. Unless noted, the engine and `me_bench` each have cores of their own.
+- **Load:** 60 or 64 connections, with 200 to 800 requests in flight on each. Orders are spread evenly over the markets unless noted.
+- **Runs:** 20 seconds each, after 5 seconds of warmup, twice for each configuration and averaged, unless noted. No run had request errors or refused writes.
 
-Each configuration was run twice for 20 seconds and averaged. The two runs differ by at most 4%, and by 6% for 12 / 24 not pinned. No run had request errors or refused writes, and the binlog was fully written at the end.
+#### Scaling with writers
 
-| Writers / IO threads | Engine cores | Throughput (requests/s) | p99 (ms) | Writer CPU | IO thread CPU | Binlog thread |
-|------|------|------|------|------|------|------|
-| 12 / 18 | 32 (one NUMA node) | 3.702 million | 11.9 | 93%–96% | 60%–73% | 56% |
-| 12 / 24 | 32 (one NUMA node) | 3.375 million | 13.1 | 83%–87% | 36%–54% | 52% |
-| 12 / 24 | 40 | 3.443 million | 12.1 | 90%–99% | 36%–56% | 53% |
-| 12 / 24 | 64, not pinned | 3.380 million | 12.5 | 89%–97% | 32%–49% | 54% |
-| **16 / 24** | 48 | **4.020 million** | 9.6 | 91%–99% | 39%–64% | 69% |
-| 16 / 32 | 48 | 3.689 million | 10.9 | 82%–88% | 34%–38% | 64% |
-| 16 / 32 | 64, not pinned | 3.957 million | 10.0 | 88%–94% | 37%–38% | 70% |
+24 markets, the engine on one NUMA node:
+
+| Writers / IO threads | In flight per connection | Throughput (requests/s) | p99 (ms) | Writer CPU | Binlog thread |
+|------|------|------|------|------|------|
+| 1 / 4, **1 market** | 200 | 969,000 | 20.6 | 99.9% | 10% |
+| 1 / 4 | 200 | 484,000 | 32.8 | 99% | 5% |
+| 2 / 4 | 200 | 936,000 | 19.8 | 98%–99% | 14% |
+| 4 / 6 | 200 | 1.614 million | 13.6 | 88%–96% | 21% |
+| 8 / 12 | 200 | 3.180 million | 6.9 | 89%–97% | 42% |
+| 12 / 18 | 200 | 3.766 million | 6.1 | 81%–86% | 54% |
+| 12 / 18 | 400 | **4.686 million** | 8.3 | 95%–99% | 68% |
+
+#### Number of markets
+
+400 requests in flight per connection. With 96 markets, every user has a balance in all 96 assets; with 24 and 48, in 5.
+
+| Writers / IO threads | Engine cores | 24 markets | 48 markets | 96 markets |
+|------|------|------|------|------|
+| 12 / 18 | 32, one NUMA node | 4.686 million | 4.186 million | 3.702 million |
+| 16 / 24 | 48 | not tested | 4.307 million | **4.020 million** |
+
+With 96 markets, more IO threads did not help: 12 / 24 did 3.443 million at best, and 16 / 32 did 3.957 million.
+
+#### Hot markets on writers of their own
+
+100 markets, 16 writers and 24 IO threads on 48 cores, 400 requests in flight per connection. BTCUSDT and ETHUSDT are each in a writer group of their own and get 8% of the orders each; the other 98 markets share the other 14 writers and the rest of the orders, evenly.
+
+| Throughput (requests/s) | p99 (ms) | BTC and ETH writers | Other writers | Binlog thread |
+|------|------|------|------|------|
+| **4.072 million** | 9.4 | 98%–99% | 91%–98% | 67%–69% |
+
+#### Highest throughput
+
+Here every thread is pinned to cores with `taskset`, the writers and the binlog thread all on one NUMA node. The engine has no option for this yet.
+
+| Configuration | Runs | Average throughput (range) | p99 (ms) | Binlog thread |
+|------|------|------|------|------|
+| 20 writers / 30 IO threads, 92 markets, BTC and ETH with 6.5% of the orders each, on writers of their own | 2 | 4.74 million (4.68 to 4.81) | 11.5–11.9 | 86%–88% |
+| 16 / 32, 16 markets, the same users on all markets | 4 | 5.21 million (5.04 to 5.40) | 13.8–15.2 | 86%–93% |
+| 16 / 32, 16 markets, each with users of its own | 4 | **5.42 million** (4.67 to 5.67) | 12.7–17.3 | 78%–96% |
 
 Conclusions:
 
-- **The writers are the bottleneck, not the IO threads.** With 12 writers, 24 IO threads were 7% to 9% slower than 18. With 16 writers, 32 were no faster than 24.
-- **16 writers beat 12 by 9%,** comparing the best row of each, for 16 more cores. 12 / 18 fits in one NUMA node and leaves the other free.
-- **The binlog thread is at 69% at 4.02 million requests/s.** In proportion, its limit is near 6 million, as estimated above.
+- **The writers are the first limit, the binlog thread the next.** The binlog is written by one thread, which was at 95% to 96% CPU at 5.67 million requests/s.
+- **The writers belong on one NUMA node.** With 12 writers, an engine split over both nodes was 20% slower. With 20 writers, single short runs gave 4.55 million on one node and 3.92 million on two.
+- **The more markets a writer has, the slower it is,** and a market is never faster than its one writer.
 
-These are short runs, and they do not show what the disk can sustain. The binlog is not fsynced, and at the time of sampling 7 to 9 GB of written data was still in the page cache. A long run at this rate needs a disk that keeps up with it.
-
-Command (`writer_num` and `svr.thread_count` are set in the config, and the cores with `taskset`):
+Commands (`writer_num` and `svr.thread_count` are set in the config, the cores with `taskset`):
 
 ```
-./me_bench -P prices.json -c 64 -t 16 -w 400 -s 20 -W 5 -x 1 -d 5000
+./me_bench -c 64 -t 16 -w 400 -s 20 -W 5 -x 1 -m 24 -d 5000                        # 24 markets, copies of 4
+./me_bench -P prices.json -c 64 -t 16 -w 400 -s 20 -W 5 -x 1 -d 5000 -H 8,8        # the markets of markets.json, BTC and ETH hot
+./me_bench -P prices.json -c 64 -t 16 -w 800 -s 20 -W 5 -x 1 -d 5000 -m 16 -U      # 16 markets, each with users of its own
 ```
 
 For the usage of the benchmark tool, see `matchengine/README.md`.
@@ -182,6 +211,6 @@ cd test && make
 ./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # benchmark, see ./me_bench --help for options
 ```
 
-The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`, with the same stock, money and precisions as the market they copy. The benchmarks with 24 markets configured them this way. To use the 96 markets of `markets.json` instead, pass `-P prices.json`.
+The first 4 markets the benchmark tool uses are BTCUSDT, ETHUSDT, BCHUSDT and LTCUSDT. With more than 4, the 5th and later are numbered copies of these markets (BTCUSDT4, ETHUSDT5, ...), and markets with those names must first be added to `markets.json`, with the same stock, money and precisions as the market they copy. The benchmarks with 24 markets configured them this way. To use the 92 markets of `markets.json` instead, pass `-P prices.json`.
 
 For the interface, config and command line, see [`matchengine/README.md`](matchengine/README.md). Before contributing, read [`AGENTS.md`](AGENTS.md), which describes the code style and testing requirements of this repository.
