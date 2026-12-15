@@ -6,7 +6,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 6,
-        "min_amount": "0.0001"
+        "min_amount": "0.0001",
+        "writer": "btc"
     },
     {
         "id": 2,
@@ -15,7 +16,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 5,
-        "min_amount": "0.001"
+        "min_amount": "0.001",
+        "writer": "eth"
     },
     {
         "id": 3,
@@ -826,41 +828,5 @@
         "price_prec": 4,
         "amount_prec": 1,
         "min_amount": "1"
-    },
-    {
-        "id": 93,
-        "name": "THETAUSDT",
-        "stock": "THETA",
-        "money": "USDT",
-        "price_prec": 4,
-        "amount_prec": 1,
-        "min_amount": "10"
-    },
-    {
-        "id": 94,
-        "name": "COMPUSDT",
-        "stock": "COMP",
-        "money": "USDT",
-        "price_prec": 2,
-        "amount_prec": 3,
-        "min_amount": "0.1"
-    },
-    {
-        "id": 95,
-        "name": "WIFUSDT",
-        "stock": "WIF",
-        "money": "USDT",
-        "price_prec": 4,
-        "amount_prec": 2,
-        "min_amount": "10"
-    },
-    {
-        "id": 96,
-        "name": "SUSDT",
-        "stock": "S",
-        "money": "USDT",
-        "price_prec": 5,
-        "amount_prec": 1,
-        "min_amount": "100"
     }
 ]

@@ -366,21 +366,5 @@
     {
         "name": "PREDICTUSDT",
         "price": "0.7058"
-    },
-    {
-        "name": "THETAUSDT",
-        "price": "0.1112"
-    },
-    {
-        "name": "COMPUSDT",
-        "price": "10.64"
-    },
-    {
-        "name": "WIFUSDT",
-        "price": "0.1038"
-    },
-    {
-        "name": "SUSDT",
-        "price": "0.02307"
     }
 ]

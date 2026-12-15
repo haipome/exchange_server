@@ -458,25 +458,5 @@
         "id": 92,
         "name": "PREDICT",
         "prec": 8
-    },
-    {
-        "id": 93,
-        "name": "THETA",
-        "prec": 8
-    },
-    {
-        "id": 94,
-        "name": "COMP",
-        "prec": 8
-    },
-    {
-        "id": 95,
-        "name": "WIF",
-        "prec": 6
-    },
-    {
-        "id": 96,
-        "name": "S",
-        "prec": 8
     }
 ]
