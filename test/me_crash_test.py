@@ -31,7 +31,7 @@ import me_test as T
 from me_client import *
 
 USERS = 2000
-# what me_bench gives every user, see coin_amounts in me_bench.c
+# what me_bench gives every user, see coin_templates in me_bench.c
 GIVEN = {"USDT": D("100000000"), "BTC": D("10000"), "ETH": D("100000"), "BCH": D("1000000"), "LTC": D("1000000")}
 # the markets of me_bench -m 4: the stock is the name without USDT
 MARKETS = ["BTCUSDT", "ETHUSDT", "BCHUSDT", "LTCUSDT"]

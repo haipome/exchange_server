@@ -32,6 +32,9 @@
  *                              --hot is then not used)
  *     -S, --sweep N            orders that cross are N times bigger: each
  *                              takes about N resting orders (1)
+ *     -P, --prices FILE        use the markets of FILE, not the four below:
+ *                              [{"name": "BTCUSDT", "price": "45000"}, ...],
+ *                              all of them, or the first --markets
  *     -C, --checksum           send packets with a checksum (off: the server
  *                              then does not check them; replies with one
  *                              are checked)
@@ -41,6 +44,11 @@
  * have configured with the parameters of the one they copy. Requests name
  * markets and assets by id: the ids of these names are asked for first,
  * with market.list and asset.list.
+ *
+ * With --prices, the markets are those of a file, with the middle price of
+ * each; their decimals come from market.list, and the amount of an order is
+ * 10 to 100 times the min_amount. Every user is given all of the assets of
+ * these markets.
  *
  * With --depth, each connection keeps its share of the resting orders of a
  * side: once it has more, it cancels one of its own, picked at random, in
@@ -84,6 +92,7 @@
 # include "nw_sock.h"
 # include "ut_rpc_clt.h"
 # include "ut_json.h"
+# include "ut_config.h"
 
 /* command numbers and error codes, see utils/ut_define.h */
 # define CMD_ASSET_LIST         101
@@ -95,8 +104,10 @@
 # define ERR_BALANCE_NOT_ENOUGH 10
 # define ERR_ORDER_NOT_FOUND    12
 
-# define COINS                  5       /* the coins of a user */
 # define FUND_WINDOW            1000    /* deposits in flight */
+# define MARKETS_MAX            4096
+# define BAND_MIN               10      /* with --prices: prices on a side of the middle, at least */
+# define FUND_MIN_AMOUNTS       1000000 /* with --prices: what a user is given of a stock, in min_amounts */
 
 /*
  * Options.
@@ -119,6 +130,7 @@ typedef struct bench_opts {
     int         hot;
     double      zipf;
     int         sweep;
+    const char *prices;
     bool        checksum;
 } bench_opts;
 
@@ -129,13 +141,23 @@ typedef struct bench_opts {
 typedef struct bench_market {
     uint32_t id;            /* from market.list */
     char     name[32];
-    unsigned mid;
-    int      prec;
-    unsigned amin;
+    double   price;         /* with --prices: the middle price, from the file */
+    int      price_prec;
+    unsigned mid;           /* the middle price, in units of price_prec decimals */
+    unsigned band;          /* how far from the middle the orders go, in the same units */
+    int      prec;          /* decimals of the amount */
+    unsigned amin;          /* the range of the amount, in units of prec decimals */
     unsigned amax;
     int      depth;         /* resting orders kept on a side, of all connections */
     double   share_end;     /* with --zipf: the share of the markets up to this one */
 } bench_market;
+
+/* a coin that every user is given at the start */
+typedef struct bench_coin {
+    uint32_t id;
+    char     name[32];
+    char     amount[32];
+} bench_coin;
 
 /*
  * Statistics, one per thread, added up at the end. The latency is kept in
@@ -249,17 +271,20 @@ typedef struct control {
 
 static bench_opts opts = {
     .host = "127.0.0.1", .port = 7316, .connections = 4, .threads = 0, .seconds = 10, .warmup = -1,
-    .window = 100, .users = 10000, .cross = -1, .markets = 1, .depth = 0, .depth_other = -1,
+    .window = 100, .users = 10000, .cross = -1, .markets = 0, .depth = 0, .depth_other = -1,
     .hot = -1, .sweep = 1,
 };
 
-/* markets: middle price in cents, amount decimals, amount range in units
- * of those decimals; the depth and the share are set by make_markets */
+/* the markets without --prices; the depth and the share are set by make_markets */
 static const bench_market templates[] = {
-    { 0, "BTCUSDT", 5000000, 6, 1000, 9999, 0, 0 },     /* 0.001 .. 0.01 BTC at 50000 */
-    { 0, "ETHUSDT",  300000, 5, 1000, 9999, 0, 0 },     /* 0.01 .. 0.1 ETH at 3000 */
-    { 0, "BCHUSDT",   40000, 4, 1000, 9999, 0, 0 },     /* 0.1 .. 1 BCH at 400 */
-    { 0, "LTCUSDT",    8000, 3,  500, 5000, 0, 0 },     /* 0.5 .. 5 LTC at 80 */
+    /* 0.001 .. 0.01 BTC at 50000 */
+    { .name = "BTCUSDT", .price_prec = 2, .mid = 5000000, .band = 5000, .prec = 6, .amin = 1000, .amax = 9999 },
+    /* 0.01 .. 0.1 ETH at 3000 */
+    { .name = "ETHUSDT", .price_prec = 2, .mid = 300000, .band = 300, .prec = 5, .amin = 1000, .amax = 9999 },
+    /* 0.1 .. 1 BCH at 400 */
+    { .name = "BCHUSDT", .price_prec = 2, .mid = 40000, .band = 40, .prec = 4, .amin = 1000, .amax = 9999 },
+    /* 0.5 .. 5 LTC at 80 */
+    { .name = "LTCUSDT", .price_prec = 2, .mid = 8000, .band = 8, .prec = 3, .amin = 500, .amax = 5000 },
 };
 static bench_market *markets;
 
@@ -270,10 +295,16 @@ static double measure_to;
 
 static control ctl;
 
-/* what each user is given at the start */
-static const char *coins[COINS] = { "USDT", "BTC", "ETH", "BCH", "LTC" };
-static uint32_t coin_ids[COINS];        /* from asset.list */
-static const char *coin_amounts[COINS] = { "100000000", "10000", "100000", "1000000", "1000000" };
+/* what each user is given without --prices */
+static const bench_coin coin_templates[] = {
+    { 0, "USDT", "100000000" },
+    { 0, "BTC", "10000" },
+    { 0, "ETH", "100000" },
+    { 0, "BCH", "1000000" },
+    { 0, "LTC", "1000000" },
+};
+static bench_coin *coins;               /* the ids are from asset.list, or market.list */
+static uint32_t    coin_count;
 
 static double now(void)
 {
@@ -391,10 +422,10 @@ static resting_list *book_of(conn *c, uint32_t market, uint32_t side)
     return &c->books[market * 2 + (side - 1)];
 }
 
-/* the price of an order, in cents */
+/* the price of an order, in units of price_prec decimals */
 static unsigned order_price(const bench_market *m, uint32_t side, uint64_t *seed, bool *crossing)
 {
-    unsigned band = m->mid / 1000;      /* 0.1% of the price */
+    unsigned band = m->band;
     *crossing = false;
     if (opts.cross < 0)
         return m->mid - band + rnd(seed) % (2 * band + 1);     /* around the middle */
@@ -468,7 +499,7 @@ static void body_put(char *body, const inflight *f, uint64_t *seed)
     p = put_str(p, ",\"");
     p = put_fixed(p, amount, m->prec);
     p = put_str(p, "\",\"");
-    p = put_fixed(p, price, 2);
+    p = put_fixed(p, price, m->price_prec);
     p = put_str(p, "\",\"bench\"]");
     *p = '\0';
 }
@@ -909,13 +940,14 @@ static void send_control(uint32_t command, const char *body)
     }
 }
 
-/* deposit n: of user n / COINS + 1, in coin n % COINS */
+/* deposit n: of user n / coin_count + 1, in coin n % coin_count */
 static void send_deposit(uint32_t n)
 {
     char body[256];
-    uint32_t user = n / COINS + 1, k = n % COINS;
-    snprintf(body, sizeof(body), "[%u,%u,\"deposit\",%llu,\"%s\",null]", user, coin_ids[k],
-            (unsigned long long)(ctl.business + n), coin_amounts[k]);
+    uint32_t user = n / coin_count + 1;
+    const bench_coin *coin = &coins[n % coin_count];
+    snprintf(body, sizeof(body), "[%u,%u,\"deposit\",%llu,\"%s\",null]", user, coin->id,
+            (unsigned long long)(ctl.business + n), coin->amount);
     send_control(CMD_ASSET_UPDATE, body);
 }
 
@@ -938,7 +970,7 @@ static void start_phase(void)
         send_control(CMD_MARKET_LIST, "[]");
         break;
     case PHASE_FUND:
-        ctl.total = (uint32_t)opts.users * COINS;
+        ctl.total = (uint32_t)opts.users * coin_count;
         while (ctl.sent < ctl.total && ctl.sent < FUND_WINDOW)
             send_deposit(ctl.sent);
         break;
@@ -968,19 +1000,125 @@ static int id_of(const json_val *list, const char *name, uint32_t *id)
     return -1;
 }
 
+/* the item of market.list with this name */
+static const json_val *find_market(const json_val *list, const char *name)
+{
+    for (size_t i = 0; i < json_arr_size(list); i++) {
+        const json_val *item = json_arr_get(list, i);
+        const char *n = json_get_str(json_obj_get(item, "name"));
+        if (n && strcmp(n, name) == 0)
+            return item;
+    }
+    return NULL;
+}
+
+/* give every user this coin too, unless it is there already */
+static void add_coin(uint32_t id, const char *name, const char *amount)
+{
+    for (uint32_t i = 0; i < coin_count; i++)
+        if (coins[i].id == id)
+            return;
+    bench_coin *coin = &coins[coin_count];
+    coin->id = id;
+    snprintf(coin->name, sizeof(coin->name), "%s", name);
+    snprintf(coin->amount, sizeof(coin->amount), "%s", amount);
+    coin_count++;
+}
+
+/* with --prices: what market.list says of a market of the file */
+static int fill_market(const json_val *list, bench_market *m)
+{
+    const json_val *item = find_market(list, m->name);
+    if (item == NULL) {
+        fprintf(stderr, "me_bench: %s is not on the server\n", m->name);
+        return -1;
+    }
+    m->id = (uint32_t)json_get_uint(json_obj_get(item, "id"));
+    m->price_prec = (int)json_get_int(json_obj_get(item, "price_prec"));
+    m->prec = (int)json_get_int(json_obj_get(item, "amount_prec"));
+
+    double mid = round(m->price * pow(10, m->price_prec));
+    if (mid <= 2 * BAND_MIN || mid > 1e9) {
+        fprintf(stderr, "me_bench: %s: the price %g does not fit %d decimals\n", m->name, m->price, m->price_prec);
+        return -1;
+    }
+    m->mid = (unsigned)mid;
+    m->band = m->mid / 1000;        /* 0.1% of the price */
+    if (m->band < BAND_MIN)
+        m->band = BAND_MIN;
+
+    const char *min_amount = json_get_str(json_obj_get(item, "min_amount"));
+    if (min_amount == NULL) {
+        fprintf(stderr, "me_bench: %s: no min_amount in market.list\n", m->name);
+        return -1;
+    }
+    double min = round(atof(min_amount) * pow(10, m->prec));
+    if (min < 1 || min > 1e7) {
+        fprintf(stderr, "me_bench: %s: can't use the min_amount %s\n", m->name, min_amount);
+        return -1;
+    }
+    m->amin = (unsigned)min * 10;
+    m->amax = (unsigned)min * 100;
+    return 0;
+}
+
+/* with --prices: the coins are the stocks of the markets, then the money
+ * that is not a stock of any */
+static void fill_coins(const json_val *list)
+{
+    for (int k = 0; k < opts.markets; k++) {
+        const bench_market *m = &markets[k];
+        const json_val *item = find_market(list, m->name);
+        char amount[32];
+        char *end = put_fixed(amount, (uint64_t)m->amin / 10 * FUND_MIN_AMOUNTS, m->prec);
+        *end = '\0';
+        add_coin((uint32_t)json_get_uint(json_obj_get(item, "stock_id")),
+                json_get_str(json_obj_get(item, "stock")), amount);
+    }
+    for (int k = 0; k < opts.markets; k++) {
+        const json_val *item = find_market(list, markets[k].name);
+        add_coin((uint32_t)json_get_uint(json_obj_get(item, "money_id")),
+                json_get_str(json_obj_get(item, "money")), "100000000");
+    }
+}
+
+static int on_market_list(const json_val *list)
+{
+    for (int k = 0; k < opts.markets; k++) {
+        int ret;
+        if (opts.prices)
+            ret = fill_market(list, &markets[k]);
+        else
+            ret = id_of(list, markets[k].name, &markets[k].id);
+        if (ret < 0)
+            return -1;
+    }
+    if (opts.prices)
+        fill_coins(list);
+    return 0;
+}
+
+/* with --prices, the coins are from market.list */
+static int on_asset_list(const json_val *list)
+{
+    if (opts.prices)
+        return 0;
+    for (uint32_t k = 0; k < coin_count; k++)
+        if (id_of(list, coins[k].name, &coins[k].id) < 0)
+            return -1;
+    return 0;
+}
+
 static void on_ids_reply(const rpc_pkg *pkg)
 {
     json_err err;
     json_val *root = json_parse(pkg->body, pkg->body_size, 0, &err);
     const json_val *list = json_obj_get(root, "result");
-    int ret = 0;
-    if (pkg->sequence == 1) {
-        for (int k = 0; k < COINS && ret == 0; k++)
-            ret = id_of(list, coins[k], &coin_ids[k]);
-    } else {
-        for (int k = 0; k < opts.markets && ret == 0; k++)
-            ret = id_of(list, markets[k].name, &markets[k].id);
-    }
+    int ret;
+    if (pkg->sequence == 1)
+        ret = on_asset_list(list);
+    else
+        ret = on_market_list(list);
     json_free(root);
     if (ret < 0) {
         fail("names missing on the server");
@@ -1173,6 +1311,7 @@ static void usage(void)
         "  -H, --hot PCT            percent of orders on the first market (-1: all even)\n"
         "  -Z, --zipf S             market k has a share as 1 / (k + 1)^S, depth too (0: off)\n"
         "  -S, --sweep N            orders that cross are N times bigger (1)\n"
+        "  -P, --prices FILE        use the markets of FILE, with their prices: all, or the first --markets\n"
         "  -C, --checksum           send packets with a checksum (off)\n");
 }
 
@@ -1195,12 +1334,13 @@ static int parse_options(int argc, char *argv[])
         { "hot",         required_argument, NULL, 'H' },
         { "zipf",        required_argument, NULL, 'Z' },
         { "sweep",       required_argument, NULL, 'S' },
+        { "prices",      required_argument, NULL, 'P' },
         { "checksum",    no_argument,       NULL, 'C' },
         { "help",        no_argument,       NULL, '?' },
         { NULL, 0, NULL, 0 },
     };
     int ch;
-    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:x:m:d:D:H:Z:S:C", longs, NULL)) != -1) {
+    while ((ch = getopt_long(argc, argv, "h:p:c:t:s:W:w:r:u:x:m:d:D:H:Z:S:P:C", longs, NULL)) != -1) {
         switch (ch) {
         case 'h': opts.host = optarg; break;
         case 'p': opts.port = atoi(optarg); break;
@@ -1218,6 +1358,7 @@ static int parse_options(int argc, char *argv[])
         case 'H': opts.hot = atoi(optarg); break;
         case 'Z': opts.zipf = atof(optarg); break;
         case 'S': opts.sweep = atoi(optarg); break;
+        case 'P': opts.prices = optarg; break;
         case 'C': opts.checksum = true; break;
         default:
             usage();
@@ -1237,7 +1378,7 @@ static int parse_options(int argc, char *argv[])
     if (opts.warmup < 0)
         opts.warmup = opts.depth ? 2 : 0;
     if (opts.port <= 0 || opts.connections < 1 || opts.seconds <= 0 || opts.window < 1 || opts.users < 1 ||
-            opts.cross > 100 || opts.markets < 1 || opts.markets > 4096 || opts.depth < 0 || opts.hot > 100 ||
+            opts.cross > 100 || opts.markets < 0 || opts.markets > MARKETS_MAX || opts.depth < 0 || opts.hot > 100 ||
             opts.zipf < 0 || opts.sweep < 1 || opts.rate < 0) {
         fprintf(stderr, "me_bench: an option is out of range\n");
         return -1;
@@ -1269,15 +1410,71 @@ static void spread_zipf(void)
             markets[top10 - 1].share_end * 100);
 }
 
-static int make_markets(void)
+/* the markets and prices of the --prices file */
+static int load_prices(void)
 {
+    json_val *root = cfg_load_file(opts.prices);
+    if (root == NULL)
+        return -1;      /* said on stderr */
+    int ret = -1;
+    int count = (int)json_arr_size(root);
+    if (count < 1 || count > MARKETS_MAX || opts.markets > count) {
+        fprintf(stderr, "me_bench: %s has %d markets\n", opts.prices, count);
+        goto out;
+    }
+    if (opts.markets == 0)
+        opts.markets = count;
     markets = calloc((size_t)opts.markets, sizeof(bench_market));
-    if (markets == NULL)
+    coins = calloc((size_t)opts.markets * 2, sizeof(bench_coin));
+    if (markets == NULL || coins == NULL)
+        goto out;
+    for (int k = 0; k < opts.markets; k++) {
+        const json_val *item = json_arr_get(root, (size_t)k);
+        const char *name = json_get_str(json_obj_get(item, "name"));
+        const char *price = json_get_str(json_obj_get(item, "price"));
+        if (name == NULL || price == NULL) {
+            fprintf(stderr, "me_bench: %s: item %d needs a name and a price\n", opts.prices, k);
+            goto out;
+        }
+        snprintf(markets[k].name, sizeof(markets[k].name), "%s", name);
+        markets[k].price = atof(price);
+    }
+    ret = 0;
+
+out:
+    json_free(root);
+    return ret;
+}
+
+/* without --prices: the four markets, and copies of them */
+static int copy_templates(void)
+{
+    if (opts.markets == 0)
+        opts.markets = 1;
+    markets = calloc((size_t)opts.markets, sizeof(bench_market));
+    coins = calloc(1, sizeof(coin_templates));
+    if (markets == NULL || coins == NULL)
         return -1;
     for (int k = 0; k < opts.markets; k++) {
         markets[k] = templates[k % 4];
         if (k >= 4)
             snprintf(markets[k].name, sizeof(markets[k].name), "%s%d", templates[k % 4].name, k);
+    }
+    memcpy(coins, coin_templates, sizeof(coin_templates));
+    coin_count = sizeof(coin_templates) / sizeof(coin_templates[0]);
+    return 0;
+}
+
+static int make_markets(void)
+{
+    int ret;
+    if (opts.prices)
+        ret = load_prices();
+    else
+        ret = copy_templates();
+    if (ret < 0)
+        return -1;
+    for (int k = 0; k < opts.markets; k++) {
         if (k == 0)
             markets[k].depth = opts.depth;
         else
@@ -1316,6 +1513,8 @@ int main(int argc, char *argv[])
         return 1;
     }
     printf("%d users funded%s\n", opts.users, ctl.errors ? ", with errors" : "");
+    if (opts.prices)
+        printf("%u coins a user, %d markets of %s\n", coin_count, opts.markets, opts.prices);
 
     worker *workers = calloc((size_t)opts.threads, sizeof(worker));
     conn *conns = calloc((size_t)opts.connections, sizeof(conn));
@@ -1333,6 +1532,7 @@ int main(int argc, char *argv[])
     free(workers);
     free(conns);
     free(markets);
+    free(coins);
     nw_loop_release();
     return 0;
 }

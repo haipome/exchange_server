@@ -1,0 +1,386 @@
+[
+    {
+        "name": "BTCUSDT",
+        "price": "45351.06"
+    },
+    {
+        "name": "ETHUSDT",
+        "price": "1386.98"
+    },
+    {
+        "name": "ETHBTC",
+        "price": "0.03059"
+    },
+    {
+        "name": "USDCUSDT",
+        "price": "1.00084"
+    },
+    {
+        "name": "BNBUSDT",
+        "price": "429.62"
+    },
+    {
+        "name": "XRPUSDT",
+        "price": "0.7494"
+    },
+    {
+        "name": "SOLUSDT",
+        "price": "55.69"
+    },
+    {
+        "name": "TRXUSDT",
+        "price": "0.2785"
+    },
+    {
+        "name": "DOGEUSDT",
+        "price": "0.04498"
+    },
+    {
+        "name": "BCHUSDT",
+        "price": "179.2"
+    },
+    {
+        "name": "LTCUSDT",
+        "price": "38.57"
+    },
+    {
+        "name": "SHIBUSDT",
+        "price": "0.00000315"
+    },
+    {
+        "name": "HYPEUSDT",
+        "price": "60.99"
+    },
+    {
+        "name": "ZECUSDT",
+        "price": "626.74"
+    },
+    {
+        "name": "LINKUSDT",
+        "price": "6.909"
+    },
+    {
+        "name": "ADAUSDT",
+        "price": "0.1199"
+    },
+    {
+        "name": "XLMUSDT",
+        "price": "0.1187"
+    },
+    {
+        "name": "NEARUSDT",
+        "price": "2.305"
+    },
+    {
+        "name": "AVAXUSDT",
+        "price": "5.513"
+    },
+    {
+        "name": "UNIUSDT",
+        "price": "3.828"
+    },
+    {
+        "name": "SUIUSDT",
+        "price": "0.5424"
+    },
+    {
+        "name": "GRAMUSDT",
+        "price": "0.726"
+    },
+    {
+        "name": "HBARUSDT",
+        "price": "0.04597"
+    },
+    {
+        "name": "TAOUSDT",
+        "price": "145.8"
+    },
+    {
+        "name": "QNTUSDT",
+        "price": "114.14"
+    },
+    {
+        "name": "PEPEUSDT",
+        "price": "0.0000035"
+    },
+    {
+        "name": "ENAUSDT",
+        "price": "0.1036"
+    },
+    {
+        "name": "AAVEUSDT",
+        "price": "86.3"
+    },
+    {
+        "name": "JSTUSDT",
+        "price": "0.15163"
+    },
+    {
+        "name": "ONDOUSDT",
+        "price": "0.2028"
+    },
+    {
+        "name": "ASTERUSDT",
+        "price": "0.3891"
+    },
+    {
+        "name": "SKYUSDT",
+        "price": "0.042"
+    },
+    {
+        "name": "DOTUSDT",
+        "price": "0.543"
+    },
+    {
+        "name": "MORPHOUSDT",
+        "price": "1.282"
+    },
+    {
+        "name": "ALGOUSDT",
+        "price": "0.0971"
+    },
+    {
+        "name": "PUMPUSDT",
+        "price": "0.002342"
+    },
+    {
+        "name": "ICPUSDT",
+        "price": "1.396"
+    },
+    {
+        "name": "WLDUSDT",
+        "price": "0.1931"
+    },
+    {
+        "name": "ETCUSDT",
+        "price": "4.53"
+    },
+    {
+        "name": "ARBUSDT",
+        "price": "0.0979"
+    },
+    {
+        "name": "POLUSDT",
+        "price": "0.05797"
+    },
+    {
+        "name": "JUPUSDT",
+        "price": "0.1844"
+    },
+    {
+        "name": "NIGHTUSDT",
+        "price": "0.03635"
+    },
+    {
+        "name": "RENDERUSDT",
+        "price": "0.987"
+    },
+    {
+        "name": "ATOMUSDT",
+        "price": "0.931"
+    },
+    {
+        "name": "NEXOUSDT",
+        "price": "0.507"
+    },
+    {
+        "name": "INJUSDT",
+        "price": "4.751"
+    },
+    {
+        "name": "CAKEUSDT",
+        "price": "1.347"
+    },
+    {
+        "name": "ZROUSDT",
+        "price": "0.629"
+    },
+    {
+        "name": "STXUSDT",
+        "price": "0.1853"
+    },
+    {
+        "name": "DASHUSDT",
+        "price": "26.75"
+    },
+    {
+        "name": "ETHFIUSDT",
+        "price": "0.3451"
+    },
+    {
+        "name": "STRKUSDT",
+        "price": "0.04354"
+    },
+    {
+        "name": "FILUSDT",
+        "price": "0.3778"
+    },
+    {
+        "name": "VETUSDT",
+        "price": "0.003769"
+    },
+    {
+        "name": "PYTHUSDT",
+        "price": "0.03994"
+    },
+    {
+        "name": "APTUSDT",
+        "price": "0.324"
+    },
+    {
+        "name": "RAYUSDT",
+        "price": "1.0568"
+    },
+    {
+        "name": "SUNUSDT",
+        "price": "0.01312"
+    },
+    {
+        "name": "AEROUSDT",
+        "price": "0.3181"
+    },
+    {
+        "name": "TRUMPUSDT",
+        "price": "0.744"
+    },
+    {
+        "name": "TIAUSDT",
+        "price": "0.2291"
+    },
+    {
+        "name": "LUNCUSDT",
+        "price": "0.00003564"
+    },
+    {
+        "name": "MONUSDT",
+        "price": "0.00766"
+    },
+    {
+        "name": "FETUSDT",
+        "price": "0.0837"
+    },
+    {
+        "name": "SEIUSDT",
+        "price": "0.02872"
+    },
+    {
+        "name": "XTZUSDT",
+        "price": "0.1725"
+    },
+    {
+        "name": "CRVUSDT",
+        "price": "0.12"
+    },
+    {
+        "name": "PENGUUSDT",
+        "price": "0.003023"
+    },
+    {
+        "name": "KAIAUSDT",
+        "price": "0.028"
+    },
+    {
+        "name": "GNOUSDT",
+        "price": "68.33"
+    },
+    {
+        "name": "WLFIUSDT",
+        "price": "0.0063"
+    },
+    {
+        "name": "VIRTUALUSDT",
+        "price": "0.2498"
+    },
+    {
+        "name": "SENTUSDT",
+        "price": "0.02232"
+    },
+    {
+        "name": "BONKUSDT",
+        "price": "0.00000179"
+    },
+    {
+        "name": "DCRUSDT",
+        "price": "8.76"
+    },
+    {
+        "name": "PENDLEUSDT",
+        "price": "0.88"
+    },
+    {
+        "name": "LDOUSDT",
+        "price": "0.1818"
+    },
+    {
+        "name": "CFXUSDT",
+        "price": "0.02809"
+    },
+    {
+        "name": "GRTUSDT",
+        "price": "0.01343"
+    },
+    {
+        "name": "KITEUSDT",
+        "price": "0.0615"
+    },
+    {
+        "name": "FFUSDT",
+        "price": "0.03648"
+    },
+    {
+        "name": "OPUSDT",
+        "price": "0.0595"
+    },
+    {
+        "name": "RUNEUSDT",
+        "price": "0.404"
+    },
+    {
+        "name": "FLOKIUSDT",
+        "price": "0.0000137"
+    },
+    {
+        "name": "JASMYUSDT",
+        "price": "0.00254"
+    },
+    {
+        "name": "XPLUSDT",
+        "price": "0.02481"
+    },
+    {
+        "name": "ARUSDT",
+        "price": "1.822"
+    },
+    {
+        "name": "ENSUSDT",
+        "price": "2.74"
+    },
+    {
+        "name": "IOTAUSDT",
+        "price": "0.0238"
+    },
+    {
+        "name": "KMNOUSDT",
+        "price": "0.01818"
+    },
+    {
+        "name": "PREDICTUSDT",
+        "price": "0.7058"
+    },
+    {
+        "name": "THETAUSDT",
+        "price": "0.1112"
+    },
+    {
+        "name": "COMPUSDT",
+        "price": "10.64"
+    },
+    {
+        "name": "WIFUSDT",
+        "price": "0.1038"
+    },
+    {
+        "name": "SUSDT",
+        "price": "0.02307"
+    }
+]

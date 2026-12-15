@@ -178,6 +178,7 @@ Common parameters of the benchmark tool:
 | `-H` / `--hot` | Percent of orders for the first market (BTCUSDT); the rest are split evenly | -1 (all even) |
 | `-Z` / `--zipf` | Spread orders over markets with a Zipf distribution: the share of market k (from 0) is proportional to 1/(k+1)^S; resting order counts decrease with the same weights from `-d` (first market) to `-D`. With this set, `-H` is not needed | 0 (off) |
 | `-S` / `--sweep` | Multiplier for taker order amounts, to simulate large orders that take several levels at once | 1 |
+| `-P` / `--prices` | A JSON file of markets and their middle prices, used instead of the 4 markets and their copies. `test/prices.json` has the 96 markets of `markets.json`. Decimals and `min_amount` come from the server; an order is 10 to 100 times `min_amount`. Every user gets all assets of these markets. Without `-m`, all markets of the file are used | Off |
 | `-C` / `--checksum` | Send requests with a crc32 checksum | Off |
 
 The benchmark has two modes:
