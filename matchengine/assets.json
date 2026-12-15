@@ -58,5 +58,425 @@
         "id": 12,
         "name": "SHIB",
         "prec": 2
+    },
+    {
+        "id": 13,
+        "name": "HYPE",
+        "prec": 8
+    },
+    {
+        "id": 14,
+        "name": "ZEC",
+        "prec": 8
+    },
+    {
+        "id": 15,
+        "name": "LINK",
+        "prec": 8
+    },
+    {
+        "id": 16,
+        "name": "ADA",
+        "prec": 6
+    },
+    {
+        "id": 17,
+        "name": "XLM",
+        "prec": 8
+    },
+    {
+        "id": 18,
+        "name": "NEAR",
+        "prec": 8
+    },
+    {
+        "id": 19,
+        "name": "AVAX",
+        "prec": 8
+    },
+    {
+        "id": 20,
+        "name": "UNI",
+        "prec": 8
+    },
+    {
+        "id": 21,
+        "name": "SUI",
+        "prec": 8
+    },
+    {
+        "id": 22,
+        "name": "GRAM",
+        "prec": 8
+    },
+    {
+        "id": 23,
+        "name": "HBAR",
+        "prec": 8
+    },
+    {
+        "id": 24,
+        "name": "TAO",
+        "prec": 8
+    },
+    {
+        "id": 25,
+        "name": "QNT",
+        "prec": 8
+    },
+    {
+        "id": 26,
+        "name": "PEPE",
+        "prec": 2
+    },
+    {
+        "id": 27,
+        "name": "ENA",
+        "prec": 8
+    },
+    {
+        "id": 28,
+        "name": "AAVE",
+        "prec": 8
+    },
+    {
+        "id": 29,
+        "name": "JST",
+        "prec": 8
+    },
+    {
+        "id": 30,
+        "name": "ONDO",
+        "prec": 8
+    },
+    {
+        "id": 31,
+        "name": "ASTER",
+        "prec": 8
+    },
+    {
+        "id": 32,
+        "name": "SKY",
+        "prec": 8
+    },
+    {
+        "id": 33,
+        "name": "DOT",
+        "prec": 8
+    },
+    {
+        "id": 34,
+        "name": "MORPHO",
+        "prec": 8
+    },
+    {
+        "id": 35,
+        "name": "ALGO",
+        "prec": 6
+    },
+    {
+        "id": 36,
+        "name": "PUMP",
+        "prec": 6
+    },
+    {
+        "id": 37,
+        "name": "ICP",
+        "prec": 8
+    },
+    {
+        "id": 38,
+        "name": "WLD",
+        "prec": 8
+    },
+    {
+        "id": 39,
+        "name": "ETC",
+        "prec": 8
+    },
+    {
+        "id": 40,
+        "name": "ARB",
+        "prec": 8
+    },
+    {
+        "id": 41,
+        "name": "POL",
+        "prec": 8
+    },
+    {
+        "id": 42,
+        "name": "JUP",
+        "prec": 6
+    },
+    {
+        "id": 43,
+        "name": "NIGHT",
+        "prec": 8
+    },
+    {
+        "id": 44,
+        "name": "RENDER",
+        "prec": 8
+    },
+    {
+        "id": 45,
+        "name": "ATOM",
+        "prec": 6
+    },
+    {
+        "id": 46,
+        "name": "NEXO",
+        "prec": 8
+    },
+    {
+        "id": 47,
+        "name": "INJ",
+        "prec": 8
+    },
+    {
+        "id": 48,
+        "name": "CAKE",
+        "prec": 8
+    },
+    {
+        "id": 49,
+        "name": "ZRO",
+        "prec": 8
+    },
+    {
+        "id": 50,
+        "name": "STX",
+        "prec": 6
+    },
+    {
+        "id": 51,
+        "name": "DASH",
+        "prec": 8
+    },
+    {
+        "id": 52,
+        "name": "ETHFI",
+        "prec": 8
+    },
+    {
+        "id": 53,
+        "name": "STRK",
+        "prec": 8
+    },
+    {
+        "id": 54,
+        "name": "FIL",
+        "prec": 8
+    },
+    {
+        "id": 55,
+        "name": "VET",
+        "prec": 8
+    },
+    {
+        "id": 56,
+        "name": "PYTH",
+        "prec": 6
+    },
+    {
+        "id": 57,
+        "name": "APT",
+        "prec": 8
+    },
+    {
+        "id": 58,
+        "name": "RAY",
+        "prec": 6
+    },
+    {
+        "id": 59,
+        "name": "SUN",
+        "prec": 8
+    },
+    {
+        "id": 60,
+        "name": "AERO",
+        "prec": 8
+    },
+    {
+        "id": 61,
+        "name": "TRUMP",
+        "prec": 6
+    },
+    {
+        "id": 62,
+        "name": "TIA",
+        "prec": 6
+    },
+    {
+        "id": 63,
+        "name": "LUNC",
+        "prec": 2
+    },
+    {
+        "id": 64,
+        "name": "MON",
+        "prec": 8
+    },
+    {
+        "id": 65,
+        "name": "FET",
+        "prec": 8
+    },
+    {
+        "id": 66,
+        "name": "SEI",
+        "prec": 6
+    },
+    {
+        "id": 67,
+        "name": "XTZ",
+        "prec": 6
+    },
+    {
+        "id": 68,
+        "name": "CRV",
+        "prec": 8
+    },
+    {
+        "id": 69,
+        "name": "PENGU",
+        "prec": 6
+    },
+    {
+        "id": 70,
+        "name": "KAIA",
+        "prec": 8
+    },
+    {
+        "id": 71,
+        "name": "GNO",
+        "prec": 8
+    },
+    {
+        "id": 72,
+        "name": "WLFI",
+        "prec": 8
+    },
+    {
+        "id": 73,
+        "name": "VIRTUAL",
+        "prec": 8
+    },
+    {
+        "id": 74,
+        "name": "SENT",
+        "prec": 8
+    },
+    {
+        "id": 75,
+        "name": "BONK",
+        "prec": 2
+    },
+    {
+        "id": 76,
+        "name": "DCR",
+        "prec": 8
+    },
+    {
+        "id": 77,
+        "name": "PENDLE",
+        "prec": 8
+    },
+    {
+        "id": 78,
+        "name": "LDO",
+        "prec": 8
+    },
+    {
+        "id": 79,
+        "name": "CFX",
+        "prec": 8
+    },
+    {
+        "id": 80,
+        "name": "GRT",
+        "prec": 8
+    },
+    {
+        "id": 81,
+        "name": "KITE",
+        "prec": 8
+    },
+    {
+        "id": 82,
+        "name": "FF",
+        "prec": 8
+    },
+    {
+        "id": 83,
+        "name": "OP",
+        "prec": 8
+    },
+    {
+        "id": 84,
+        "name": "RUNE",
+        "prec": 8
+    },
+    {
+        "id": 85,
+        "name": "FLOKI",
+        "prec": 2
+    },
+    {
+        "id": 86,
+        "name": "JASMY",
+        "prec": 8
+    },
+    {
+        "id": 87,
+        "name": "XPL",
+        "prec": 8
+    },
+    {
+        "id": 88,
+        "name": "AR",
+        "prec": 8
+    },
+    {
+        "id": 89,
+        "name": "ENS",
+        "prec": 8
+    },
+    {
+        "id": 90,
+        "name": "IOTA",
+        "prec": 6
+    },
+    {
+        "id": 91,
+        "name": "KMNO",
+        "prec": 6
+    },
+    {
+        "id": 92,
+        "name": "PREDICT",
+        "prec": 8
+    },
+    {
+        "id": 93,
+        "name": "THETA",
+        "prec": 8
+    },
+    {
+        "id": 94,
+        "name": "COMP",
+        "prec": 8
+    },
+    {
+        "id": 95,
+        "name": "WIF",
+        "prec": 6
+    },
+    {
+        "id": 96,
+        "name": "S",
+        "prec": 8
     }
 ]

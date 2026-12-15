@@ -106,5 +106,761 @@
         "price_prec": 8,
         "amount_prec": 0,
         "min_amount": "10000"
+    },
+    {
+        "id": 13,
+        "name": "HYPEUSDT",
+        "stock": "HYPE",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.01"
+    },
+    {
+        "id": 14,
+        "name": "ZECUSDT",
+        "stock": "ZEC",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.001"
+    },
+    {
+        "id": 15,
+        "name": "LINKUSDT",
+        "stock": "LINK",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "0.1"
+    },
+    {
+        "id": 16,
+        "name": "ADAUSDT",
+        "stock": "ADA",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 17,
+        "name": "XLMUSDT",
+        "stock": "XLM",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 0,
+        "min_amount": "10"
+    },
+    {
+        "id": 18,
+        "name": "NEARUSDT",
+        "stock": "NEAR",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 1,
+        "min_amount": "1"
+    },
+    {
+        "id": 19,
+        "name": "AVAXUSDT",
+        "stock": "AVAX",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "0.1"
+    },
+    {
+        "id": 20,
+        "name": "UNIUSDT",
+        "stock": "UNI",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 21,
+        "name": "SUIUSDT",
+        "stock": "SUI",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "1"
+    },
+    {
+        "id": 22,
+        "name": "GRAMUSDT",
+        "stock": "GRAM",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 23,
+        "name": "HBARUSDT",
+        "stock": "HBAR",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 24,
+        "name": "TAOUSDT",
+        "stock": "TAO",
+        "money": "USDT",
+        "price_prec": 1,
+        "amount_prec": 4,
+        "min_amount": "0.01"
+    },
+    {
+        "id": 25,
+        "name": "QNTUSDT",
+        "stock": "QNT",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.01"
+    },
+    {
+        "id": 26,
+        "name": "PEPEUSDT",
+        "stock": "PEPE",
+        "money": "USDT",
+        "price_prec": 8,
+        "amount_prec": 0,
+        "min_amount": "1000000"
+    },
+    {
+        "id": 27,
+        "name": "ENAUSDT",
+        "stock": "ENA",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 28,
+        "name": "AAVEUSDT",
+        "stock": "AAVE",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.01"
+    },
+    {
+        "id": 29,
+        "name": "JSTUSDT",
+        "stock": "JST",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 30,
+        "name": "ONDOUSDT",
+        "stock": "ONDO",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 31,
+        "name": "ASTERUSDT",
+        "stock": "ASTER",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 32,
+        "name": "SKYUSDT",
+        "stock": "SKY",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 33,
+        "name": "DOTUSDT",
+        "stock": "DOT",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 34,
+        "name": "MORPHOUSDT",
+        "stock": "MORPHO",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 35,
+        "name": "ALGOUSDT",
+        "stock": "ALGO",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 0,
+        "min_amount": "10"
+    },
+    {
+        "id": 36,
+        "name": "PUMPUSDT",
+        "stock": "PUMP",
+        "money": "USDT",
+        "price_prec": 6,
+        "amount_prec": 0,
+        "min_amount": "1000"
+    },
+    {
+        "id": 37,
+        "name": "ICPUSDT",
+        "stock": "ICP",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 38,
+        "name": "WLDUSDT",
+        "stock": "WLD",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 39,
+        "name": "ETCUSDT",
+        "stock": "ETC",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 40,
+        "name": "ARBUSDT",
+        "stock": "ARB",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 41,
+        "name": "POLUSDT",
+        "stock": "POL",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 42,
+        "name": "JUPUSDT",
+        "stock": "JUP",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 43,
+        "name": "NIGHTUSDT",
+        "stock": "NIGHT",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 44,
+        "name": "RENDERUSDT",
+        "stock": "RENDER",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 45,
+        "name": "ATOMUSDT",
+        "stock": "ATOM",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 46,
+        "name": "NEXOUSDT",
+        "stock": "NEXO",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 47,
+        "name": "INJUSDT",
+        "stock": "INJ",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 48,
+        "name": "CAKEUSDT",
+        "stock": "CAKE",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 49,
+        "name": "ZROUSDT",
+        "stock": "ZRO",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 50,
+        "name": "STXUSDT",
+        "stock": "STX",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 51,
+        "name": "DASHUSDT",
+        "stock": "DASH",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.1"
+    },
+    {
+        "id": 52,
+        "name": "ETHFIUSDT",
+        "stock": "ETHFI",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 53,
+        "name": "STRKUSDT",
+        "stock": "STRK",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 2,
+        "min_amount": "100"
+    },
+    {
+        "id": 54,
+        "name": "FILUSDT",
+        "stock": "FIL",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 55,
+        "name": "VETUSDT",
+        "stock": "VET",
+        "money": "USDT",
+        "price_prec": 6,
+        "amount_prec": 1,
+        "min_amount": "1000"
+    },
+    {
+        "id": 56,
+        "name": "PYTHUSDT",
+        "stock": "PYTH",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "100"
+    },
+    {
+        "id": 57,
+        "name": "APTUSDT",
+        "stock": "APT",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 58,
+        "name": "RAYUSDT",
+        "stock": "RAY",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "1"
+    },
+    {
+        "id": 59,
+        "name": "SUNUSDT",
+        "stock": "SUN",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 60,
+        "name": "AEROUSDT",
+        "stock": "AERO",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 61,
+        "name": "TRUMPUSDT",
+        "stock": "TRUMP",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 3,
+        "min_amount": "1"
+    },
+    {
+        "id": 62,
+        "name": "TIAUSDT",
+        "stock": "TIA",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 63,
+        "name": "LUNCUSDT",
+        "stock": "LUNC",
+        "money": "USDT",
+        "price_prec": 8,
+        "amount_prec": 0,
+        "min_amount": "100000"
+    },
+    {
+        "id": 64,
+        "name": "MONUSDT",
+        "stock": "MON",
+        "money": "USDT",
+        "price_prec": 6,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 65,
+        "name": "FETUSDT",
+        "stock": "FET",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 66,
+        "name": "SEIUSDT",
+        "stock": "SEI",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "100"
+    },
+    {
+        "id": 67,
+        "name": "XTZUSDT",
+        "stock": "XTZ",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 68,
+        "name": "CRVUSDT",
+        "stock": "CRV",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 69,
+        "name": "PENGUUSDT",
+        "stock": "PENGU",
+        "money": "USDT",
+        "price_prec": 6,
+        "amount_prec": 0,
+        "min_amount": "1000"
+    },
+    {
+        "id": 70,
+        "name": "KAIAUSDT",
+        "stock": "KAIA",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "100"
+    },
+    {
+        "id": 71,
+        "name": "GNOUSDT",
+        "stock": "GNO",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.01"
+    },
+    {
+        "id": 72,
+        "name": "WLFIUSDT",
+        "stock": "WLFI",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "100"
+    },
+    {
+        "id": 73,
+        "name": "VIRTUALUSDT",
+        "stock": "VIRTUAL",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 74,
+        "name": "SENTUSDT",
+        "stock": "SENT",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 75,
+        "name": "BONKUSDT",
+        "stock": "BONK",
+        "money": "USDT",
+        "price_prec": 8,
+        "amount_prec": 0,
+        "min_amount": "1000000"
+    },
+    {
+        "id": 76,
+        "name": "DCRUSDT",
+        "stock": "DCR",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.1"
+    },
+    {
+        "id": 77,
+        "name": "PENDLEUSDT",
+        "stock": "PENDLE",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 1,
+        "min_amount": "1"
+    },
+    {
+        "id": 78,
+        "name": "LDOUSDT",
+        "stock": "LDO",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 79,
+        "name": "CFXUSDT",
+        "stock": "CFX",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 80,
+        "name": "GRTUSDT",
+        "stock": "GRT",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 81,
+        "name": "KITEUSDT",
+        "stock": "KITE",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 82,
+        "name": "FFUSDT",
+        "stock": "FF",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "100"
+    },
+    {
+        "id": 83,
+        "name": "OPUSDT",
+        "stock": "OP",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 84,
+        "name": "RUNEUSDT",
+        "stock": "RUNE",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 85,
+        "name": "FLOKIUSDT",
+        "stock": "FLOKI",
+        "money": "USDT",
+        "price_prec": 8,
+        "amount_prec": 0,
+        "min_amount": "100000"
+    },
+    {
+        "id": 86,
+        "name": "JASMYUSDT",
+        "stock": "JASMY",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "1000"
+    },
+    {
+        "id": 87,
+        "name": "XPLUSDT",
+        "stock": "XPL",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "100"
+    },
+    {
+        "id": 88,
+        "name": "ARUSDT",
+        "stock": "AR",
+        "money": "USDT",
+        "price_prec": 3,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 89,
+        "name": "ENSUSDT",
+        "stock": "ENS",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 2,
+        "min_amount": "1"
+    },
+    {
+        "id": 90,
+        "name": "IOTAUSDT",
+        "stock": "IOTA",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 91,
+        "name": "KMNOUSDT",
+        "stock": "KMNO",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 0,
+        "min_amount": "100"
+    },
+    {
+        "id": 92,
+        "name": "PREDICTUSDT",
+        "stock": "PREDICT",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "1"
+    },
+    {
+        "id": 93,
+        "name": "THETAUSDT",
+        "stock": "THETA",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 1,
+        "min_amount": "10"
+    },
+    {
+        "id": 94,
+        "name": "COMPUSDT",
+        "stock": "COMP",
+        "money": "USDT",
+        "price_prec": 2,
+        "amount_prec": 3,
+        "min_amount": "0.1"
+    },
+    {
+        "id": 95,
+        "name": "WIFUSDT",
+        "stock": "WIF",
+        "money": "USDT",
+        "price_prec": 4,
+        "amount_prec": 2,
+        "min_amount": "10"
+    },
+    {
+        "id": 96,
+        "name": "SUSDT",
+        "stock": "S",
+        "money": "USDT",
+        "price_prec": 5,
+        "amount_prec": 1,
+        "min_amount": "100"
     }
 ]

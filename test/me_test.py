@@ -144,12 +144,13 @@ def state(c, users, assets, markets):
 
 
 def test_basic(c, n, eng):
+    assets = json.load(open(os.path.join(eng.workdir, "assets.json")))
     r = c.call(CMD_ASSET_LIST)
-    check([(a["id"], a["name"]) for a in r] == list(enumerate(
-          ["BTC", "ETH", "USDT", "USDC", "BNB", "XRP", "SOL", "TRX", "DOGE", "BCH", "LTC", "SHIB"], 1)), "asset.list")
+    check([(a["id"], a["name"]) for a in r] == [(a["id"], a["name"]) for a in assets], "asset.list")
+    ids = {a["name"]: a["id"] for a in assets}
     r = c.call(CMD_MARKET_LIST)
-    check(len(r) == 12 and (r[0]["id"], r[0]["name"], r[0]["stock_id"], r[0]["money_id"]) == (1, "BTCUSDT", 1, 3),
-          f"market.list {r[0]}")
+    check([(m["id"], m["name"], m["stock_id"], m["money_id"]) for m in r] ==
+          [(m["id"], m["name"], ids[m["stock"]], ids[m["money"]]) for m in eng.markets], "market.list")
     load_ids(c)
 
     # deposits, and the same business id twice
