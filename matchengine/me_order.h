@@ -29,6 +29,12 @@ typedef struct order_t {
     dec_t       money_fee;      /* money prec */
     dec_t       stock_fee;      /* stock prec */
     char        source[SOURCE_MAX_LEN + 1];
+
+    /* in the book only (book_insert), so that taking it out needs no
+     * search: its node in the side of the book and in the orders of its
+     * user. A copy of an order carries them, and never uses them */
+    skiplist_node *book_node;
+    skiplist_node *user_node;
 } order_t;
 
 /* the last order id and trade id given, atomic */

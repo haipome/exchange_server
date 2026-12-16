@@ -284,17 +284,21 @@ static int book_insert(market_t *market, order_t *order)
             return -1;
         }
     }
-    if (skiplist_insert(side, order) == NULL) {
+    order->book_node = skiplist_insert(side, order);
+    if (order->book_node == NULL) {
         drop_empty_list(market, uid, entry);
         return -1;
     }
     if (dict_add(market->orders, (void *)(uintptr_t)order->id, order) == NULL) {
-        skiplist_remove(side, order);
+        skiplist_delete(side, order->book_node);
+        order->book_node = NULL;
         drop_empty_list(market, uid, entry);
         return -1;
     }
-    if (skiplist_insert(entry->val, order) == NULL) {
-        skiplist_remove(side, order);
+    order->user_node = skiplist_insert(entry->val, order);
+    if (order->user_node == NULL) {
+        skiplist_delete(side, order->book_node);
+        order->book_node = NULL;
         dict_delete(market->orders, (void *)(uintptr_t)order->id);
         drop_empty_list(market, uid, entry);
         return -1;
@@ -303,16 +307,20 @@ static int book_insert(market_t *market, order_t *order)
     return 0;
 }
 
-static void book_remove(market_t *m, order_t *o)
+/* the order out of the book, by its nodes: no search of the skip lists */
+static void book_remove(market_t *market, order_t *order)
 {
-    book_changed(m);
-    skiplist_remove(o->side == MARKET_ORDER_SIDE_ASK ? m->asks : m->bids, o);
-    dict_delete(m->orders, (void *)(uintptr_t)o->id);
-    void *uid = (void *)(uintptr_t)o->user_id;
-    dict_entry *e = dict_find(m->user_orders, uid);
-    if (e) {
-        skiplist_remove(e->val, o);
-        drop_empty_list(m, uid, e);
+    book_changed(market);
+    skiplist_t *side = order->side == MARKET_ORDER_SIDE_ASK ? market->asks : market->bids;
+    skiplist_delete(side, order->book_node);
+    order->book_node = NULL;
+    dict_delete(market->orders, (void *)(uintptr_t)order->id);
+    void *uid = (void *)(uintptr_t)order->user_id;
+    dict_entry *entry = dict_find(market->user_orders, uid);
+    if (entry) {
+        skiplist_delete(entry->val, order->user_node);
+        order->user_node = NULL;
+        drop_empty_list(market, uid, entry);
     }
 }
 

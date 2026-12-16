@@ -11,7 +11,7 @@ INCS   := -I.. -I. -I../../asnw
 LIBS   := ../libutils.a ../../asnw/libasnw.a -lev -lpthread -lz -lm
 
 TESTS  := test_dec_unit test_dec test_dec_plain test_dec_str test_config test_dict test_list \
-          test_misc test_pack test_rwlock test_rwlock_tsan test_signal
+          test_misc test_pack test_rwlock test_rwlock_tsan test_signal test_skiplist
 
 .PHONY: test bench clean
 
@@ -29,6 +29,7 @@ test: $(TESTS)
 	./test_rwlock 2
 	./test_rwlock_tsan 1
 	./test_signal 2> /dev/null
+	./test_skiplist
 
 test_dec_unit: ../ut_dec.c ../ut_dec.h test_dec_unit.c
 	$(CC) $(CFLAGS) $(SAN) -I.. ../ut_dec.c test_dec_unit.c -o $@
@@ -40,6 +41,9 @@ test_dec_plain: ../ut_dec.c ../ut_dec.h ref_dec.c ref_dec.h test_dec.c
 	$(CC) $(CFLAGS) $(SAN) -DDEC_PLAIN_C -I.. -I. ../ut_dec.c ref_dec.c test_dec.c -o $@
 
 # a long random run against plain arrays: optimized, or it takes minutes
+test_skiplist: ../ut_skiplist.c ../ut_skiplist.h test_skiplist.c
+	$(CC) $(CFLAGS) $(SAN) -I.. ../ut_skiplist.c test_skiplist.c -o $@
+
 test_list: test_list.c ../libutils.a
 	$(CC) $(CFLAGS) -O2 -fsanitize=address,undefined $(INCS) $< $(LIBS) -o $@
 

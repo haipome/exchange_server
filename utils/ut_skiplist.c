@@ -9,12 +9,12 @@
 
 static skiplist_node *new_node(int level, void *value)
 {
-    skiplist_node *node = malloc(sizeof(skiplist_node) + (size_t)level * sizeof(skiplist_node *));
+    skiplist_node *node = malloc(sizeof(skiplist_node) + (size_t)level * sizeof(skiplist_link));
     if (node == NULL)
         return NULL;
     node->value = value;
     node->level = level;
-    memset(node->forward, 0, (size_t)level * sizeof(skiplist_node *));
+    memset(node->link, 0, (size_t)level * sizeof(skiplist_link));
     return node;
 }
 
@@ -59,12 +59,12 @@ static skiplist_node *search(skiplist_t *list, const void *value, skiplist_node 
 {
     skiplist_node *node = list->header;
     for (int i = list->level - 1; i >= 0; i--) {
-        while (node->forward[i] && list->type.compare(node->forward[i]->value, value) < 0)
-            node = node->forward[i];
+        while (node->link[i].next && list->type.compare(node->link[i].next->value, value) < 0)
+            node = node->link[i].next;
         if (update)
             update[i] = node;
     }
-    return node->forward[0];
+    return node->link[0].next;
 }
 
 skiplist_node *skiplist_insert(skiplist_t *list, void *value)
@@ -86,9 +86,14 @@ skiplist_node *skiplist_insert(skiplist_t *list, void *value)
             update[i] = list->header;
         list->level = level;
     }
+    /* between update[i] and the node after it, at every level of the node */
     for (int i = 0; i < level; i++) {
-        node->forward[i] = update[i]->forward[i];
-        update[i]->forward[i] = node;
+        skiplist_node *after = update[i]->link[i].next;
+        node->link[i].next = after;
+        node->link[i].prev = update[i];
+        update[i]->link[i].next = node;
+        if (after)
+            after->link[i].prev = node;
     }
     list->len++;
     return node;
@@ -107,14 +112,18 @@ skiplist_node *skiplist_find_ge(skiplist_t *list, const void *value)
     return search(list, value, NULL);
 }
 
-/* take `node` out, with update[] as search() made it for its value */
-static void unlink_free(skiplist_t *list, skiplist_node *node, skiplist_node **update)
+void skiplist_delete(skiplist_t *list, skiplist_node *node)
 {
+    /* the node before and the one after it are joined, at every level of
+     * it: no search */
     for (int i = 0; i < node->level; i++) {
-        if (update[i]->forward[i] == node)
-            update[i]->forward[i] = node->forward[i];
+        skiplist_node *before = node->link[i].prev;
+        skiplist_node *after = node->link[i].next;
+        before->link[i].next = after;
+        if (after)
+            after->link[i].prev = before;
     }
-    while (list->level > 1 && list->header->forward[list->level - 1] == NULL)
+    while (list->level > 1 && list->header->link[list->level - 1].next == NULL)
         list->level--;
     if (list->type.free)
         list->type.free(node->value);
@@ -122,34 +131,26 @@ static void unlink_free(skiplist_t *list, skiplist_node *node, skiplist_node **u
     list->len--;
 }
 
-void skiplist_delete(skiplist_t *list, skiplist_node *node)
-{
-    skiplist_node *update[SKIPLIST_MAX_LEVEL];
-    search(list, node->value, update);
-    unlink_free(list, node, update);
-}
-
 int skiplist_remove(skiplist_t *list, const void *value)
 {
-    skiplist_node *update[SKIPLIST_MAX_LEVEL];
-    skiplist_node *node = search(list, value, update);
+    skiplist_node *node = search(list, value, NULL);
     if (node == NULL || list->type.compare(node->value, value) != 0)
         return 0;
-    unlink_free(list, node, update);
+    skiplist_delete(list, node);
     return 1;
 }
 
 void skiplist_clear(skiplist_t *list)
 {
-    skiplist_node *node = list->header->forward[0];
+    skiplist_node *node = list->header->link[0].next;
     while (node) {
-        skiplist_node *next = node->forward[0];
+        skiplist_node *next = node->link[0].next;
         if (list->type.free)
             list->type.free(node->value);
         free(node);
         node = next;
     }
-    memset(list->header->forward, 0, SKIPLIST_MAX_LEVEL * sizeof(skiplist_node *));
+    memset(list->header->link, 0, SKIPLIST_MAX_LEVEL * sizeof(skiplist_link));
     list->level = 1;
     list->len = 0;
 }
@@ -165,7 +166,7 @@ void skiplist_release(skiplist_t *list)
 
 void skiplist_iter_init(skiplist_iter *iter, const skiplist_t *list)
 {
-    iter->next = list->header->forward[0];
+    iter->next = list->header->link[0].next;
 }
 
 void skiplist_iter_from(skiplist_iter *iter, skiplist_node *node)
@@ -177,6 +178,6 @@ skiplist_node *skiplist_next(skiplist_iter *iter)
 {
     skiplist_node *node = iter->next;
     if (node)
-        iter->next = node->forward[0];
+        iter->next = node->link[0].next;
     return node;
 }

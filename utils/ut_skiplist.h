@@ -1,5 +1,7 @@
 /*
- * Skip list: values kept in order, found, added and taken out in O(log n).
+ * Skip list: values kept in order, found, added and taken out in O(log n);
+ * a node already in hand (the one skiplist_insert returned) is taken out
+ * in O(1) on average, as each level links a node both ways.
  */
 
 # ifndef _UT_SKIPLIST_H_
@@ -27,10 +29,16 @@ typedef struct skiplist_type {
 
 # define SKIPLIST_MAX_LEVEL 24      /* 4^24 values before it slows down */
 
+/* a node's place at one level: the nodes before and after it there */
+typedef struct skiplist_link {
+    struct skiplist_node *next;     /* NULL at the end of the level */
+    struct skiplist_node *prev;     /* the header at the front of the level */
+} skiplist_link;
+
 typedef struct skiplist_node {
     void *value;
     int level;
-    struct skiplist_node *forward[];
+    skiplist_link link[];           /* link[0] .. link[level - 1] */
 } skiplist_node;
 
 /* the fields are for reading only */
@@ -50,7 +58,7 @@ typedef struct skiplist_iter {
 # define skiplist_len(l)        ((l)->len)
 # define skiplist_node_value(n) ((n)->value)
 /* the first node, the smallest value (best price of a book), or NULL */
-# define skiplist_first(l)      ((l)->header->forward[0])
+# define skiplist_first(l)      ((l)->header->link[0].next)
 
 /* NULL if compare is missing or memory runs out */
 skiplist_t *skiplist_create(const skiplist_type *type);
@@ -68,10 +76,11 @@ skiplist_node *skiplist_find(skiplist_t *list, const void *value);
 /* the node of the smallest value >= `value`, or NULL */
 skiplist_node *skiplist_find_ge(skiplist_t *list, const void *value);
 
-/* take a node of the list out and free it (and its value, with free) */
+/* take a node of the list out and free it (and its value, with free), by
+ * its links: no search, O(1) on average. The node must be in the list */
 void skiplist_delete(skiplist_t *list, skiplist_node *node);
-/* find a value equal to `value` and delete its node, in one pass. Returns
- * 1 if there was one, 0 if not */
+/* find a value equal to `value` and delete its node: a search, then
+ * skiplist_delete. Returns 1 if there was one, 0 if not */
 int skiplist_remove(skiplist_t *list, const void *value);
 
 /*
