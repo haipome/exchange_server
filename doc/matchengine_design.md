@@ -60,7 +60,7 @@ exchange_server/
 │   ├── me_writer.c/.h      writer threads and write commands
 │   ├── me_reader.c/.h      reader threads and read commands
 │   ├── me_binlog.c/.h      binlog: record, flush, merge, write files, replay
-│   ├── me_snapshot.c/.h    snapshot: barrier, fork, write, load, clean up
+│   ├── me_snapshot.c/.h    snapshot: barrier, fork, write with its summary, load, clean up
 │   ├── me_message.c/.h     output: write orders, trades and balance history to local files
 │   └── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
 ├── test/
@@ -543,8 +543,9 @@ Replies to write requests (place, cancel, `asset.update`), and their output even
 2. Record the current global sequence number S, flush the text log buffers (so the child does not write them a second time), `fork()`.
 3. The parent releases the barrier. Before processing its next request, each writer hands its buffer to the binlog thread, with S as the watermark (`binlog_snapshot_flush`). The cut point of this round is exactly S: all writers stopped between requests, so no request crosses S. The binlog thread writes a segment that ends at S, and the next segment goes into a new file `<S+1>.bin`. The changes after snapshot `<S>.snap` start from the first record of `<S+1>.bin`.
 4. The child writes balances, orders, market status, business ids and global counters to `data_dir/snapshot/<S>.snap.tmp`, and renames it to `<S>.snap` when done.
-5. A snapshot is taken every `snapshot_interval` seconds; the cli `snapshot` command can also take one immediately.
-6. Keep the latest `snapshot_keep` snapshots, and delete the binlog files before the oldest kept snapshot: all their records are already in the snapshot, so whole files are deleted.
+5. Then the child writes the summary `<S>.summary.json` (section 10.2), from totals it adds up during the same walk over the balances and orders.
+6. A snapshot is taken every `snapshot_interval` seconds; the cli `snapshot` command can also take one immediately.
+7. Keep the latest `snapshot_keep` snapshots, with their summaries, and delete the binlog files before the oldest kept snapshot: all their records are already in the snapshot, so whole files are deleted.
 
 Snapshot file format:
 
@@ -554,7 +555,38 @@ Snapshot file format:
 
 Each entry is a binlog type (u8), a content length (u32) and the content. The content is the same as the binlog record of the same type.
 
-### 10.2 Recovery
+### 10.2 Summary
+
+The summary is for a reconciliation outside the engine: a program reads it and puts it in a database, and compares the totals with the deposits and withdrawals of the wallets up to the same sequence number S. The engine itself does not use it, and does not depend on a database.
+
+```
+{
+    "index": S,                      the snapshot
+    "time": 1765000000.123,          when it was taken
+    "users": 1000000,
+    "orders": 2000000,
+    "frozen_matches": true,          true if every asset below is
+    "assets": [
+        {
+            "id": 1,
+            "name": "BTC",
+            "available": "...",      of all users, the system user (fees) too
+            "frozen": "...",
+            "total": "...",          available + frozen
+            "order_frozen": "...",   what the resting orders hold: the stock of asks, the money of bids
+            "frozen_matches": true   frozen == order_frozen
+        },
+        ...
+    ]
+}
+```
+
+- A trade only moves an asset from one user to another, and its fees to the system user, so the total of an asset changes only with deposits and withdrawals (`asset.update`). The totals are exact: a difference of even the smallest unit is a bug, not rounding.
+- What is frozen is exactly what the resting orders hold: it is frozen when an order is placed, and moved or freed as it trades and ends. A difference is a bug in the engine.
+- The main thread learns the result from the exit status of the child: a difference is logged as fatal, and a summary that could not be written (a total that does not fit, or a write error) as an error. In both cases the snapshot itself is good and is used.
+- A summary is removed with its snapshot, so a program that imports them has to read each one within `snapshot_keep` snapshot intervals.
+
+### 10.3 Recovery
 
 1. Load from the latest snapshot; if it fails validation, try the next older one, and so on. A snapshot whose checksum is right but which cannot be applied stops the process.
 2. Read from the latest file whose starting sequence number is at most S+1, which is normally `<S+1>.bin`, and replay from its first record. If the parent crashed before this round was written (the child still finishes the snapshot), there is no `<S+1>.bin`; read from the file that contains S, and skip records with sequence numbers up to S.

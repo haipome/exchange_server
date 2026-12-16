@@ -146,6 +146,11 @@ const asset_t *asset_at(size_t index)
     return index < count ? &assets[index] : NULL;
 }
 
+size_t asset_index(const asset_t *asset)
+{
+    return (size_t)(asset - assets);
+}
+
 const char *asset_str(const asset_t *asset, dec_t val)
 {
     dec_t r;

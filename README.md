@@ -106,7 +106,7 @@ Commands:
 - **Balances:** each user has an available and a frozen part for each asset. Deposits and withdrawals are deduplicated by (user_id, asset_id, business, business_id).
 - **Fees:** maker and taker fee rates are set per user. The special fee table can be reloaded at runtime.
 - **Queries:** balance, depth (can be merged by price step, with a version number), open orders, market status.
-- **Persistence:** a binlog of every state change, plus periodic snapshots. A restart loads the last snapshot and replays the binlog after it. The reply to a write request is sent only after the binlog is written, so a change whose reply says success survives a process crash; a request with no reply may be lost. By default there is no fsync, so a power loss also loses what the OS has not put on disk yet; with `binlog_fsync` on, replies wait for `fdatasync`.
+- **Persistence:** a binlog of every state change, plus periodic snapshots. A restart loads the last snapshot and replays the binlog after it. Each snapshot comes with a summary file for reconciliation: the total of each asset over all users, and a check that the frozen balances are what the resting orders hold. The reply to a write request is sent only after the binlog is written, so a change whose reply says success survives a process crash; a request with no reply may be lost. By default there is no fsync, so a power loss also loses what the OS has not put on disk yet; with `binlog_fsync` on, replies wait for `fdatasync`.
 - **Output:** orders, trades and balance history are written to local JSON files, split by hour.
 - **Operations:** a command-line interface to view status, suspend or resume a market, reload fee rates, take a snapshot now, and change the log level.
 

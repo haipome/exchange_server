@@ -8,6 +8,11 @@
  * an item is a binlog type (u8), the size of its payload (u32) and the
  * payload as the binlog record of that type has it.
  *
+ * Next to it, snapshot/<20 digits>.summary.json: the totals of each asset
+ * over all users, for a reconciliation outside, and a check that the
+ * frozen balances are what the resting orders hold. It goes with its
+ * snapshot when that one is removed.
+ *
  * The threads, and the part of this file each one runs:
  *
  *   the main one   starts a snapshot: meets the writers and the readers at
@@ -16,7 +21,7 @@
  *                  before the other threads run
  *   the writers    wait at the barrier (snapshot_barrier), on a task
  *   and readers    of the main thread, between two requests
- *   the child      writes the file, from its copy of the memory
+ *   the child      writes the files, from its copy of the memory
  */
 
 # define _GNU_SOURCE
@@ -39,6 +44,7 @@
 # include "me_balance.h"
 # include "me_order.h"
 # include "me_market.h"
+# include "me_asset.h"
 # include "me_funds.h"
 # include "me_writer.h"
 # include "me_reader.h"
@@ -47,10 +53,17 @@
 # include "ut_crc32.h"
 # include "ut_log.h"
 # include "ut_misc.h"
+# include "ut_json.h"
 # include "nw_loop.h"
 
 # define SNAP_MAGIC "MESNAP01"
 # define ITEM_HEAD  5           /* of an item: its type u8 and size u32 */
+
+/* the exit status of the child */
+# define CHILD_OK           0   /* the snapshot and its summary */
+# define CHILD_FAILED       1   /* no snapshot */
+# define CHILD_NO_SUMMARY   2   /* the snapshot, without a summary */
+# define CHILD_FROZEN_DIFF  3   /* both, and the frozen balances are not what the orders hold */
 
 /* what the child writes, in memory first */
 typedef struct out_buf {
@@ -59,6 +72,20 @@ typedef struct out_buf {
     size_t cap;
     bool   lost;            /* an item could not be put: the snapshot is not to be used */
 } out_buf;
+
+/* the totals of an asset, for the summary */
+typedef struct asset_total {
+    dec_t available;        /* of all users, the system user too */
+    dec_t frozen;
+    dec_t order_frozen;     /* what the resting orders hold: the stock of asks, the money of bids */
+} asset_total;
+
+/* what the child makes: the snapshot, and the totals of its summary */
+typedef struct snap_out {
+    out_buf      buf;
+    asset_total *totals;    /* one an asset, in the order of asset_at */
+    bool         overflow;  /* a total does not fit in a dec_t: no summary */
+} snap_out;
 
 /* a snapshot in the directory */
 typedef struct snap_file {
@@ -128,33 +155,54 @@ static void item_end(out_buf *b, uint8_t type, void *end)
     b->size += ITEM_HEAD + size;
 }
 
-static void put_balance(uint32_t user_id, const asset_t *asset, const balance_t *bal, void *arg)
+/* to a total; on an overflow the summary is not written */
+static void add_total(snap_out *out, dec_t *total, dec_t val)
 {
-    size_t left;
-    void *p = item_begin(arg, &left);
-    if (p) {
-        binlog_pack_balance(&p, &left, user_id, asset->id, bal);
-        item_end(arg, BINLOG_BALANCE, p);
-    }
+    if (dec_add(total, *total, val) != DEC_OK)
+        out->overflow = true;
 }
 
+/* a balance: its item, and to the totals of its asset */
+static void put_balance(uint32_t user_id, const asset_t *asset, const balance_t *bal, void *arg)
+{
+    snap_out *out = arg;
+    size_t left;
+    void *p = item_begin(&out->buf, &left);
+    if (p) {
+        binlog_pack_balance(&p, &left, user_id, asset->id, bal);
+        item_end(&out->buf, BINLOG_BALANCE, p);
+    }
+    asset_total *total = &out->totals[asset_index(asset)];
+    add_total(out, &total->available, bal->available);
+    add_total(out, &total->frozen, bal->frozen);
+}
+
+/* an order: its item, and what it holds to the totals of that asset */
 static void put_order(const order_t *order, void *arg)
 {
+    snap_out *out = arg;
     size_t left;
-    void *p = item_begin(arg, &left);
+    void *p = item_begin(&out->buf, &left);
     if (p) {
         binlog_pack_order(&p, &left, order);
-        item_end(arg, BINLOG_ORDER, p);
+        item_end(&out->buf, BINLOG_ORDER, p);
     }
+    const asset_t *held;
+    if (order->side == MARKET_ORDER_SIDE_ASK)
+        held = order->market->stock;
+    else
+        held = order->market->money;
+    add_total(out, &out->totals[asset_index(held)].order_frozen, order->frozen);
 }
 
 static void put_funds(const funds_key *key, double time, void *arg)
 {
+    snap_out *out = arg;
     size_t left;
-    void *p = item_begin(arg, &left);
+    void *p = item_begin(&out->buf, &left);
     if (p) {
         binlog_pack_funds(&p, &left, key, time);
-        item_end(arg, BINLOG_FUNDS, p);
+        item_end(&out->buf, BINLOG_FUNDS, p);
     }
 }
 
@@ -173,61 +221,13 @@ static int write_all(int fd, const char *data, size_t size)
     return 0;
 }
 
-/* the whole snapshot of index into its file; 0 or -1 */
-static int write_snapshot(uint64_t index)
+/* data into path, by way of tmp: a file that is there is whole. 0 or -1 */
+static int write_file(const char *tmp, const char *path, const char *data, size_t size)
 {
-    out_buf buf = { NULL, 0, 0, false };
-    if (out_reserve(&buf, 64) < 0)
-        return -1;
-    memcpy(buf.data, SNAP_MAGIC, 8);
-    buf.size = 8;
-    void *cursor = buf.data + buf.size;
-    size_t left = 8;
-    pack_uint64_le(&cursor, &left, index);
-    buf.size += 8;
-
-    for (size_t i = 0; i < market_count(); i++) {
-        size_t room;
-        void *item = item_begin(&buf, &room);
-        if (item == NULL)
-            return -1;
-        binlog_pack_market(&item, &room, market_at(i));
-        item_end(&buf, BINLOG_MARKET, item);
-    }
-    /* a snapshot without some of the state would be taken for a whole one:
-     * a walk that could not begin, or an item lost, and there is none */
-    if (balance_walk(put_balance, &buf) < 0)
-        return -1;
-    if (order_walk(put_order, &buf) < 0)
-        return -1;
-    if (funds_walk(put_funds, &buf) < 0)
-        return -1;
-    if (buf.lost)
-        return -1;
-    size_t room;
-    void *item = item_begin(&buf, &room);
-    if (item == NULL)
-        return -1;
-    binlog_pack_global(&item, &room);
-    item_end(&buf, BINLOG_GLOBAL, item);
-
-    if (out_reserve(&buf, 1 + 4) < 0)     /* the end mark, and the crc32 */
-        return -1;
-    buf.data[buf.size] = 0;     /* the end of the items */
-    buf.size++;
-    uint32_t crc = ut_crc32(buf.data, buf.size);
-    cursor = buf.data + buf.size;
-    left = 4;
-    pack_uint32_le(&cursor, &left, crc);
-    buf.size += 4;
-
-    char tmp[1400], path[1400];
-    snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".snap.tmp", snap_dir, index);
-    snprintf(path, sizeof(path), "%s/%020"PRIu64".snap", snap_dir, index);
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return -1;
-    if (write_all(fd, buf.data, buf.size) < 0) {
+    if (write_all(fd, data, size) < 0) {
         close(fd);
         unlink(tmp);
         return -1;
@@ -238,9 +238,163 @@ static int write_snapshot(uint64_t index)
         return -1;
     }
     close(fd);
-    if (rename(tmp, path) < 0)
+    if (rename(tmp, path) < 0) {
+        unlink(tmp);
         return -1;
+    }
     return 0;
+}
+
+/* the whole snapshot of index into its file, and the totals into
+ * out->totals; 0 or -1 */
+static int write_snapshot(snap_out *out, uint64_t index)
+{
+    out_buf *buf = &out->buf;
+    if (out_reserve(buf, 64) < 0)
+        return -1;
+    memcpy(buf->data, SNAP_MAGIC, 8);
+    buf->size = 8;
+    void *cursor = buf->data + buf->size;
+    size_t left = 8;
+    pack_uint64_le(&cursor, &left, index);
+    buf->size += 8;
+
+    for (size_t i = 0; i < market_count(); i++) {
+        size_t room;
+        void *item = item_begin(buf, &room);
+        if (item == NULL)
+            return -1;
+        binlog_pack_market(&item, &room, market_at(i));
+        item_end(buf, BINLOG_MARKET, item);
+    }
+    /* a snapshot without some of the state would be taken for a whole one:
+     * a walk that could not begin, or an item lost, and there is none */
+    if (balance_walk(put_balance, out) < 0)
+        return -1;
+    if (order_walk(put_order, out) < 0)
+        return -1;
+    if (funds_walk(put_funds, out) < 0)
+        return -1;
+    if (buf->lost)
+        return -1;
+    size_t room;
+    void *item = item_begin(buf, &room);
+    if (item == NULL)
+        return -1;
+    binlog_pack_global(&item, &room);
+    item_end(buf, BINLOG_GLOBAL, item);
+
+    if (out_reserve(buf, 1 + 4) < 0)     /* the end mark, and the crc32 */
+        return -1;
+    buf->data[buf->size] = 0;     /* the end of the items */
+    buf->size++;
+    uint32_t crc = ut_crc32(buf->data, buf->size);
+    cursor = buf->data + buf->size;
+    left = 4;
+    pack_uint32_le(&cursor, &left, crc);
+    buf->size += 4;
+
+    char tmp[1400], path[1400];
+    snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".snap.tmp", snap_dir, index);
+    snprintf(path, sizeof(path), "%s/%020"PRIu64".snap", snap_dir, index);
+    return write_file(tmp, path, buf->data, buf->size);
+}
+
+/* does the frozen balance of every asset match what the orders hold? */
+static bool frozen_matches(const asset_total *total)
+{
+    return dec_cmp(total->frozen, total->order_frozen) == 0;
+}
+
+/*
+ * The summary of snapshot index, from the totals:
+ *
+ *   {"index": S, "time": ..., "users": ..., "orders": ...,
+ *    "frozen_matches": true, "assets": [{"id": 1, "name": "BTC",
+ *    "available": "...", "frozen": "...", "total": "...",
+ *    "order_frozen": "...", "frozen_matches": true}, ...]}
+ *
+ * 0 or -1
+ */
+static int write_summary(const snap_out *out, uint64_t index, double snap_time)
+{
+    bool all_match = true;
+    for (size_t i = 0; i < asset_count(); i++) {
+        if (!frozen_matches(&out->totals[i]))
+            all_match = false;
+    }
+
+    json_writer w;
+    json_writer_init(&w, JSON_WRITE_PRETTY);
+    json_begin_obj(&w);
+    json_add_uint(&w, "index", index);
+    json_add_real(&w, "time", snap_time);
+    json_add_uint(&w, "users", balance_user_count());
+    json_add_uint(&w, "orders", order_count());
+    json_add_bool(&w, "frozen_matches", all_match);
+    json_add_arr(&w, "assets");
+    for (size_t i = 0; i < asset_count(); i++) {
+        const asset_t *asset = asset_at(i);
+        const asset_total *total = &out->totals[i];
+        dec_t sum;
+        if (dec_add(&sum, total->available, total->frozen) != DEC_OK) {
+            json_writer_clear(&w);
+            return -1;
+        }
+        json_begin_obj(&w);
+        json_add_uint(&w, "id", asset->id);
+        json_add_str(&w, "name", asset->name);
+        json_add_str(&w, "available", dec_str(total->available, false));
+        json_add_str(&w, "frozen", dec_str(total->frozen, false));
+        json_add_str(&w, "total", dec_str(sum, false));
+        json_add_str(&w, "order_frozen", dec_str(total->order_frozen, false));
+        json_add_bool(&w, "frozen_matches", frozen_matches(total));
+        json_end_obj(&w);
+    }
+    json_end_arr(&w);
+    json_end_obj(&w);
+
+    size_t size;
+    const char *text = json_writer_data(&w, &size);
+    if (text == NULL) {
+        json_writer_clear(&w);
+        return -1;
+    }
+    char tmp[1400], path[1400];
+    snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".summary.json.tmp", snap_dir, index);
+    snprintf(path, sizeof(path), "%s/%020"PRIu64".summary.json", snap_dir, index);
+    int ret = write_file(tmp, path, text, size);
+    json_writer_clear(&w);
+    return ret;
+}
+
+/* all the child does, for the snapshot of index taken at snap_time; its
+ * exit status, a CHILD_* */
+static int child_run(uint64_t index, double snap_time)
+{
+    snap_out out;
+    memset(&out, 0, sizeof(out));
+    out.totals = calloc(asset_count() + 1, sizeof(asset_total));     /* + 1: never calloc(0) */
+    if (out.totals == NULL)
+        return CHILD_FAILED;
+    for (size_t i = 0; i < asset_count(); i++) {
+        int prec = asset_at(i)->prec;
+        dec_make(&out.totals[i].available, 0, prec);
+        dec_make(&out.totals[i].frozen, 0, prec);
+        dec_make(&out.totals[i].order_frozen, 0, prec);
+    }
+
+    if (write_snapshot(&out, index) < 0)
+        return CHILD_FAILED;
+    if (out.overflow)
+        return CHILD_NO_SUMMARY;
+    if (write_summary(&out, index, snap_time) < 0)
+        return CHILD_NO_SUMMARY;
+    for (size_t i = 0; i < asset_count(); i++) {
+        if (!frozen_matches(&out.totals[i]))
+            return CHILD_FROZEN_DIFF;
+    }
+    return CHILD_OK;
 }
 
 /*
@@ -277,11 +431,10 @@ int snapshot_start(void)
     double start = current_timestamp();
     uint64_t index = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     dlog_flush_all();
+    double snap_time = nw_loop_now();
     pid_t pid = fork();
-    if (pid == 0) {
-        int ret = write_snapshot(index);
-        _exit(ret == 0 ? 0 : 1);
-    }
+    if (pid == 0)
+        _exit(child_run(index, snap_time));
     /* the writers hand their records up to index to the binlog: the file
      * that follows starts at index + 1 (binlog_snapshot_flush) */
     barrier_index = index;
@@ -367,6 +520,9 @@ static void clean_old_snapshots(void)
     for (size_t i = (size_t)settings.snapshot_keep; i < count; i++) {
         if (unlink(files[i].path) == 0)
             log_info("snapshot: %s removed", files[i].path);
+        char summary[1400];
+        snprintf(summary, sizeof(summary), "%s/%020"PRIu64".summary.json", snap_dir, files[i].index);
+        unlink(summary);
     }
     size_t oldest = count < (size_t)settings.snapshot_keep ? count : (size_t)settings.snapshot_keep;
     if (oldest > 0)
@@ -378,18 +534,31 @@ static void on_reap(nw_timer *t, void *privdata)
 {
     if (child <= 0)
         return;
-    int status;
+    int status = 0;
     pid_t pid = waitpid(child, &status, WNOHANG);
     if (pid == 0)
         return;
-    if (pid == child && WIFEXITED(status) && WEXITSTATUS(status) == 0) {
-        last_index = child_index;
-        log_info("snapshot %"PRIu64" written", child_index);
-        clean_old_snapshots();
-    } else {
-        log_fatal("snapshot %"PRIu64" failed, status %d", child_index, status);
-    }
     child = 0;
+    int code = CHILD_FAILED;
+    if (pid > 0 && WIFEXITED(status))
+        code = WEXITSTATUS(status);
+    switch (code) {
+    case CHILD_OK:
+        log_info("snapshot %"PRIu64" written, with its summary", child_index);
+        break;
+    case CHILD_NO_SUMMARY:
+        log_error("snapshot %"PRIu64" written, but not its summary", child_index);
+        break;
+    case CHILD_FROZEN_DIFF:
+        log_fatal("snapshot %"PRIu64" written; its summary: the frozen balances are not what the orders hold",
+                child_index);
+        break;
+    default:
+        log_fatal("snapshot %"PRIu64" failed, status %d", child_index, status);
+        return;
+    }
+    last_index = child_index;
+    clean_old_snapshots();
 }
 
 static void on_timer(nw_timer *t, void *privdata)

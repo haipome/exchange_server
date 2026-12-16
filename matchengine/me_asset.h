@@ -27,6 +27,8 @@ const asset_t *asset_get_id(uint32_t id);
 size_t asset_count(void);
 /* the assets in the order of the file */
 const asset_t *asset_at(size_t index);
+/* the place of an asset in that order: asset_at(asset_index(a)) == a */
+size_t asset_index(const asset_t *asset);
 
 /* a value of the asset as a string with its scale, as "1.50000000" */
 const char *asset_str(const asset_t *asset, dec_t val);

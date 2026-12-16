@@ -514,6 +514,33 @@ def check_snapshot_split(work):
         check(last <= s or first > s, f"binlog file {f} holds records {first} to {last}, across snapshot {s}")
 
 
+def check_summary(work, expected):
+    """the summary of the newest snapshot: written next to it, the frozen
+    balances what the orders hold, and the totals of the assets as the
+    users have them"""
+    snapdir = os.path.join(work, "data", "snapshot")
+    path = None
+    for _ in range(50):         # the child writes it after the snapshot
+        names = sorted(f for f in os.listdir(snapdir) if f.endswith(".summary.json"))
+        if names:
+            path = os.path.join(snapdir, names[-1])
+            break
+        time.sleep(0.1)
+    check(path is not None, "a summary was written")
+    if path is None:
+        return
+    summary = json.load(open(path))
+    check(summary["frozen_matches"], f"frozen balances match the orders: {path}")
+    by_name = {a["name"]: a for a in summary["assets"]}
+    for name, total in expected.items():
+        a = by_name[name]
+        check(D(a["frozen"]) == D(a["order_frozen"]), f"{name}: frozen {a['frozen']}, orders hold {a['order_frozen']}")
+        check(D(a["available"]) + D(a["frozen"]) == D(a["total"]), f"{name}: total {a['total']}")
+        check(D(a["total"]) == total, f"{name}: total {a['total']} in the summary, {total} of the users")
+    snap = os.path.basename(path)[:20] + ".snap"
+    check(os.path.exists(os.path.join(snapdir, snap)), f"{snap} next to its summary")
+
+
 def totals(c, users):
     t = {}
     for u in users + [0]:
@@ -597,6 +624,7 @@ def main():
     check_pending_all(c, all_users)
 
     # 2. a snapshot, more orders, killed: what was written comes back
+    expected = totals(c, list(range(1, 1000)))      # every user of the tests is below 1000
     print(eng.cli("snapshot").strip())
     test_random(c, list(range(200, 205)), 1000)
     time.sleep(0.5)       # the binlog of all of it is written (flush every 20 ms)
@@ -609,6 +637,7 @@ def main():
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGKILL and start")
     check_pending_all(c, all_users)
     check_snapshot_split(work)
+    check_summary(work, expected)
     print(eng.cli("status").strip())
     c.close()
 
