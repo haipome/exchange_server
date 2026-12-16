@@ -2,7 +2,7 @@
 
 A demo of a spot matching engine. It implements only a limited, incomplete set of features. Its purpose is an experiment: **can a matching engine handle a million requests per second while keeping full persistence?**
 
-The result is yes. On a machine with 32 Graviton5 cores, with the benchmark tool on a second machine in the same subnet, the matching engine handled **3.25 million requests/s** with 12 writer threads (1.63 million order placements/s and 1.62 million cancellations/s). Every reply was sent only after its request had been written to the binlog, and nothing was lost. At that point the limit was the machine's network bandwidth, not its CPU. A single market is handled by one writer, and reached 852,000 requests/s. On a 64-core machine shared with the benchmark tool, it handled **4 million requests/s** with about 100 markets and 16 writer threads, and **5.4 million requests/s** on average with 16 markets, each with a writer thread of its own. See "Benchmark report" below.
+The result is yes. On a machine with 32 Graviton5 cores, with the benchmark tool on a second machine in the same subnet, the matching engine handled **3.56 million requests/s** with 12 writer threads (1.79 million order placements/s and 1.77 million cancellations/s). Every reply was sent only after its request had been written to the binlog, and nothing was lost. At that point the limit was the machine's network bandwidth, not its CPU. A single market is handled by one writer, and reached 1.15 million requests/s. On a 64-core machine shared with the benchmark tool, it handled **4 million requests/s** with about 100 markets and 16 writer threads, and **5.4 million requests/s** on average with 16 markets, each with a writer thread of its own. See "Benchmark report" below.
 
 This is not a trading system that can go to production as is. See "Not implemented" below.
 
@@ -14,42 +14,43 @@ There are two sets of runs: the engine and the benchmark tool on two 32-core mac
 
 **Environment:**
 
-- **Machines:** the engine runs on an AWS c9g instance, 32 cores of Graviton5 (Neoverse-V3, no hyper-threading: each vCPU is a physical core), 61 GB memory. The benchmark tool `me_bench` runs on a second machine of the same type in the same subnet.
-- **Build:** gcc 15.2 `-O2`, linked with jemalloc. Engine version `27df936`.
+- **Machines:** the engine runs on an AWS c9g.8xlarge, 32 cores of Graviton5 (Neoverse-V3, no hyper-threading: each vCPU is a physical core), 61 GB memory. The benchmark tool `me_bench` runs on a second machine of the same type in the same subnet.
+- **Build:** gcc 15.2 `-O2`, linked with jemalloc. Engine version `c2aa273`.
 - **Config:** default values. The binlog is flushed every 1 ms without fsync, and replies wait for the binlog. Depth snapshots every 200 ms, at most 1000 resting orders per side.
 - **Load:** 10,000 users. 64 connections on 16 threads, 200 requests in flight on each (12,800 in all). 1% of orders trade; cancels keep 5000 resting orders per side in each market.
-- **Markets:** 24, with orders spread evenly, unless noted otherwise. 24 divides evenly by 1, 2, 4, 8 and 12, so every writer has the same number of markets.
-- **Runs:** 20 seconds each, after 5 seconds of warmup. Each configuration was run twice and averaged; the two runs differ by at most 5%. Before each run the engine was stopped, its data directory cleared, and the engine started again. Per-thread CPU, network traffic and AWS's network allowance counters were sampled for 4 seconds during each run.
+- **Markets:** 24, with orders spread evenly, unless noted otherwise. 24 divides evenly by 1, 2, 4, 8 and 12, so every writer has the same number of markets. The writer groups of `markets.json` are not used: all markets are on the shared writers.
+- **Runs:** 20 seconds each, after 5 seconds of warmup. Each configuration was run twice and averaged; the two runs differ by at most 6%. Before each run the engine was stopped, its data directory cleared, and the engine started again. Per-thread CPU, network traffic and AWS's network allowance counters were sampled for 4 seconds during each run.
 
 No run had request errors or writes refused because the binlog lagged. The binlog was fully written, and all queues were empty at the end.
 
 | Writers / IO threads | Markets | Throughput (requests/s) | vs 1 writer, 24 markets | p99 (ms) | Writer CPU | IO thread CPU | Binlog thread | Engine machine idle | Outbound network |
 |------|------|------|------|------|------|------|------|------|------|
-| 1 / 4 | **1** | **852,000** | — | 19.7 | 99.9% | 20% | 9% | 94% | 3.0 Gbit/s |
-| 1 / 4 | 24 | 393,000 | ×1.00 | 37.6 | 99% | 10%–11% | 5% | 95% | 1.4 Gbit/s |
-| 2 / 4 | 24 | 792,000 | ×2.01 | 23.3 | 95%–99% | 27%–32% | 13% | 89% | 2.9 Gbit/s |
-| 4 / 6 | 24 | 1.504 million | ×3.82 | 14.3 | 81%–98% | 34%–47% | 21% | 80% | 5.4 Gbit/s |
-| 8 / 12 | 24 | 2.724 million | ×6.93 | 7.9 | 78%–94% | 31%–45% | 38% | 60% | 9.6 Gbit/s |
-| 12 / 18 | 24 | **3.252 million** | ×8.27 | 5.7 | 71%–80% | 28%–36% | 51% | 48% | 11.7 Gbit/s, throttled |
+| 1 / 4 | **1** | **1.146 million** | — | 12.8 | 99.9% | 24%–26% | 12% | 93% | 4.0 Gbit/s |
+| 1 / 4 | 24 | 630,000 | ×1.00 | 22.1 | 99% | 15%–17% | 7% | 94% | 2.2 Gbit/s |
+| 2 / 4 | 24 | 1.163 million | ×1.85 | 15.6 | 94%–99% | 36%–45% | 17% | 88% | 4.2 Gbit/s |
+| 4 / 6 | 24 | 2.042 million | ×3.24 | 10.3 | 84%–99% | 43%–61% | 28% | 77% | 7.5 Gbit/s |
+| 8 / 12 | 24 | 3.415 million | ×5.42 | 5.6 | 79%–94% | 37%–56% | 50% | 55% | 12.2 Gbit/s, throttling begins |
+| 12 / 18 | 24 | **3.559 million** | ×5.65 | 5.7 | 65%–76% | 32%–39% | 60% | 47% | 12.8 Gbit/s, throttled |
 
 Conclusions:
 
-- **Throughput grows almost linearly with the number of writers.** 2 writers give ×2.01, 4 give ×3.82 and 8 give ×6.93. Up to 4 writers, the writers are the bottleneck. Each core is a physical core, so threads do not share a core. On an Intel machine with the same number of vCPUs (16 physical cores with hyper-threading), single-writer throughput was about the same, but 8 writers gave only ×5.65, and 12 writers 2.47 million.
-- **With 12 writers the limit is the network, not the CPU.** Outbound traffic was 11.4 to 11.9 Gbit/s, and AWS's `bw_out_allowance_exceeded` counter grew by about 30,000 in 4 seconds; with 8 writers it did not grow. A reply to an order or a cancel is about 360 bytes of JSON plus a 40-byte rpc header; with TCP/IP on top, about 450 bytes leave the machine per request (11.7 Gbit/s ÷ 3.25 million, and the same ratio in every row). The writers were at 71% to 80% and the machine was 48% idle, so the engine itself can go further on a size with more network bandwidth. With 400 requests in flight per connection, throughput was 3.47 million, still throttled.
+- **Up to 4 writers, the writers are the bottleneck.** 2 writers give ×1.85 and 4 give ×3.24. Each core is a physical core, so threads do not share a core.
+- **With 12 writers the limit is the network, not the CPU.** Outbound traffic was 12.8 Gbit/s and AWS's `bw_out_allowance_exceeded` counter grew during the runs, while the writers were at 65% to 76% and the machine was 47% idle. With 400 requests in flight per connection, throughput was only 2% higher, 3.63 million, and the counter grew about 50 times as fast. The counter already grew with 8 writers, so the ×5.42 and ×5.65 are held down by the network too: the engine itself can go further on a size with more network bandwidth. A reply to an order or a cancel is about 360 bytes of JSON plus a 40-byte rpc header; with TCP/IP on top, about 450 bytes leave the machine per request (12.8 Gbit/s ÷ 3.56 million).
 - **The more markets a writer has, the slower it is.** With one writer, single 12-second runs gave:
 
   | Markets | 1 | 4 | 10 | 24 |
   |------|------|------|------|------|
-  | Throughput (requests/s) | 837,000 | 569,000 | 461,000 | 389,000 |
+  | Throughput (requests/s) | 1,151,000 | 959,000 | 747,000 | 636,000 |
 
-  The writer is at 100% CPU in all of them. In `perf`, the skip list search of the order book (`search`, `bid_compare`, `ask_compare`) and the order lookups (`find`) take 56% of the writer's time with 1 market, and 71% with 24 markets. With 24 markets the writer works on 240,000 resting orders instead of 10,000. Cache misses are the likely cause; they were not measured.
-- **The limit of a single market is the capacity of one writer, about 850,000 requests/s here.** A market is handled by only one writer, so more writers do not raise it.
-- **Latency is measured in a closed loop.** It is roughly the 12,800 requests in flight divided by throughput, so it reflects queue length. The p99 of 20 to 38 ms with one writer does not mean that a single request is slow.
+  In `perf`, the skip list search of the order book (`search`, `bid_compare`, `ask_compare`) and the order lookups (`find`) take 45% of the writer's time with 1 market, and 53% with 24 markets. With 24 markets the writer works on about 250,000 resting orders instead of 16,500. Cache misses are the likely cause; they were not measured.
+- **The limit of a single market is the capacity of one writer, about 1.15 million requests/s here.** A market is handled by only one writer, so more writers do not raise it.
+- **Faster than the version before.** `27df936` on the same two machines, two runs each: 924,000 with one writer on 1 market (now +24%), 443,000 with one writer on 24 markets (+42%), 3.10 million with 8 writers (+10%) and 3.39 million with 12 (+5%, at the network limit in both). The two runs of `27df936` on 1 market differ by 10%, so the +24% is approximate.
+- **Latency is measured in a closed loop.** It is roughly the 12,800 requests in flight divided by throughput, so it reflects queue length. The p99 of 13 to 22 ms with one writer does not mean that a single request is slow.
 
 Limitations:
 
 - The two machines are in the same subnet, so network latency is low. A real deployment, with gateways in front of the engine, adds overhead.
-- The binlog thread is a single thread, at 51% with 12 writers. If its load keeps growing in proportion to throughput (not measured), it becomes the next limit at around 6 million requests/s, before the writers do on a machine with enough cores and network.
+- The binlog thread is a single thread, at 60% with 12 writers. If its load keeps growing in proportion to throughput (not measured), it becomes the next limit at around 6 million requests/s, before the writers do on a machine with enough cores and network.
 - Not tested: a size with more network bandwidth (to find the CPU limit with 12 or more writers), many connections with few requests in flight each, large orders that sweep several price levels at once, uneven traffic across markets, writer groups, and `binlog_fsync` on.
 
 Commands (the numbers of writer threads and IO threads are set by `writer_num` and `svr.thread_count` in the config; the 24 markets must be configured in `markets.json`, named as described in "Quick start" below):
@@ -64,6 +65,7 @@ Commands (the numbers of writer threads and IO threads are set by `writer_num` a
 **What differs from the runs above:**
 
 - **Machine:** one AWS c9g.16xlarge, 64 cores of Graviton5 in two NUMA nodes of 32, 123 GB memory. `me_bench` runs on the same machine, over loopback, so the network card is not a limit. Unless noted, the engine and `me_bench` each have cores of their own.
+- **Version:** an older engine than in the runs above, so the two sets cannot be compared directly.
 - **Load:** 60 or 64 connections, with 200 to 800 requests in flight on each. Orders are spread evenly over the markets unless noted.
 - **Runs:** 20 seconds each, after 5 seconds of warmup, twice for each configuration and averaged, unless noted. No run had request errors or refused writes.
 
@@ -152,7 +154,7 @@ For the usage of the benchmark tool, see `matchengine/README.md`.
 - **What a writer of its own buys:** the gains of one market per writer (no contention on the market lock, a book that stays on one core) come from routing by market, shared writers included. A writer group adds three things, most important first:
   - **CPU for the hot markets.** A market can never go faster than its one writer. On a shared writer, the long-tail markets take part of that writer's CPU, and lower the ceiling of the hot market with it. In an earlier benchmark (100 markets, Zipf traffic, 16 vCPUs), BTC's writer was at 87% while it also handled twenty-odd long-tail markets, and at 66% once BTC had it alone; throughput rose 4% to 5%, little because the machine's CPU was already used up.
   - **Latency.** A writer runs its requests one after another, so a burst or a large sweeping order in another market of the same writer delays the hot market's orders. On a writer of its own, a market waits only behind its own traffic. This follows from the design; it was not measured.
-  - **Cache.** The fewer markets a writer has, the faster it is: one writer did 837,000 requests/s on 1 market and 389,000 on 24 (see "Benchmark report"), and the order book searches went from 56% to 71% of its time in `perf`. With 24 markets it works on 240,000 resting orders instead of 10,000, so cache misses are the likely cause; they were not measured.
+  - **Cache.** The fewer markets a writer has, the faster it is: one writer did 1,151,000 requests/s on 1 market and 636,000 on 24 (see "Benchmark report"), and the order book searches went from 45% to 53% of its time in `perf`. With 24 markets it works on about 250,000 resting orders instead of 16,500, so cache misses are the likely cause; they were not measured.
 
   With a limited number of cores, groups spend them by traffic: BTC and ETH on one writer, the other top markets on another, the long tail on the shared writers.
 - **Locks:** one read-write lock per market, one short lock per user's balances, and one per business id of `asset.update`. These locks are the project's own `ut_rwlock`: when the lock is not available, a thread first spins, then sleeps on a futex; writers have priority. A market's lock is taken for writing only by its own writer, so writers do not contend for it; the market lock is shared only with the reader threads, the depth thread and the cli, which take it for reading.
