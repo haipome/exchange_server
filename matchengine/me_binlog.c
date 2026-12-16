@@ -24,6 +24,21 @@
  * The replies of the writers and their output wait for the binlog: once a
  * segment is in the file (fdatasync'ed, with binlog_fsync), written_last
  * says how far, and the writers are told (writer_notify), see me_writer.h.
+ *
+ * The threads, and the part of this file each one runs:
+ *
+ *   any thread     buffers and the format of the records (packing is used
+ *                  by the writers and by the snapshot, unpacking by a restore)
+ *   the writers    records into a buffer of their own, request ends, and
+ *                  the hand-over of the buffer at a flush or a snapshot
+ *   the main one   a restore, before the other threads start; then start,
+ *                  stop and the removal of old files
+ *   the binlog's   the batches of the writers, cut, merged and written
+ *
+ * The writers and the thread of the binlog never share a buffer: a buffer
+ * is handed over whole (a batch), and after that only its new owner
+ * touches it. What else they share is read and written atomically:
+ * binlog_index, written_last and broken.
  */
 
 # define _GNU_SOURCE
@@ -132,12 +147,37 @@ typedef struct rec_reader {
     size_t      len;        /* of the record at pos, head included */
 } rec_reader;
 
-/* the last sequence number given, see me_binlog.h */
+/*
+ * Shared by the threads, read and written atomically.
+ */
+
+/* the last sequence number given: the writers take the next ones, see
+ * me_binlog.h */
 uint64_t binlog_index;
 
-/* the writers: the buffer of each, and its number */
+/* the last sequence number in a file: the thread of the binlog moves it,
+ * the writers and the main thread read it (binlog_written) */
+static uint64_t written_last;
+
+/*
+ * A record that can't be written (the disk, memory) leaves the binlog
+ * broken: nothing more is written, so that the files stay a whole run of
+ * records, from which a restart gets the state as it was then; and the
+ * requests that change the state are refused (binlog_broken), as they
+ * would be lost. The process is to be restarted. Set once, by the thread
+ * of the binlog; read by any thread.
+ */
+static int broken;
+
+/*
+ * Each writer thread: its buffer and its number.
+ */
 static __thread binlog_buf *tl_buf;
 static __thread int tl_writer = -1;
+
+/*
+ * Set by the main thread at the start, only read after that.
+ */
 
 /* records are kept from init_binlog on */
 static bool active;
@@ -145,31 +185,28 @@ static bool active;
 /* the directory of the files */
 static char binlog_dir[1100];
 
-/* the thread of the binlog */
-static nw_exe       *exe;
+/* the thread of the binlog, which the writers post their batches to */
+static nw_exe *exe;
+
+/*
+ * The thread of the binlog only (the main thread sets them up before it
+ * starts, and reads the counts after it stopped).
+ */
 static batch_node  **queue_head;    /* a queue of batches for every writer */
 static batch_node  **queue_tail;
 static binlog_buf   *pending;       /* for every writer: what it handed over and is not in a file yet */
 static request_list *requests;      /* for every writer: the requests of its pending records */
 static binlog_buf    out;           /* the segment of one write, to the file */
-static uint64_t      written_last;  /* the last sequence number in a file */
 static uint64_t      written_count;
 static int           write_fd = -1; /* the file being written */
 static uint64_t      file_size;
 static uint64_t      split_at;      /* a snapshot: a segment ends at this sequence number, 0 for none */
 static bool          new_file;      /* the next segment starts a new file */
 
-/*
- * A record that can't be written (the disk, memory) leaves the binlog
- * broken: nothing more is written, so that the files stay a whole run of
- * records, from which a restart gets the state as it was then; and the
- * requests that change the state are refused (binlog_broken), as they
- * would be lost. The process is to be restarted.
- */
-static int broken;
 
 /*
- * Records.
+ * Any thread: buffers, and the format of the records. Packing is used by
+ * the writers and by the snapshot, unpacking by a restore.
  */
 
 static int buf_reserve(binlog_buf *buf, size_t need)
@@ -250,53 +287,12 @@ static size_t record_len(const char *rec)
     return RECORD_HEAD + body;
 }
 
-/* where the payload of a new record goes, and how much room it has; the
- * sequence number is given in record_end, so that it is taken last */
-static void *record_begin(size_t *left)
-{
-    if (!active)
-        return NULL;
-    if (tl_buf == NULL) {
-        log_fatal("bug: a binlog record from a thread that is not a writer");
-        return NULL;
-    }
-    if (buf_reserve(tl_buf, RECORD_MAX) < 0) {
-        log_fatal("out of memory: a binlog record is lost");
-        return NULL;
-    }
-    *left = BINLOG_RECORD_MAX;
-    return tl_buf->data + tl_buf->size + RECORD_HEAD + RECORD_META;
-}
-
-static void record_end(uint8_t type, void *end)
-{
-    char *start = tl_buf->data + tl_buf->size;
-    size_t body = (size_t)((char *)end - (start + RECORD_HEAD));
-    uint64_t index = __atomic_add_fetch(&binlog_index, 1, __ATOMIC_SEQ_CST);
-    void *p = start;
-    size_t left = RECORD_HEAD + RECORD_META;
-    pack_uint32_le(&p, &left, (uint32_t)body);
-    pack_uint64_le(&p, &left, index);
-    pack_char(&p, &left, type);
-    tl_buf->size += RECORD_HEAD + body;
-}
-
 void binlog_pack_balance(void **p, size_t *left, uint32_t user_id, uint32_t asset_id, const balance_t *b)
 {
     pack_uint32_le(p, left, user_id);
     pack_uint32_le(p, left, asset_id);
     pack_dec(p, left, b->available);
     pack_dec(p, left, b->frozen);
-}
-
-void binlog_balance(uint32_t user_id, uint32_t asset_id, const balance_t *b)
-{
-    size_t left;
-    void *p = record_begin(&left);
-    if (p == NULL)
-        return;
-    binlog_pack_balance(&p, &left, user_id, asset_id, b);
-    record_end(BINLOG_BALANCE, p);
 }
 
 void binlog_pack_order(void **cursor, size_t *left, const order_t *order)
@@ -350,6 +346,76 @@ static int unpack_order(void **cursor, size_t *left, order_t *order)
     return 0;
 }
 
+void binlog_pack_market(void **p, size_t *left, const market_t *m)
+{
+    pack_uint32_le(p, left, m->id);
+    pack_uint32_le(p, left, m->status);
+    pack_dec(p, left, m->last);
+}
+
+void binlog_pack_funds(void **p, size_t *left, const funds_key *key, double time)
+{
+    pack_uint32_le(p, left, key->user_id);
+    pack_uint32_le(p, left, key->asset_id);
+    pack_varstr(p, left, key->business, strlen(key->business));
+    pack_uint64_le(p, left, key->business_id);
+    pack_double_le(p, left, time);
+}
+
+void binlog_pack_global(void **p, size_t *left)
+{
+    pack_uint64_le(p, left, __atomic_load_n(&order_id_last, __ATOMIC_RELAXED));
+    pack_uint64_le(p, left, __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED));
+}
+
+/*
+ * The writer threads: records into a buffer of their own (tl_buf), the
+ * end of each request, and the hand-over of the buffer to the thread of
+ * the binlog at a flush or a snapshot. No lock: the buffer is the
+ * writer's until it is handed over.
+ */
+
+/* where the payload of a new record goes, and how much room it has; the
+ * sequence number is given in record_end, so that it is taken last */
+static void *record_begin(size_t *left)
+{
+    if (!active)
+        return NULL;
+    if (tl_buf == NULL) {
+        log_fatal("bug: a binlog record from a thread that is not a writer");
+        return NULL;
+    }
+    if (buf_reserve(tl_buf, RECORD_MAX) < 0) {
+        log_fatal("out of memory: a binlog record is lost");
+        return NULL;
+    }
+    *left = BINLOG_RECORD_MAX;
+    return tl_buf->data + tl_buf->size + RECORD_HEAD + RECORD_META;
+}
+
+static void record_end(uint8_t type, void *end)
+{
+    char *start = tl_buf->data + tl_buf->size;
+    size_t body = (size_t)((char *)end - (start + RECORD_HEAD));
+    uint64_t index = __atomic_add_fetch(&binlog_index, 1, __ATOMIC_SEQ_CST);
+    void *p = start;
+    size_t left = RECORD_HEAD + RECORD_META;
+    pack_uint32_le(&p, &left, (uint32_t)body);
+    pack_uint64_le(&p, &left, index);
+    pack_char(&p, &left, type);
+    tl_buf->size += RECORD_HEAD + body;
+}
+
+void binlog_balance(uint32_t user_id, uint32_t asset_id, const balance_t *b)
+{
+    size_t left;
+    void *p = record_begin(&left);
+    if (p == NULL)
+        return;
+    binlog_pack_balance(&p, &left, user_id, asset_id, b);
+    record_end(BINLOG_BALANCE, p);
+}
+
 void binlog_order(const order_t *order)
 {
     size_t left;
@@ -371,13 +437,6 @@ void binlog_order_del(const market_t *m, uint64_t order_id)
     record_end(BINLOG_ORDER_DEL, p);
 }
 
-void binlog_pack_market(void **p, size_t *left, const market_t *m)
-{
-    pack_uint32_le(p, left, m->id);
-    pack_uint32_le(p, left, m->status);
-    pack_dec(p, left, m->last);
-}
-
 void binlog_market(const market_t *m)
 {
     size_t left;
@@ -388,15 +447,6 @@ void binlog_market(const market_t *m)
     record_end(BINLOG_MARKET, p);
 }
 
-void binlog_pack_funds(void **p, size_t *left, const funds_key *key, double time)
-{
-    pack_uint32_le(p, left, key->user_id);
-    pack_uint32_le(p, left, key->asset_id);
-    pack_varstr(p, left, key->business, strlen(key->business));
-    pack_uint64_le(p, left, key->business_id);
-    pack_double_le(p, left, time);
-}
-
 void binlog_funds(const funds_key *key, double time)
 {
     size_t left;
@@ -405,12 +455,6 @@ void binlog_funds(const funds_key *key, double time)
         return;
     binlog_pack_funds(&p, &left, key, time);
     record_end(BINLOG_FUNDS, p);
-}
-
-void binlog_pack_global(void **p, size_t *left)
-{
-    pack_uint64_le(p, left, __atomic_load_n(&order_id_last, __ATOMIC_RELAXED));
-    pack_uint64_le(p, left, __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED));
 }
 
 void binlog_global(void)
@@ -455,10 +499,77 @@ void binlog_request_end(void)
         log_fatal("out of memory: a request is joined to the next in the binlog");
 }
 
+/* hand the buffer of this writer to the binlog thread, and take a new one */
+static void hand_over(bool final, bool snapshot, uint64_t watermark)
+{
+    batch_task task;
+    task.writer = tl_writer;
+    task.final = final;
+    task.snapshot = snapshot;
+    task.watermark = watermark;
+    task.buf = tl_buf;
+
+    /* nothing in it: the watermark alone goes, the buffer stays. A round
+     * comes every binlog_flush_interval_ms ms while anything is unwritten,
+     * often empty on a writer with little to do */
+    if (tl_buf->size == 0) {
+        task.buf = NULL;
+        while (nw_exe_add(exe, &task, sizeof(task)) < 0)
+            usleep(100);
+        return;
+    }
+
+    /* a new buffer for what comes next; with none, the records wait for the
+     * next round, but the final round has no next: it goes without one */
+    binlog_buf *fresh = calloc(1, sizeof(binlog_buf));
+    if (fresh != NULL && buf_reserve(fresh, BUF_INIT) < 0) {
+        free(fresh);
+        fresh = NULL;
+    }
+    if (fresh == NULL && !final) {
+        log_fatal("out of memory: the binlog of this round waits for the next");
+        return;
+    }
+    while (nw_exe_add(exe, &task, sizeof(task)) < 0)
+        usleep(100);
+    tl_buf = fresh;
+}
+
+void binlog_flush_round(bool final)
+{
+    if (tl_buf == NULL)
+        return;
+    /* the counters, if they moved since this thread wrote them last (an
+     * idle engine writes nothing); then the watermark: every number this
+     * thread gives from now on is above it */
+    static __thread uint64_t last_order, last_trade;
+    uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
+    uint64_t trade = __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED);
+    if (order != last_order || trade != last_trade) {
+        binlog_global();
+        binlog_request_end();
+        last_order = order;
+        last_trade = trade;
+    }
+    uint64_t watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
+    hand_over(final, false, watermark);
+}
+
+void binlog_snapshot_flush(uint64_t index)
+{
+    if (tl_buf == NULL)
+        return;
+    /* every record of this thread up to index is in its buffer: it waited
+     * at the barrier, and has done nothing since. The counters are in the
+     * snapshot: no record of them here */
+    hand_over(false, true, index);
+}
+
 /*
- * Applying a record, while the state is restored: a function each kind,
- * which reads its fields one by one. A field that can't be read gives
- * minus the line of it.
+ * A restore, on the main thread before the other threads start: the files,
+ * read a segment at a time, and the records applied. Applying a record: a
+ * function each kind, which reads its fields one by one. A field that
+ * can't be read gives minus the line of it.
  */
 
 static int apply_balance(void *p, size_t left)
@@ -565,10 +676,6 @@ int binlog_apply(uint8_t type, void *payload, size_t left)
         return -1;
     }
 }
-
-/*
- * The files.
- */
 
 static int file_compare(const void *a, const void *b)
 {
@@ -892,7 +999,8 @@ int64_t binlog_replay(uint64_t from)
 }
 
 /*
- * The thread of the binlog: batches of the writers, merged and written.
+ * The thread of the binlog: the batches of the writers, taken a round at a
+ * time, cut where no request is cut, merged and written.
  */
 
 /* a record can't be written: the binlog is broken, see `broken` */
@@ -903,11 +1011,6 @@ static void break_binlog(const char *why)
     log_fatal("binlog: %s: no more is written, requests that change the state are refused, "
             "restart the process", why);
     writer_notify();        /* what waits for the binlog is failed */
-}
-
-bool binlog_broken(void)
-{
-    return __atomic_load_n(&broken, __ATOMIC_SEQ_CST);
 }
 
 static int open_file(uint64_t start)
@@ -1391,71 +1494,10 @@ static void on_task(nw_exe *e, void *data, size_t size)
         write_rounds();
 }
 
-/* hand the buffer of this writer to the binlog thread, and take a new one */
-static void hand_over(bool final, bool snapshot, uint64_t watermark)
-{
-    batch_task task;
-    task.writer = tl_writer;
-    task.final = final;
-    task.snapshot = snapshot;
-    task.watermark = watermark;
-    task.buf = tl_buf;
-
-    /* nothing in it: the watermark alone goes, the buffer stays. A round
-     * comes every binlog_flush_interval_ms ms while anything is unwritten,
-     * often empty on a writer with little to do */
-    if (tl_buf->size == 0) {
-        task.buf = NULL;
-        while (nw_exe_add(exe, &task, sizeof(task)) < 0)
-            usleep(100);
-        return;
-    }
-
-    /* a new buffer for what comes next; with none, the records wait for the
-     * next round, but the final round has no next: it goes without one */
-    binlog_buf *fresh = calloc(1, sizeof(binlog_buf));
-    if (fresh != NULL && buf_reserve(fresh, BUF_INIT) < 0) {
-        free(fresh);
-        fresh = NULL;
-    }
-    if (fresh == NULL && !final) {
-        log_fatal("out of memory: the binlog of this round waits for the next");
-        return;
-    }
-    while (nw_exe_add(exe, &task, sizeof(task)) < 0)
-        usleep(100);
-    tl_buf = fresh;
-}
-
-void binlog_flush_round(bool final)
-{
-    if (tl_buf == NULL)
-        return;
-    /* the counters, if they moved since this thread wrote them last (an
-     * idle engine writes nothing); then the watermark: every number this
-     * thread gives from now on is above it */
-    static __thread uint64_t last_order, last_trade;
-    uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
-    uint64_t trade = __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED);
-    if (order != last_order || trade != last_trade) {
-        binlog_global();
-        binlog_request_end();
-        last_order = order;
-        last_trade = trade;
-    }
-    uint64_t watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
-    hand_over(final, false, watermark);
-}
-
-void binlog_snapshot_flush(uint64_t index)
-{
-    if (tl_buf == NULL)
-        return;
-    /* every record of this thread up to index is in its buffer: it waited
-     * at the barrier, and has done nothing since. The counters are in the
-     * snapshot: no record of them here */
-    hand_over(false, true, index);
-}
+/*
+ * The main thread: start, stop and the removal of old files. And what any
+ * thread may ask.
+ */
 
 int init_binlog(void)
 {
@@ -1506,11 +1548,6 @@ void fini_binlog(void)
     log_info("binlog: %"PRIu64" records written, the last is %"PRIu64, written_count, written_last);
 }
 
-uint64_t binlog_written(void)
-{
-    return __atomic_load_n(&written_last, __ATOMIC_ACQUIRE);
-}
-
 void binlog_clean(uint64_t index)
 {
     size_t count;
@@ -1526,4 +1563,14 @@ void binlog_clean(uint64_t index)
         }
     }
     free(files);
+}
+
+bool binlog_broken(void)
+{
+    return __atomic_load_n(&broken, __ATOMIC_SEQ_CST);
+}
+
+uint64_t binlog_written(void)
+{
+    return __atomic_load_n(&written_last, __ATOMIC_ACQUIRE);
 }

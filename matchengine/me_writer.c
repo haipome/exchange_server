@@ -1,5 +1,16 @@
 /*
  * The writer threads and the commands that change the state, see me_writer.h.
+ *
+ * The threads, and the part of this file each one runs:
+ *
+ *   the writers    the requests that change the state, and what waits for
+ *                  the binlog (tl_defer): their own, no lock
+ *   the IO ones    post the requests to the writers
+ *   the binlog's   tells the writers what is written (writer_notify)
+ *   the main one   starts and stops the writers, and posts them the tasks
+ *                  that all of them do: a flush, a snapshot
+ *
+ * The other threads reach a writer only through its queue (nw_exe_add).
  */
 
 # define _GNU_SOURCE
@@ -47,14 +58,18 @@ typedef struct defer_buf {
     size_t  request;    /* where the entries of the request in hand begin */
 } defer_buf;
 
+/* the writers: made by the main thread at the start, then only read */
 static nw_exe **writers;
-static __thread defer_buf *tl_defer;   /* on a writer thread */
+
+/* each writer thread: what waits for the binlog */
+static __thread defer_buf *tl_defer;
+
 
 /*
- * What waits for the binlog: the replies and the output of the requests,
- * let go in order once the binlog holds their requests (and everything they
- * may have seen of other requests): a reply says that what it tells is
- * kept, a crash or not.
+ * The writer threads: what waits for the binlog. The replies and the
+ * output of the requests, let go in order once the binlog holds their
+ * requests (and everything they may have seen of other requests): a reply
+ * says that what it tells is kept, a crash or not.
  */
 
 static int defer_reserve(defer_buf *buf, size_t need)
@@ -160,7 +175,7 @@ static void defer_release(defer_buf *buf)
 }
 
 /*
- * The requests: a function each, which replies.
+ * The writer threads: the requests, a function each, which replies.
  */
 
 static void do_asset_update(const me_task *t)
@@ -237,7 +252,8 @@ static void do_request(const me_task *task)
 }
 
 /*
- * The work of the server.
+ * The writer threads: the tasks of the server, and the start and the end
+ * of a thread.
  */
 
 static void do_set_market_status(const me_task *t)
@@ -328,36 +344,10 @@ static void on_writer_stop(nw_exe *exe)
 }
 
 /*
- * The threads.
+ * Other threads: tasks for the writers. The IO threads post requests, the
+ * thread of the binlog what is written, the main thread what all of them
+ * do.
  */
-
-int writer_count(void)
-{
-    return market_group_count() + settings.writer_num;
-}
-
-int init_writer(void)
-{
-    int count = writer_count();
-    writers = calloc((size_t)count, sizeof(nw_exe *));
-    if (writers == NULL)
-        return -1;
-    nw_exe_cfg cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.queue_size = settings.worker_queue;
-    cfg.spin_timeout = settings.worker_spin_us / 1e6;
-    nw_exe_type type;
-    memset(&type, 0, sizeof(type));
-    type.on_task = on_writer_task;
-    type.on_thread_start = on_writer_start;
-    type.on_thread_stop = on_writer_stop;
-    for (int i = 0; i < count; i++) {
-        writers[i] = nw_exe_create(&cfg, &type, (void *)(intptr_t)i);
-        if (writers[i] == NULL)
-            return -1;
-    }
-    return 0;
-}
 
 int writer_post_market(const market_t *m, const me_task *task, size_t size)
 {
@@ -403,12 +393,6 @@ void writer_flush_round(bool final)
     writer_post_all(&t);
 }
 
-void fini_writer(void)
-{
-    for (int i = 0; writers && i < writer_count(); i++)
-        nw_exe_stop(writers[i]);
-}
-
 uint32_t writer_queued(void)
 {
     uint32_t n = 0;
@@ -418,4 +402,42 @@ uint32_t writer_queued(void)
         n += tasks;
     }
     return n;
+}
+
+/*
+ * The main thread: start and stop.
+ */
+
+int writer_count(void)
+{
+    return market_group_count() + settings.writer_num;
+}
+
+int init_writer(void)
+{
+    int count = writer_count();
+    writers = calloc((size_t)count, sizeof(nw_exe *));
+    if (writers == NULL)
+        return -1;
+    nw_exe_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.queue_size = settings.worker_queue;
+    cfg.spin_timeout = settings.worker_spin_us / 1e6;
+    nw_exe_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_task = on_writer_task;
+    type.on_thread_start = on_writer_start;
+    type.on_thread_stop = on_writer_stop;
+    for (int i = 0; i < count; i++) {
+        writers[i] = nw_exe_create(&cfg, &type, (void *)(intptr_t)i);
+        if (writers[i] == NULL)
+            return -1;
+    }
+    return 0;
+}
+
+void fini_writer(void)
+{
+    for (int i = 0; writers && i < writer_count(); i++)
+        nw_exe_stop(writers[i]);
 }

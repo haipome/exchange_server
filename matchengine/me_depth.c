@@ -1,6 +1,14 @@
 /*
  * The depth of a market, and the depth thread that makes it and tells of
  * it: see me_depth.h.
+ *
+ * The threads, and the part of this file each one runs:
+ *
+ *   the depth one  makes the snapshots (with the read lock of a market),
+ *                  publishes them, and tells the notify connections
+ *   any thread     takes a snapshot and merges its levels (the readers);
+ *                  a snapshot never changes, and is freed by its last user
+ *   the main one   starts and stops the depth thread, reads the counts
  */
 
 # define _GNU_SOURCE
@@ -32,12 +40,14 @@ static json_writer  notify_body;    /* [[market_id, version, time], ...] of a ti
 static uint32_t     notify_count;   /* markets in notify_body */
 static depth_level *levels_buf;     /* room for 2 * depth_max_orders levels, for make() */
 
-/* for the status, read by other threads */
+/* for the status: the depth thread writes them, the main thread reads
+ * them, atomically */
 static uint64_t     stat_made;
 static uint32_t     stat_connections;
 
+
 /*
- * Snapshots.
+ * Any thread: a snapshot, taken and given back, and its levels merged.
  */
 
 depth_snap *depth_get(market_t *m)
@@ -64,6 +74,39 @@ static void level_add(dec_t *a, dec_t b)
     if (dec_add(a, *a, b) < 0)
         a->coef = INT64_MAX;
 }
+
+size_t depth_merge(const depth_level *levels, size_t n, uint32_t side, dec_t interval,
+        depth_level *out, size_t limit)
+{
+    bool merge = !dec_is_zero(interval);
+    int64_t step = interval.coef;
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) {
+        dec_t price = levels[i].price;
+        if (merge) {
+            /* the price and the interval are of the scale of the market */
+            int64_t c = price.coef / step * step;
+            if (side == MARKET_ORDER_SIDE_ASK && c < price.coef)
+                c += step;
+            price.coef = c;
+        }
+        if (k > 0 && dec_cmp(out[k - 1].price, price) == 0) {
+            level_add(&out[k - 1].amount, levels[i].amount);
+            continue;
+        }
+        if (k == limit)
+            break;
+        out[k].price = price;
+        out[k].amount = levels[i].amount;
+        k++;
+    }
+    return k;
+}
+
+/*
+ * The depth thread: snapshots made and published, and the connections that
+ * are told of them.
+ */
 
 /* the price levels of a side, best first, made of its first max_orders
  * orders at most: a last level that may have more orders than these is
@@ -155,10 +198,6 @@ static void refresh(market_t *market)
     notify_count++;
     publish(market, snap);
 }
-
-/*
- * The depth thread.
- */
 
 static void broadcast(void)
 {
@@ -274,6 +313,10 @@ static void on_thread_stop(nw_exe *exe)
     json_writer_clear(&notify_body);
 }
 
+/*
+ * The main thread: start and stop, and the counts.
+ */
+
 int init_depth(void)
 {
     slot_count = (uint32_t)(settings.depth_interval_ms / DEPTH_TICK_MS);
@@ -323,32 +366,4 @@ void depth_stats(uint64_t *made, uint32_t *connections)
 {
     *made = __atomic_load_n(&stat_made, __ATOMIC_RELAXED);
     *connections = __atomic_load_n(&stat_connections, __ATOMIC_RELAXED);
-}
-
-size_t depth_merge(const depth_level *levels, size_t n, uint32_t side, dec_t interval,
-        depth_level *out, size_t limit)
-{
-    bool merge = !dec_is_zero(interval);
-    int64_t step = interval.coef;
-    size_t k = 0;
-    for (size_t i = 0; i < n; i++) {
-        dec_t price = levels[i].price;
-        if (merge) {
-            /* the price and the interval are of the scale of the market */
-            int64_t c = price.coef / step * step;
-            if (side == MARKET_ORDER_SIDE_ASK && c < price.coef)
-                c += step;
-            price.coef = c;
-        }
-        if (k > 0 && dec_cmp(out[k - 1].price, price) == 0) {
-            level_add(&out[k - 1].amount, levels[i].amount);
-            continue;
-        }
-        if (k == limit)
-            break;
-        out[k].price = price;
-        out[k].amount = levels[i].amount;
-        k++;
-    }
-    return k;
 }

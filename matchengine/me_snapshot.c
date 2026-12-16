@@ -7,6 +7,16 @@
  *
  * an item is a binlog type (u8), the size of its payload (u32) and the
  * payload as the binlog record of that type has it.
+ *
+ * The threads, and the part of this file each one runs:
+ *
+ *   the main one   starts a snapshot: meets the writers and the readers at
+ *                  a barrier, forks, lets them go; later reaps the child and
+ *                  removes old snapshots. And a restore, at the start,
+ *                  before the other threads run
+ *   the writers    wait at the barrier (snapshot_barrier), on a task
+ *   and readers    of the main thread, between two requests
+ *   the child      writes the file, from its copy of the memory
  */
 
 # define _GNU_SOURCE
@@ -55,19 +65,28 @@ typedef struct snap_file {
     char     path[1400];
 } snap_file;
 
-static char        snap_dir[1024];
+/* set by the main thread at the start, only read after that */
+static char snap_dir[1024];
+
+/* the barrier, where the main thread, the writers and the readers meet;
+ * barrier_index is set by the main thread before it lets them go, and
+ * read by the writers after */
 static pthread_barrier_t arrived;
 static pthread_barrier_t released;
-static uint64_t          barrier_index;     /* the sequence number at the barrier, set before it is let go */
+static uint64_t          barrier_index;
+
+/* the main thread only */
 static pid_t       child;               /* the process writing a snapshot, 0 for none */
 static uint64_t    child_index;         /* the sequence number of what it writes */
 static uint64_t    last_index;          /* of the last snapshot written */
 static nw_timer    snapshot_timer;      /* a snapshot every snapshot_interval seconds */
 static nw_timer    reap_timer;          /* looks for the end of the child */
 
+
 /*
- * Writing, in the child: only the state and plain system calls (the other
- * threads are gone, their locks are let go: they waited at the barrier).
+ * The child process: writing the file, from its copy of the memory. Only
+ * the state and plain system calls: the other threads are not in the
+ * child, and held no lock when it was made (they waited at the barrier).
  */
 
 static int out_reserve(out_buf *buf, size_t need)
@@ -223,7 +242,7 @@ static int write_snapshot(uint64_t index)
 }
 
 /*
- * Taking one.
+ * The writers and the readers: the barrier, on a task of the main thread.
  */
 
 uint64_t snapshot_barrier(void)
@@ -232,6 +251,11 @@ uint64_t snapshot_barrier(void)
     pthread_barrier_wait(&released);
     return barrier_index;
 }
+
+/*
+ * The main thread: taking a snapshot, reaping the child, removing old
+ * snapshots.
+ */
 
 int snapshot_start(void)
 {
@@ -275,10 +299,6 @@ uint64_t snapshot_last(void)
 {
     return last_index;
 }
-
-/*
- * The files.
- */
 
 static int snap_compare(const void *a, const void *b)
 {
@@ -375,7 +395,8 @@ static void on_timer(nw_timer *t, void *privdata)
 }
 
 /*
- * Loading.
+ * A restore, on the main thread at the start, before the other threads
+ * run: the newest snapshot that can be read, then the binlog after it.
  */
 
 /* 0 and the index if the file is a good snapshot and was applied, -1 if it
@@ -478,6 +499,10 @@ int restore_state(void)
             order_count(), current_timestamp() - start);
     return 0;
 }
+
+/*
+ * The main thread: start.
+ */
 
 int init_snapshot(void)
 {

@@ -85,6 +85,8 @@ Request commands, task types, binlog record types, output event types and reply 
 
 A .c file contains, in order: a header comment, includes, macros, type definitions, **all global variables** (static ones included), functions. Do not scatter global variables between functions. A static variable used in only one function (for example a thread-local buffer) can stay in that function.
 
+When a file has code that runs on several threads, make it plain which thread runs what: the header comment lists the threads and the part each one runs, the functions are grouped by thread under a section comment each, and the globals are grouped by who uses them (one thread only, set at the start and only read after, or shared and accessed atomically). See `me_binlog.c`, `me_snapshot.c`, `me_writer.c` and `me_depth.c`.
+
 ### 8. Naming
 
 - Files under utils start with `ut_`; files under matchengine start with `me_`.
