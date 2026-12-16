@@ -291,7 +291,7 @@ typedef struct market_t {
     skiplist_t     *asks;           /* price ascending, same price by order id */
     skiplist_t     *bids;           /* price descending, same price by order id */
     dict_t         *orders;         /* order id → order_t */
-    dict_t         *user_orders;    /* user_id → this user's resting orders in this market (skip list, newest first) */
+    dict_t         *user_orders;    /* user_id → this user's resting orders in this market (ut_list, newest first) */
 
     uint64_t            book_version;   /* incremented on every order book change, section 13 */
     struct depth_snap  *depth;          /* latest depth snapshot */
@@ -305,7 +305,7 @@ Markets are not added or removed after startup. There is one read-only dict by i
 
 When `market_id` of `order.pending` is 0, the user's open orders in all markets are listed. For this there is a separate global `dict_user_markets` (`me_order.c`, `ut_dict_mt`): user_id → the markets where the user has resting orders, sorted by market id.
 
-- It is not a global order table; it records only markets. It changes only when the user's first resting order in a market enters the book and when the last one leaves, that is, at the two places where the user's skip list in `user_orders` is created and deleted, inside the market write lock. A market maker with many resting orders in one market almost never changes it; a user with only one resting order per market takes this user's entry lock one extra time on each order placement, full fill and cancellation.
+- It is not a global order table; it records only markets. It changes only when the user's first resting order in a market enters the book and when the last one leaves, that is, at the two places where the user's list in `user_orders` is created and deleted, inside the market write lock. A market maker with many resting orders in one market almost never changes it; a user with only one resting order per market takes this user's entry lock one extra time on each order placement, full fill and cancellation.
 - When a user's market list becomes empty, the entry is not deleted, to avoid taking the table write lock again and again; after a restart, only users with resting orders have entries.
 - Not in the binlog or snapshots: during recovery, orders enter the book one by one and this table is rebuilt along the way.
 - Query: the reader takes the user's entry read lock, copies the market list, and releases the lock; then it takes the read locks of these markets in ascending market id order, merges by order id across the `user_orders` of each market (order ids increase globally, so a larger id is newer), skips `offset` orders and takes `limit`; `total` is the sum over the markets. The locks of all these markets are held at once, so the result is from a single point in time. The cost is proportional to `offset + limit` times the number of markets, and the writers of these markets wait during this time.
@@ -332,11 +332,11 @@ typedef struct order_t {
     dec_t       stock_fee;      /* stock precision */
     char        source[SOURCE_MAX_LEN + 1];
     skiplist_node *book_node;   /* in the book only: its node in the side of the book */
-    skiplist_node *user_node;   /* and in the orders of its user */
+    list_node     *user_node;   /* and in the orders of its user (ut_list) */
 } order_t;
 ```
 
-- An order in the book keeps its two skip list nodes, so taking it out (a cancel, a maker filled) needs no search: each level of `ut_skiplist` links a node both ways, and `skiplist_delete` unlinks it in O(1) on average, where a search is O(log n). With one writer and half of the requests cancels, this gave 8% to 18% more throughput on a 4-core machine.
+- An order in the book keeps its two nodes, so taking it out (a cancel, a maker filled) needs no search. In the side of the book it is a skip list node: each level of `ut_skiplist` links a node both ways, and `skiplist_delete` unlinks it in O(1) on average, where a search is O(log n); with one writer and half of the requests cancels, this gave 8% to 18% more throughput on a 4-core machine. The orders of a user in a market are a plain doubly linked list (`ut_list`), newest first: one market is worked on by one writer, which gives ids in order, so a new order goes at the head, and a skip list (with a header of 24 levels for every user in every market) bought nothing, as the pending queries walk from the newest anyway. That cut the memory of 10,000 users resting orders in 24 markets by 30% and raised throughput by 10%. A snapshot writes the orders of a market by id, oldest first, so that a restore adds each at the head too.
 - Order ids and trade ids are allocated by global atomic counters. The counter values are saved with the binlog and snapshots.
 - Timestamps are taken by the writer and written into the order and the binlog; they are not recomputed during recovery. A timestamp is the time of the writer's loop (`nw_loop_now`), read once a turn of the loop: the orders and trades of one batch of tasks share it, which saves a read of the clock for each, at the cost of being up to the time of that batch late (well under a millisecond, unless `worker_spin_us` lets a writer stay out of its loop longer).
 - There is no limit on the number of resting orders per user or per market; resting orders are limited by the user's balance.

@@ -55,7 +55,7 @@ typedef struct user_markets {
 
 /* a market in order_pending_all: the orders of the user there, newest first */
 typedef struct pending_cursor {
-    skiplist_iter  iter;
+    list_node     *next;        /* the node of head, NULL when none */
     const order_t *head;        /* the newest one not taken yet, NULL when none */
 } pending_cursor;
 
@@ -88,12 +88,6 @@ static int bid_compare(const void *v1, const void *v2)
     return c ? c : order_id_cmp(v1, v2);
 }
 
-/* the orders of a user: newest first */
-static int user_compare(const void *v1, const void *v2)
-{
-    return order_id_cmp(v2, v1);
-}
-
 static uint32_t u64_hash(const void *key)
 {
     return dict_hash_u64((uint64_t)(uintptr_t)key);
@@ -104,9 +98,9 @@ static int ptr_compare(const void *a, const void *b)
     return a != b;
 }
 
-static void skiplist_free(void *val)
+static void list_free(void *val)
 {
-    skiplist_release(val);
+    list_release(val);
 }
 
 /*
@@ -232,7 +226,7 @@ int order_init_market(market_t *market)
     skiplist_type ask = { NULL, NULL, ask_compare };
     skiplist_type bid = { NULL, NULL, bid_compare };
     dict_types orders = { u64_hash, ptr_compare, NULL, NULL, NULL, NULL };
-    dict_types users = { u64_hash, ptr_compare, NULL, NULL, NULL, skiplist_free };
+    dict_types users = { u64_hash, ptr_compare, NULL, NULL, NULL, list_free };
     market->asks = skiplist_create(&ask);
     if (market->asks == NULL)
         return -1;
@@ -258,10 +252,28 @@ static void book_changed(market_t *m)
  * the market from the markets of the user */
 static void drop_empty_list(market_t *market, void *uid, dict_entry *entry)
 {
-    if (skiplist_len((skiplist_t *)entry->val) > 0)
+    if (list_len((list_t *)entry->val) > 0)
         return;
     dict_delete(market->user_orders, uid);
     user_markets_remove(market, (uint32_t)(uintptr_t)uid);
+}
+
+/*
+ * The order into the orders of its user, newest first. A new order is the
+ * newest: one market is worked on by one writer, which gives ids in
+ * order, so it goes at the head. A restore gives them oldest first too
+ * (order_walk, and the binlog in its order); one that is not newer than
+ * the head is put in its place all the same.
+ */
+static list_node *user_list_add(list_t *list, order_t *order)
+{
+    list_node *head = list_head(list);
+    if (head == NULL || ((order_t *)head->value)->id < order->id)
+        return list_add_head(list, order);
+    list_node *node = head;
+    while (node->next && ((order_t *)node->next->value)->id > order->id)
+        node = node->next;
+    return list_insert(list, node, order, 0);      /* after node */
 }
 
 static int book_insert(market_t *market, order_t *order)
@@ -270,13 +282,12 @@ static int book_insert(market_t *market, order_t *order)
     void *uid = (void *)(uintptr_t)order->user_id;
     dict_entry *entry = dict_find(market->user_orders, uid);
     if (entry == NULL) {
-        skiplist_type type = { NULL, NULL, user_compare };
-        skiplist_t *list = skiplist_create(&type);
+        list_t *list = list_create(NULL);
         if (list == NULL)
             return -1;
         entry = dict_add(market->user_orders, uid, list);
         if (entry == NULL) {
-            skiplist_release(list);
+            list_release(list);
             return -1;
         }
         /* the first order of the user here */
@@ -296,7 +307,7 @@ static int book_insert(market_t *market, order_t *order)
         drop_empty_list(market, uid, entry);
         return -1;
     }
-    order->user_node = skiplist_insert(entry->val, order);
+    order->user_node = user_list_add(entry->val, order);
     if (order->user_node == NULL) {
         skiplist_delete(side, order->book_node);
         order->book_node = NULL;
@@ -319,7 +330,7 @@ static void book_remove(market_t *market, order_t *order)
     void *uid = (void *)(uintptr_t)order->user_id;
     dict_entry *entry = dict_find(market->user_orders, uid);
     if (entry) {
-        skiplist_delete(entry->val, order->user_node);
+        list_del(entry->val, order->user_node);
         order->user_node = NULL;
         drop_empty_list(market, uid, entry);
     }
@@ -856,14 +867,14 @@ const order_t *order_get(market_t *m, uint64_t order_id)
 size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total)
 {
     dict_entry *e = dict_find(m->user_orders, (void *)(uintptr_t)user_id);
-    *total = e ? skiplist_len((skiplist_t *)e->val) : 0;
+    *total = e ? list_len((list_t *)e->val) : 0;
     if (e == NULL)
         return 0;
-    skiplist_iter iter;
+    list_iter iter;
     size_t i = 0, n = 0;
-    skiplist_iter_init(&iter, e->val);
+    list_iter_init(&iter, e->val, LIST_START_HEAD);
     while (n < limit) {
-        skiplist_node *node = skiplist_next(&iter);
+        list_node *node = list_next(&iter);
         if (node == NULL)
             break;
         if (i < offset) {
@@ -889,13 +900,18 @@ static int newest_cursor(const pending_cursor *cursors, size_t count)
     return newest;
 }
 
-static void cursor_advance(pending_cursor *cursor)
+static void cursor_set(pending_cursor *cursor, list_node *node)
 {
-    skiplist_node *node = skiplist_next(&cursor->iter);
+    cursor->next = node;
     if (node)
         cursor->head = node->value;
     else
         cursor->head = NULL;
+}
+
+static void cursor_advance(pending_cursor *cursor)
+{
+    cursor_set(cursor, cursor->next->next);
 }
 
 int order_pending_all(uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *count, size_t *total)
@@ -923,9 +939,8 @@ int order_pending_all(uint32_t user_id, size_t offset, size_t limit, order_t *ou
         dict_entry *entry = dict_find(markets[i]->user_orders, (void *)(uintptr_t)user_id);
         if (entry == NULL)
             continue;
-        *total += skiplist_len((skiplist_t *)entry->val);
-        skiplist_iter_init(&cursors[i].iter, entry->val);
-        cursor_advance(&cursors[i]);
+        *total += list_len((list_t *)entry->val);
+        cursor_set(&cursors[i], list_head((list_t *)entry->val));
     }
 
     /* merged newest first: order ids are given in the order orders come */
@@ -991,16 +1006,35 @@ int order_restore_delete(market_t *m, uint64_t order_id)
     return 0;
 }
 
-void order_walk(void (*fn)(const order_t *order, void *arg), void *arg)
+static int order_ptr_cmp(const void *a, const void *b)
+{
+    return order_id_cmp(*(const order_t * const *)a, *(const order_t * const *)b);
+}
+
+int order_walk(void (*fn)(const order_t *order, void *arg), void *arg)
 {
     for (size_t i = 0; i < market_count(); i++) {
-        market_t *m = market_at(i);
+        market_t *market = market_at(i);
+        size_t count = dict_size(market->orders);
+        if (count == 0)
+            continue;
+        const order_t **sorted = malloc(count * sizeof(order_t *));
+        if (sorted == NULL)
+            return -1;
+        size_t n = 0;
         dict_iterator iter;
         dict_entry *e;
-        dict_iter_init(&iter, m->orders);
-        while ((e = dict_next(&iter)) != NULL)
-            fn(e->val, arg);
+        dict_iter_init(&iter, market->orders);
+        while ((e = dict_next(&iter)) != NULL) {
+            sorted[n] = e->val;
+            n++;
+        }
+        qsort(sorted, n, sizeof(order_t *), order_ptr_cmp);
+        for (size_t k = 0; k < n; k++)
+            fn(sorted[k], arg);
+        free(sorted);
     }
+    return 0;
 }
 
 size_t order_count(void)

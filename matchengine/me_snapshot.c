@@ -198,7 +198,8 @@ static int write_snapshot(uint64_t index)
      * a walk that could not begin, or an item lost, and there is none */
     if (balance_walk(put_balance, &buf) < 0)
         return -1;
-    order_walk(put_order, &buf);
+    if (order_walk(put_order, &buf) < 0)
+        return -1;
     if (funds_walk(put_funds, &buf) < 0)
         return -1;
     if (buf.lost)

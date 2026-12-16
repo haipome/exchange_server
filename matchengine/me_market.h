@@ -16,6 +16,7 @@
 # include "ut_dec.h"
 # include "ut_dict.h"
 # include "ut_skiplist.h"
+# include "ut_list.h"
 # include "ut_rwlock.h"
 # include "me_asset.h"
 
@@ -60,7 +61,7 @@ typedef struct market_t {
     skiplist_t     *asks;           /* by price up, then by id */
     skiplist_t     *bids;           /* by price down, then by id */
     dict_t         *orders;         /* order id -> order_t */
-    dict_t         *user_orders;    /* user id -> skiplist_t of its orders, newest first */
+    dict_t         *user_orders;    /* user id -> list_t (ut_list) of its orders, newest first */
 
     /* the depth, see me_depth.h. book_version changes, under the write
      * lock, whenever the book does, and is read without a lock; depth is

@@ -31,10 +31,11 @@ typedef struct order_t {
     char        source[SOURCE_MAX_LEN + 1];
 
     /* in the book only (book_insert), so that taking it out needs no
-     * search: its node in the side of the book and in the orders of its
-     * user. A copy of an order carries them, and never uses them */
+     * search: its node in the side of the book (a skip list) and in the
+     * orders of its user (a list, newest first). A copy of an order carries
+     * them, and never uses them */
     skiplist_node *book_node;
-    skiplist_node *user_node;
+    list_node     *user_node;
 } order_t;
 
 /* the last order id and trade id given, atomic */
@@ -87,8 +88,10 @@ int order_pending_all(uint32_t user_id, size_t offset, size_t limit, order_t *ou
 int order_restore(const order_t *order);
 int order_restore_delete(market_t *m, uint64_t order_id);
 
-/* every order of every book, for the snapshot */
-void order_walk(void (*fn)(const order_t *order, void *arg), void *arg);
+/* every order of every book, for the snapshot: the orders of a market by
+ * id, oldest first, so that a restore puts each one before the ones of its
+ * user it finds there. -1 if memory ran out */
+int order_walk(void (*fn)(const order_t *order, void *arg), void *arg);
 size_t order_count(void);
 
 # endif
