@@ -134,6 +134,10 @@ int main(int argc, char *argv[])
      * check is enough, the crc32 of every packet costs both sides */
     rpc_set_checksum(settings.rpc_checksum);
     log_vip("matchengine starting");
+    log_info("config %s: data %s, %d shared writers, %d readers, %u IO threads, binlog every %d ms%s, "
+            "at most %"PRIu64" records behind, a snapshot every %d s", argv[1], settings.data_dir, settings.writer_num,
+            settings.reader_num, settings.svr.thread_count, settings.binlog_flush_interval_ms,
+            settings.binlog_fsync ? " with fdatasync" : "", settings.binlog_max_lag, settings.snapshot_interval);
 
     if (init_asset(settings.assets_path) < 0)
         return fail("assets: see stderr");
@@ -185,15 +189,19 @@ int main(int argc, char *argv[])
 
     /* the stop: no new request; what is queued is done; the last binlog
      * round written; then the output and the server */
+    log_info("stop: no more requests are taken");
     stop_server();              /* every request taken is in a queue: the final round comes after */
     fini_cli();
     fini_depth();
+    log_info("stop: the final round of the binlog");
     writer_flush_round(true);
     fini_reader();
     fini_writer();
+    log_info("stop: the writers are done, %"PRIu64" records given", __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST));
     fini_binlog();
     fini_message();
     fini_server();
+    log_info("stop: waiting for a snapshot being written, if any");
     while (waitpid(-1, NULL, 0) > 0)
         ;                       /* a snapshot being written */
     log_vip("matchengine stopped");

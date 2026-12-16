@@ -15,6 +15,7 @@
 # include <stdint.h>
 # include <stdlib.h>
 # include <string.h>
+# include <inttypes.h>
 # include <pthread.h>
 
 # include "me_depth.h"
@@ -240,6 +241,7 @@ static void on_tick(nw_timer *timer, void *privdata)
     }
     json_end_arr(&notify_body);
     tick_next = due + 1;
+    log_trace("depth: ticks %"PRIu64" to %"PRIu64", %u markets with a new snapshot", first, due, notify_count);
 
     if (notify_count > 0)
         broadcast();
@@ -255,11 +257,16 @@ static void on_notify_recv(nw_ses *ses, rpc_pkg *pkg)
 static void on_notify_open(nw_ses *ses)
 {
     __atomic_add_fetch(&stat_connections, 1, __ATOMIC_RELAXED);
+    char addr[NW_SOCK_HUMAN_ADDR_SIZE];
+    log_info("depth: notify connection %"PRIu64" from %s", ses->id, nw_sock_human_addr_s(&ses->peer_addr, addr));
 }
 
 static void on_notify_close(nw_ses *ses)
 {
     __atomic_sub_fetch(&stat_connections, 1, __ATOMIC_RELAXED);
+    char addr[NW_SOCK_HUMAN_ADDR_SIZE];
+    log_info("depth: notify connection %"PRIu64" from %s closed", ses->id,
+            nw_sock_human_addr_s(&ses->peer_addr, addr));
 }
 
 static void on_notify_error(nw_ses *ses, const char *msg)

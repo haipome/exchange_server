@@ -73,6 +73,7 @@
 # define SEGMENT_HEAD   28          /* size, crc32, first, last, count */
 # define SEGMENT_MAX    (1u << 30)  /* a bigger size is damage */
 # define BUF_INIT       (64 << 10)
+# define BINLOG_SLOW_WRITE  0.1     /* seconds: a write (and fdatasync) slower than this is logged */
 # define MAX_WRITERS    ME_WRITER_MAX   /* writer_count(), see me_config.h */
 
 /* records, and where the requests among them end */
@@ -1033,6 +1034,7 @@ static int open_file(uint64_t start)
     if (write_fd >= 0)
         close(write_fd);
     write_fd = new_fd;
+    log_info("binlog: writing %s, %"PRIu64" bytes in it", path, file_size);
     return 0;
 }
 
@@ -1058,6 +1060,8 @@ static int write_out(void)
         }
         new_file = false;
     }
+    double start = current_timestamp();
+    size_t size = out.size;
     size_t done = 0;
     while (done < out.size) {
         ssize_t written = write(write_fd, out.data + done, out.size - done);
@@ -1090,6 +1094,10 @@ static int write_out(void)
             return -1;
         }
     }
+    /* replies wait for this: a slow disk is seen in the latency */
+    double took = current_timestamp() - start;
+    if (took > BINLOG_SLOW_WRITE)
+        log_warn("binlog: a write of %zu bytes took %.1f ms", size, took * 1000);
     return 0;
 }
 
@@ -1425,6 +1433,8 @@ static bool write_segment(uint64_t watermark)
         drop_prefix(&pending[i], prefix[i]);
     if (count > 0) {
         segment_close(first, last, count);
+        log_trace("binlog: segment %"PRIu64" to %"PRIu64", %"PRIu64" records, %zu bytes%s", first, last, count,
+                out.size, at_snapshot ? ", ends at the snapshot" : "");
         if (write_out() == 0) {
             /* the replies and the output of the requests up to last may go */
             __atomic_store_n(&written_last, last, __ATOMIC_RELEASE);
@@ -1466,6 +1476,7 @@ static void write_rounds(void)
 static int on_thread_start(nw_exe *e)
 {
     pthread_setname_np(pthread_self(), "me_binlog");
+    log_info("binlog: thread started, the last record written is %"PRIu64, written_last);
     return 0;
 }
 

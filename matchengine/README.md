@@ -33,6 +33,20 @@ All fee rates are in [0, 1), with at most 8 decimal places. Write values with de
 
 Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots), `message/` unless `message_dir` is set (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, split by hour, kept for `message_keep_days` days; fields are described below).
 
+## Logs
+
+`log.flag` in `config.json` sets the levels (default `fatal, error, warn, info`); cli `log <levels>` changes them while running. What each level has:
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | Faults of the engine or the system: a binlog or snapshot that can't be written, a bug found by a check, memory that ran out |
+| `warn` | Running, but behind: write requests refused because the binlog or the output lags, a binlog write slower than 100 ms, a writer waiting for the output queue, an order that stops at the largest total it may add up |
+| `info` | The start (the config, the writer of each market, each thread), the stop step by step, rpc and depth notify connections, binlog files opened, snapshots, cli commands that change something, business ids expired |
+| `debug` | Each `asset.update`, and every request refused, with its reason (invalid argument, busy, balance not enough, order not found, ...) |
+| `trace` | Each request as it comes (command, connection, ids, the body), each order placed or cancelled with its result, each trade, each binlog segment written, each depth tick |
+
+A level that is off costs one load and one branch, so `trace` can stay in the code on the hot path; turned on, it writes several lines per request.
+
 ## rpc
 
 The ut_rpc protocol. The request body is a JSON array of parameters; the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For command numbers and error codes, see [`utils/ut_define.h`](../utils/ut_define.h).

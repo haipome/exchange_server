@@ -193,6 +193,10 @@ static int assign_writers(void)
         markets[i].writer = group_count + shared % settings.writer_num;
         shared++;
     }
+    for (size_t i = 0; i < count; i++) {
+        const char *group = markets[i].writer_group[0] != '\0' ? markets[i].writer_group : "shared";
+        log_info("market %s (%u): writer %d, %s", markets[i].name, markets[i].id, markets[i].writer, group);
+    }
     return 0;
 }
 

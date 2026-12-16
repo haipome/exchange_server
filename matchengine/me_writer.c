@@ -18,6 +18,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <inttypes.h>
 # include <unistd.h>
 # include <pthread.h>
 
@@ -185,10 +186,27 @@ static void do_asset_update(const me_task *t)
     detail[t->tail_len] = '\0';
     int ret = funds_update(t->user_id, t->asset, t->funds.business, t->funds.business_id, t->funds.amount,
             t->tail_len ? detail : NULL);
-    if (ret)
+    if (ret) {
+        log_debug("asset.update: user %u, %s %s, %s %"PRIu64" refused: %s", t->user_id, t->asset->name,
+                dec_str(t->funds.amount, false), t->funds.business, t->funds.business_id, reply_error_text(ret));
         reply_error(t, ret);
-    else
+    } else {
+        log_debug("asset.update: user %u, %s %s, %s %"PRIu64, t->user_id, t->asset->name,
+                dec_str(t->funds.amount, false), t->funds.business, t->funds.business_id);
         reply_success(t);
+    }
+}
+
+/* what an order request did: trace when done, debug when refused */
+static void log_order_result(const char *what, const me_task *t, int ret, const order_t *result)
+{
+    if (ret) {
+        log_debug("%s: user %u, market %s refused: %s", what, t->user_id, t->market->name, reply_error_text(ret));
+        return;
+    }
+    log_trace("%s: user %u, market %s, order %"PRIu64", side %u, price %s, amount %s, left %s, filled %s",
+            what, t->user_id, t->market->name, result->id, result->side, dec_str(result->price, false),
+            dec_str(result->amount, false), dec_str(result->left, false), dec_str(result->filled_stock, false));
 }
 
 /* the reply of an order request, once the lock of its market is let go:
@@ -208,6 +226,7 @@ static void do_put_limit(const me_task *t)
     int ret = order_put_limit(t->market, t->user_id, t->put.side, t->put.amount, t->put.price,
             t->put.source, t->put.option, &result);
     market_unlock(t->market);
+    log_order_result("put_limit", t, ret, &result);
     reply_order_result(t, ret, &result);
 }
 
@@ -218,6 +237,7 @@ static void do_put_market(const me_task *t)
     int ret = order_put_market(t->market, t->user_id, t->put.side, t->put.amount, t->put.source, t->put.option,
             &result);
     market_unlock(t->market);
+    log_order_result("put_market", t, ret, &result);
     reply_order_result(t, ret, &result);
 }
 
@@ -227,6 +247,11 @@ static void do_cancel(const me_task *t)
     market_lock_write(t->market);
     int ret = order_cancel(t->market, t->user_id, t->order.order_id, &result);
     market_unlock(t->market);
+    if (ret)
+        log_debug("cancel: user %u, market %s, order %"PRIu64" refused: %s", t->user_id, t->market->name,
+                t->order.order_id, reply_error_text(ret));
+    else
+        log_order_result("cancel", t, ret, &result);
     reply_order_result(t, ret, &result);
 }
 
@@ -323,6 +348,7 @@ static int on_writer_start(nw_exe *exe)
     else
         snprintf(name, sizeof(name), "me_writer%d", index);
     pthread_setname_np(pthread_self(), name);
+    log_info("writer %d started: %s", index, group ? group : "shared");
     return binlog_thread_init(index);
 }
 

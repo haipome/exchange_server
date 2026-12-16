@@ -5,6 +5,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <inttypes.h>
 # include <unistd.h>
 
 # include "me_fee.h"
@@ -12,6 +13,7 @@
 # include "me_config.h"
 # include "ut_config.h"
 # include "ut_dict.h"
+# include "ut_log.h"
 # include "nw_timer.h"
 
 /* seconds a table stays after it was replaced: a reader holds it for a
@@ -149,6 +151,7 @@ int init_fee(const char *path)
         return -1;
     }
     __atomic_store_n(&current, t, __ATOMIC_RELEASE);
+    log_info("fee: %zu users with special rates in %s", t->count, path);
     return 0;
 }
 

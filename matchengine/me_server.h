@@ -148,6 +148,8 @@ void reply_release_failed(const void *data, size_t size);
  * binlog holds the request (writer_defer).
  */
 void reply_error(const me_task *task, int code);
+/* the message of an error code, as a reply has it; for logs too */
+const char *reply_error_text(int code);
 json_writer *reply_begin(void);
 void reply_end(const me_task *task, json_writer *w);
 /* the JSON writer of reply_begin freed: called by a thread that replied,

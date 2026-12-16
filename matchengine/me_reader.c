@@ -8,6 +8,7 @@
 # include <stdio.h>
 # include <stdlib.h>
 # include <string.h>
+# include <inttypes.h>
 # include <unistd.h>
 # include <pthread.h>
 
@@ -40,6 +41,7 @@ static int on_reader_start(nw_exe *exe)
     char name[16];
     snprintf(name, sizeof(name), "me_reader%d", (int)(intptr_t)exe->privdata);
     pthread_setname_np(pthread_self(), name);
+    log_info("reader %d started", (int)(intptr_t)exe->privdata);
     return 0;
 }
 
@@ -239,6 +241,7 @@ static void do_market_status(const me_task *task)
 
 static void do_request(const me_task *task)
 {
+    log_trace("query: command %u, user %u, connection %"PRIu64, task->command, task->user_id, task->ses_id);
     switch (task->command) {
     case CMD_ASSET_QUERY:
         do_asset_query(task);

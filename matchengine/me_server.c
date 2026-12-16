@@ -62,7 +62,7 @@ static __thread bool        tl_reply_ready;
  * Replies.
  */
 
-static const char *error_message(int code)
+const char *reply_error_text(int code)
 {
     switch (code) {
     case ERR_INVALID_ARGUMENT:      return "invalid argument";
@@ -132,7 +132,7 @@ static void error_to(uint64_t ses_id, uint32_t command, uint32_t sequence, uint6
     json_begin_obj(w);
     json_add_obj(w, "error");
     json_add_int(w, "code", code);
-    json_add_str(w, "message", error_message(code));
+    json_add_str(w, "message", reply_error_text(code));
     json_end_obj(w);
     json_add_null(w, "result");
     json_add_uint(w, "id", req_id);
@@ -707,7 +707,12 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     task->sequence = pkg->sequence;
     task->req_id = pkg->req_id;
 
+    log_trace("request: connection %"PRIu64", command %u, sequence %u, req_id %"PRIu64": %.*s", ses->id,
+            pkg->command, pkg->sequence, pkg->req_id, (int)(pkg->body_size > 512 ? 512 : pkg->body_size),
+            pkg->body ? (const char *)pkg->body : "");
+
     if (__atomic_load_n(&stopping, __ATOMIC_SEQ_CST)) {
+        log_debug("request: command %u refused: stopping", pkg->command);
         reply_error(task, ERR_SERVICE_UNAVAILABLE);
         return;
     }
@@ -715,6 +720,8 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     json_err err;
     json_val *params = json_parse(pkg->body ? pkg->body : "", pkg->body_size, 0, &err);
     if (params == NULL || !json_is_arr(params)) {
+        log_debug("request: command %u from connection %"PRIu64": the body is not a JSON array (line %zu, column %zu)",
+                pkg->command, ses->id, err.line, err.col);
         json_free(params);
         reply_error(task, ERR_INVALID_ARGUMENT);
         return;
@@ -766,17 +773,21 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     }
 
     if (ret != 0) {
+        log_debug("request: command %u from connection %"PRIu64" refused: %s", pkg->command, ses->id,
+                reply_error_text(ret));
         reply_error(task, ret);
         goto out;
     }
     if (write && binlog_broken()) {
         /* a change that could not be written: lost on a restart */
+        log_debug("request: command %u refused: the binlog is broken", pkg->command);
         reply_error(task, ERR_SERVICE_UNAVAILABLE);
         goto out;
     }
     if (write && __atomic_load_n(&refusing, __ATOMIC_RELAXED)) {
         /* the binlog or the output is behind: try again a moment later */
         __atomic_add_fetch(&refused, 1, __ATOMIC_RELAXED);
+        log_debug("request: command %u refused: busy, the binlog or the output is behind", pkg->command);
         reply_error(task, ERR_SERVICE_BUSY);
         goto out;
     }
@@ -788,8 +799,10 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
         posted = writer_post_market(task->market, task, size);    /* an order: the writer of its market */
     else
         posted = reader_post(task, size);
-    if (posted < 0)
+    if (posted < 0) {
+        log_debug("request: command %u refused: busy, the queue of its thread is full", pkg->command);
         reply_error(task, ERR_SERVICE_BUSY);
+    }
 
 out:
     json_free(params);
@@ -800,6 +813,18 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     __atomic_add_fetch(&in_hand, 1, __ATOMIC_SEQ_CST);
     handle_pkg(ses, pkg);
     __atomic_sub_fetch(&in_hand, 1, __ATOMIC_SEQ_CST);
+}
+
+static void on_open(nw_ses *ses)
+{
+    char addr[NW_SOCK_HUMAN_ADDR_SIZE];
+    log_info("rpc: connection %"PRIu64" from %s", ses->id, nw_sock_human_addr_s(&ses->peer_addr, addr));
+}
+
+static void on_close(nw_ses *ses)
+{
+    char addr[NW_SOCK_HUMAN_ADDR_SIZE];
+    log_info("rpc: connection %"PRIu64" from %s closed", ses->id, nw_sock_human_addr_s(&ses->peer_addr, addr));
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -817,6 +842,8 @@ int init_server(void)
     rpc_svr_type type;
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
+    type.on_open = on_open;
+    type.on_close = on_close;
     type.on_error_msg = on_error_msg;
     type.on_hub_send = on_hub_send;
     type.on_thread_stop = on_io_thread_stop;

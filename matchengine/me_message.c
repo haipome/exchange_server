@@ -195,6 +195,7 @@ uint64_t message_dropped(void)
 static int on_thread_start(nw_exe *e)
 {
     pthread_setname_np(pthread_self(), "me_message");
+    log_info("message: output thread started, files in %s", settings.message_dir);
     return 0;
 }
 

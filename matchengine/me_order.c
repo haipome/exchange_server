@@ -607,6 +607,10 @@ static int execute_trade(market_t *market, order_t *taker, order_t *maker, dec_t
 
     message_trade(now, trade.id, market, trade.taker_side, trade.ask, trade.bid, trade.price, trade.amount, trade.money,
             trade.ask_fee, market->money, trade.bid_fee, trade.bid_fee_asset);
+    log_trace("trade %"PRIu64": market %s, price %s, amount %s, ask order %"PRIu64" of user %u, bid order %"PRIu64
+            " of user %u, taker %s", trade.id, market->name, dec_str(trade.price, false), dec_str(trade.amount, false),
+            trade.ask->id, trade.ask->user_id, trade.bid->id, trade.bid->user_id,
+            trade.taker_side == MARKET_ORDER_SIDE_ASK ? "ask" : "bid");
     return 0;
 }
 
