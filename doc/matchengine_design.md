@@ -557,7 +557,7 @@ Each entry is a binlog type (u8), a content length (u32) and the content. The co
 
 ### 10.2 Summary
 
-The summary is for a reconciliation outside the engine: a program reads it and puts it in a database, and compares the totals with the deposits and withdrawals of the wallets up to the same sequence number S. The engine itself does not use it, and does not depend on a database.
+The summary is for a reconciliation outside the engine, and for statistics: a program reads it and puts it in a database, and compares the totals with the deposits and withdrawals of the wallets up to the same sequence number S. The engine itself does not use it, and does not depend on a database.
 
 ```
 {
@@ -577,12 +577,30 @@ The summary is for a reconciliation outside the engine: a program reads it and p
             "frozen_matches": true   frozen == order_frozen
         },
         ...
+    ],
+    "markets": [
+        {
+            "id": 1,
+            "name": "BTCUSDT",
+            "status": "normal",      or "suspended"
+            "last": "...",           the last price, 0 before the first trade
+            "asks": 100,             resting orders of each side
+            "bids": 100,
+            "best_ask": "...",       null if the side is empty
+            "best_bid": "...",
+            "ask_amount": "...",     what is left of the orders of each side, in the stock
+            "bid_amount": "...",
+            "ask_frozen": "...",     what the asks hold, of the stock
+            "bid_frozen": "..."      what the bids hold, of the money
+        },
+        ...
     ]
 }
 ```
 
 - A trade only moves an asset from one user to another, and its fees to the system user, so the total of an asset changes only with deposits and withdrawals (`asset.update`). The totals are exact: a difference of even the smallest unit is a bug, not rounding.
 - What is frozen is exactly what the resting orders hold: it is frozen when an order is placed, and moved or freed as it trades and ends. A difference is a bug in the engine.
+- The markets break `order_frozen` down: for each asset, the `ask_frozen` of the markets where it is the stock and the `bid_frozen` of those where it is the money add up to its `order_frozen`. With `last` or the best prices, the totals can also be valued in one asset.
 - The main thread learns the result from the exit status of the child: a difference is logged as fatal, and a summary that could not be written (a total that does not fit, or a write error) as an error. In both cases the snapshot itself is good and is used.
 - A summary is removed with its snapshot, so a program that imports them has to read each one within `snapshot_keep` snapshot intervals.
 

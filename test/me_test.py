@@ -107,11 +107,14 @@ def settle(n):
 # markets by id, replies give both
 A = {}
 M = {}
+MARKET_ASSETS = {}      # market name -> (stock name, money name)
 
 
 def load_ids(c):
     A.update({a["name"]: a["id"] for a in c.call(CMD_ASSET_LIST)})
-    M.update({m["name"]: m["id"] for m in c.call(CMD_MARKET_LIST)})
+    markets = c.call(CMD_MARKET_LIST)
+    M.update({m["name"]: m["id"] for m in markets})
+    MARKET_ASSETS.update({m["name"]: (m["stock"], m["money"]) for m in markets})
 
 
 def balances(c, user, *assets):
@@ -537,6 +540,21 @@ def check_summary(work, expected):
         check(D(a["frozen"]) == D(a["order_frozen"]), f"{name}: frozen {a['frozen']}, orders hold {a['order_frozen']}")
         check(D(a["available"]) + D(a["frozen"]) == D(a["total"]), f"{name}: total {a['total']}")
         check(D(a["total"]) == total, f"{name}: total {a['total']} in the summary, {total} of the users")
+    # the markets: their orders are all of them, what they hold is the
+    # order_frozen of the assets, and no book is crossed
+    markets = summary["markets"]
+    check(sum(m["asks"] + m["bids"] for m in markets) == summary["orders"], "the orders of the markets")
+    held = {}
+    for m in markets:
+        stock, money = MARKET_ASSETS[m["name"]]
+        held[stock] = held.get(stock, 0) + D(m["ask_frozen"])
+        held[money] = held.get(money, 0) + D(m["bid_frozen"])
+        check((m["asks"] == 0) == (m["best_ask"] is None) and (m["bids"] == 0) == (m["best_bid"] is None),
+              f"{m['name']}: a best price if it has orders")
+        if m["best_ask"] is not None and m["best_bid"] is not None:
+            check(D(m["best_ask"]) > D(m["best_bid"]), f"{m['name']}: the book is not crossed")
+    for name, a in by_name.items():
+        check(held.get(name, 0) == D(a["order_frozen"]), f"{name}: the markets hold {held.get(name, 0)}")
     snap = os.path.basename(path)[:20] + ".snap"
     check(os.path.exists(os.path.join(snapdir, snap)), f"{snap} next to its summary")
 

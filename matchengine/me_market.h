@@ -81,6 +81,8 @@ size_t market_count(void);
 /* the writer groups: writers 0 .. this - 1, one for each */
 int market_group_count(void);
 market_t *market_at(size_t index);
+/* the place of a market in the order of the file: market_at(market_index(m)) == m */
+size_t market_index(const market_t *market);
 
 static inline void market_lock_write(market_t *m) { rwlock_wrlock(&m->lock); }
 static inline void market_lock_read(market_t *m)  { rwlock_rdlock(&m->lock); }

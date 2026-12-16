@@ -269,6 +269,11 @@ market_t *market_at(size_t index)
     return index < count ? &markets[index] : NULL;
 }
 
+size_t market_index(const market_t *market)
+{
+    return (size_t)(market - markets);
+}
+
 void market_set_status(market_t *m, uint32_t status)
 {
     if (m->status == status)

@@ -9,9 +9,9 @@
  * payload as the binlog record of that type has it.
  *
  * Next to it, snapshot/<20 digits>.summary.json: the totals of each asset
- * over all users, for a reconciliation outside, and a check that the
- * frozen balances are what the resting orders hold. It goes with its
- * snapshot when that one is removed.
+ * over all users, for a reconciliation outside, a check that the frozen
+ * balances are what the resting orders hold, and the book of each market
+ * in figures. It goes with its snapshot when that one is removed.
  *
  * The threads, and the part of this file each one runs:
  *
@@ -80,11 +80,20 @@ typedef struct asset_total {
     dec_t order_frozen;     /* what the resting orders hold: the stock of asks, the money of bids */
 } asset_total;
 
+/* the resting orders of a market, for the summary */
+typedef struct market_total {
+    dec_t ask_amount;       /* what is left of the asks, in the stock (amount_prec) */
+    dec_t bid_amount;       /* what is left of the bids, in the stock (amount_prec) */
+    dec_t ask_frozen;       /* what the asks hold, of the stock */
+    dec_t bid_frozen;       /* what the bids hold, of the money */
+} market_total;
+
 /* what the child makes: the snapshot, and the totals of its summary */
 typedef struct snap_out {
-    out_buf      buf;
-    asset_total *totals;    /* one an asset, in the order of asset_at */
-    bool         overflow;  /* a total does not fit in a dec_t: no summary */
+    out_buf       buf;
+    asset_total  *totals;   /* one an asset, in the order of asset_at */
+    market_total *books;    /* one a market, in the order of market_at */
+    bool          overflow; /* a total does not fit in a dec_t: no summary */
 } snap_out;
 
 /* a snapshot in the directory */
@@ -177,7 +186,8 @@ static void put_balance(uint32_t user_id, const asset_t *asset, const balance_t 
     add_total(out, &total->frozen, bal->frozen);
 }
 
-/* an order: its item, and what it holds to the totals of that asset */
+/* an order: its item, what it holds to the totals of that asset, and
+ * what is left of it and what it holds to the totals of its market */
 static void put_order(const order_t *order, void *arg)
 {
     snap_out *out = arg;
@@ -187,11 +197,17 @@ static void put_order(const order_t *order, void *arg)
         binlog_pack_order(&p, &left, order);
         item_end(&out->buf, BINLOG_ORDER, p);
     }
+    market_total *book = &out->books[market_index(order->market)];
     const asset_t *held;
-    if (order->side == MARKET_ORDER_SIDE_ASK)
+    if (order->side == MARKET_ORDER_SIDE_ASK) {
         held = order->market->stock;
-    else
+        add_total(out, &book->ask_amount, order->left);
+        add_total(out, &book->ask_frozen, order->frozen);
+    } else {
         held = order->market->money;
+        add_total(out, &book->bid_amount, order->left);
+        add_total(out, &book->bid_frozen, order->frozen);
+    }
     add_total(out, &out->totals[asset_index(held)].order_frozen, order->frozen);
 }
 
@@ -306,13 +322,70 @@ static bool frozen_matches(const asset_total *total)
     return dec_cmp(total->frozen, total->order_frozen) == 0;
 }
 
+/* an asset in the summary; -1 if available + frozen does not fit */
+static int summary_asset(json_writer *w, const asset_t *asset, const asset_total *total)
+{
+    dec_t sum;
+    if (dec_add(&sum, total->available, total->frozen) != DEC_OK)
+        return -1;
+    json_begin_obj(w);
+    json_add_uint(w, "id", asset->id);
+    json_add_str(w, "name", asset->name);
+    json_add_str(w, "available", dec_str(total->available, false));
+    json_add_str(w, "frozen", dec_str(total->frozen, false));
+    json_add_str(w, "total", dec_str(sum, false));
+    json_add_str(w, "order_frozen", dec_str(total->order_frozen, false));
+    json_add_bool(w, "frozen_matches", frozen_matches(total));
+    json_end_obj(w);
+    return 0;
+}
+
+/* the best price of a side of the book, null if it is empty */
+static void summary_best(json_writer *w, const char *key, const skiplist_t *side)
+{
+    skiplist_node *node = skiplist_first(side);
+    if (node == NULL) {
+        json_add_null(w, key);
+        return;
+    }
+    const order_t *order = node->value;
+    json_add_str(w, key, dec_str(order->price, false));
+}
+
+/* a market in the summary: its status, last price and book */
+static void summary_market(json_writer *w, const market_t *market, const market_total *book)
+{
+    json_begin_obj(w);
+    json_add_uint(w, "id", market->id);
+    json_add_str(w, "name", market->name);
+    if (market->status == MARKET_STATUS_NORMAL)
+        json_add_str(w, "status", "normal");
+    else
+        json_add_str(w, "status", "suspended");
+    json_add_str(w, "last", dec_str(market->last, false));
+    json_add_uint(w, "asks", skiplist_len(market->asks));
+    json_add_uint(w, "bids", skiplist_len(market->bids));
+    summary_best(w, "best_ask", market->asks);
+    summary_best(w, "best_bid", market->bids);
+    json_add_str(w, "ask_amount", dec_str(book->ask_amount, false));
+    json_add_str(w, "bid_amount", dec_str(book->bid_amount, false));
+    json_add_str(w, "ask_frozen", dec_str(book->ask_frozen, false));
+    json_add_str(w, "bid_frozen", dec_str(book->bid_frozen, false));
+    json_end_obj(w);
+}
+
 /*
  * The summary of snapshot index, from the totals:
  *
  *   {"index": S, "time": ..., "users": ..., "orders": ...,
- *    "frozen_matches": true, "assets": [{"id": 1, "name": "BTC",
- *    "available": "...", "frozen": "...", "total": "...",
- *    "order_frozen": "...", "frozen_matches": true}, ...]}
+ *    "frozen_matches": true,
+ *    "assets": [{"id": 1, "name": "BTC", "available": "...",
+ *        "frozen": "...", "total": "...", "order_frozen": "...",
+ *        "frozen_matches": true}, ...],
+ *    "markets": [{"id": 1, "name": "BTCUSDT", "status": "normal",
+ *        "last": "...", "asks": 100, "bids": 100, "best_ask": "...",
+ *        "best_bid": "...", "ask_amount": "...", "bid_amount": "...",
+ *        "ask_frozen": "...", "bid_frozen": "..."}, ...]}
  *
  * 0 or -1
  */
@@ -334,23 +407,15 @@ static int write_summary(const snap_out *out, uint64_t index, double snap_time)
     json_add_bool(&w, "frozen_matches", all_match);
     json_add_arr(&w, "assets");
     for (size_t i = 0; i < asset_count(); i++) {
-        const asset_t *asset = asset_at(i);
-        const asset_total *total = &out->totals[i];
-        dec_t sum;
-        if (dec_add(&sum, total->available, total->frozen) != DEC_OK) {
+        if (summary_asset(&w, asset_at(i), &out->totals[i]) < 0) {
             json_writer_clear(&w);
             return -1;
         }
-        json_begin_obj(&w);
-        json_add_uint(&w, "id", asset->id);
-        json_add_str(&w, "name", asset->name);
-        json_add_str(&w, "available", dec_str(total->available, false));
-        json_add_str(&w, "frozen", dec_str(total->frozen, false));
-        json_add_str(&w, "total", dec_str(sum, false));
-        json_add_str(&w, "order_frozen", dec_str(total->order_frozen, false));
-        json_add_bool(&w, "frozen_matches", frozen_matches(total));
-        json_end_obj(&w);
     }
+    json_end_arr(&w);
+    json_add_arr(&w, "markets");
+    for (size_t i = 0; i < market_count(); i++)
+        summary_market(&w, market_at(i), &out->books[i]);
     json_end_arr(&w);
     json_end_obj(&w);
 
@@ -382,6 +447,16 @@ static int child_run(uint64_t index, double snap_time)
         dec_make(&out.totals[i].available, 0, prec);
         dec_make(&out.totals[i].frozen, 0, prec);
         dec_make(&out.totals[i].order_frozen, 0, prec);
+    }
+    out.books = calloc(market_count() + 1, sizeof(market_total));
+    if (out.books == NULL)
+        return CHILD_FAILED;
+    for (size_t i = 0; i < market_count(); i++) {
+        const market_t *market = market_at(i);
+        dec_make(&out.books[i].ask_amount, 0, market->amount_prec);
+        dec_make(&out.books[i].bid_amount, 0, market->amount_prec);
+        dec_make(&out.books[i].ask_frozen, 0, market->stock->prec);
+        dec_make(&out.books[i].bid_frozen, 0, market->money->prec);
     }
 
     if (write_snapshot(&out, index) < 0)
