@@ -47,6 +47,7 @@
 # include "ut_crc32.h"
 # include "ut_log.h"
 # include "ut_misc.h"
+# include "nw_loop.h"
 
 # define SNAP_MAGIC "MESNAP01"
 # define ITEM_HEAD  5           /* of an item: its type u8 and size u32 */
@@ -270,7 +271,8 @@ int snapshot_start(void)
     reader_post_all(&t);
     pthread_barrier_wait(&arrived);
 
-    /* every writer and reader waits: the state is that of index */
+    /* every writer and reader waits: the state is that of index. The
+     * clock itself, not the loop's: in one callback that one stands still */
     double start = current_timestamp();
     uint64_t index = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     dlog_flush_all();
@@ -471,7 +473,8 @@ int restore_state(void)
         log_error("snapshot: can't create %s: %s", snap_dir, strerror(errno));
         return -1;
     }
-    double start = current_timestamp();
+    /* before the loop runs: the clock is read at each call */
+    double start = nw_loop_monotonic();
     size_t count;
     snap_file *files;
     if (list_snapshots(&files, &count) < 0) {
@@ -496,7 +499,7 @@ int restore_state(void)
         return -1;
     log_info("restored: snapshot %"PRIu64", %"PRId64" binlog records after it, up to %"PRIu64
             ", %zu users, %zu orders, in %.3f s", index, n, binlog_index, balance_user_count(),
-            order_count(), current_timestamp() - start);
+            order_count(), nw_loop_monotonic() - start);
     return 0;
 }
 

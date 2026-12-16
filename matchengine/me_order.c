@@ -15,6 +15,7 @@
 # include "ut_misc.h"
 # include "ut_dict_mt.h"
 # include "ut_log.h"
+# include "nw_loop.h"
 
 /* how a trade changes a balance, see settle */
 typedef enum settle_op {
@@ -704,7 +705,7 @@ int order_put_limit(market_t *market, uint32_t user_id, uint32_t side, dec_t amo
     int ret = freeze_for_order(user_id, asset, frozen);
     if (ret != 0)
         return ret;
-    double now = current_timestamp();
+    double now = nw_loop_now();     /* the time of this turn of the loop: no clock read for each order */
     order_t *order = new_order(market, user_id, MARKET_ORDER_TYPE_LIMIT, side, price, amount, frozen, source, option, now);
     if (order == NULL)
         return ERR_INTERNAL;
@@ -800,7 +801,7 @@ int order_put_market(market_t *market, uint32_t user_id, uint32_t side, dec_t am
     if (ret != 0)
         return ret;
     /* its price is the worst it takes, for whoever reads the order */
-    double now = current_timestamp();
+    double now = nw_loop_now();     /* the time of this turn of the loop: no clock read for each order */
     order_t *order = new_order(market, user_id, MARKET_ORDER_TYPE_MARKET, side, worst, amount, frozen, source, option, now);
     if (order == NULL)
         return ERR_INTERNAL;
@@ -841,7 +842,7 @@ int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *resu
     order_t *o = e->val;
     if (o->user_id != user_id)
         return ERR_USER_NOT_MATCH;
-    o->update_time = current_timestamp();
+    o->update_time = nw_loop_now();
     finish_order(m, o, true, result);
     return 0;
 }

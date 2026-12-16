@@ -105,6 +105,7 @@ When a file has code that runs on several threads, make it plain which thread ru
 
 - Code comments are in English. Documents (`doc/`, README) are in English too.
 - Command numbers and error codes go in `utils/ut_define.h`.
+- Times come from the loop of the thread: `nw_loop_now()` for the time of an event (an order, a trade, a record), `nw_loop_monotonic()` for intervals and timeouts. Inside `nw_loop_run` both are the time of the current turn of the loop, read once a turn. So to measure how long something takes within one callback (a write to the disk, a fork), read the clock itself (`current_timestamp()`): the loop time does not move during the callback.
 - Config files (`*.json`) have one field per line, indented by 4 spaces.
 - Commit messages are in English and say clearly what changed and why.
 

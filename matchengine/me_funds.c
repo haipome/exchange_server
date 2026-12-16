@@ -12,6 +12,7 @@
 # include "ut_dict_mt.h"
 # include "ut_misc.h"
 # include "ut_log.h"
+# include "nw_loop.h"
 
 static dict_mt_t *dict_funds;       /* funds_key -> double, the time it was done */
 
@@ -79,7 +80,7 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
 {
     funds_key key;
     funds_key_make(&key, user_id, asset->id, business, business_id);
-    double now = current_timestamp();
+    double now = nw_loop_now();
     bool exist = false;
     dict_mt_entry *entry = take_key(&key, now, &exist);
     if (entry == NULL)

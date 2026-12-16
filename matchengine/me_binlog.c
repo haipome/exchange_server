@@ -1060,6 +1060,7 @@ static int write_out(void)
         }
         new_file = false;
     }
+    /* the clock itself, not the loop's: in one callback that one stands still */
     double start = current_timestamp();
     size_t size = out.size;
     size_t done = 0;

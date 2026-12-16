@@ -13,6 +13,7 @@
 # include "ut_config.h"
 # include "ut_log.h"
 # include "ut_misc.h"
+# include "nw_loop.h"
 
 static market_t *markets;
 static size_t    count;
@@ -124,7 +125,7 @@ static int load_one(const json_val *node, market_t *market, size_t i)
     /* the microseconds of now: the versions of a book never repeat across
      * restarts, and keep growing as long as it changes less than a
      * million times a second */
-    market->book_version = (uint64_t)(current_timestamp() * 1e6);
+    market->book_version = (uint64_t)(nw_loop_now() * 1e6);
     market->status = MARKET_STATUS_NORMAL;
     dec_make(&market->last, 0, market->price_prec);
     if (order_init_market(market) < 0) {

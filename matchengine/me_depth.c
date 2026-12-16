@@ -157,7 +157,7 @@ static depth_snap *make(market_t *m)
     if (s == NULL)
         return NULL;
     s->version = version;
-    s->time = current_timestamp();
+    s->time = nw_loop_now();
     s->refs = 1;
     s->nasks = (uint32_t)na;
     s->nbids = (uint32_t)nb;

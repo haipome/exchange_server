@@ -79,7 +79,7 @@ static void on_flush(nw_timer *t, void *privdata)
 
 static void on_expire(nw_timer *t, void *privdata)
 {
-    funds_expire(current_timestamp() - settings.update_keep_days * 86400.0);
+    funds_expire(nw_loop_now() - settings.update_keep_days * 86400.0);
 }
 
 static void on_log(nw_timer *t, void *privdata)
