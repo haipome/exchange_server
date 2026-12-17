@@ -33,8 +33,12 @@ typedef struct nw_http_frame {
     uint32_t scanned;
     /* size of the head including the empty line, 0 until it is complete */
     uint32_t head_size;
-    /* chunked: offset of the next chunk size line */
+    /* chunked: offset of the next chunk size line; in the trailer, of the
+     * trailer line being read */
     uint32_t chunk_pos;
+    /* in the trailer: bytes already searched for the end of its line, 0
+     * before the trailer */
+    uint32_t trailer_scanned;
     /* size of the body: Content-Length, or the chunks seen so far */
     uint64_t body_size;
     bool chunked;
@@ -66,6 +70,13 @@ static void trim_ows(const char **start, const char **end)
 static bool equal_nocase(const char *s, size_t len, const char *name)
 {
     return strlen(name) == len && strncasecmp(s, name, len) == 0;
+}
+
+/* the request line ends in "HTTP/1.0". parse_request checks it fully later */
+static bool is_http10(const char *data, size_t head_size)
+{
+    const char *nl = memchr(data, '\n', head_size);
+    return nl - data >= 9 && memcmp(nl - 9, "HTTP/1.0\r", 9) == 0;
 }
 
 /* the headers that decide where the request ends. return 0 or -status */
@@ -106,7 +117,9 @@ static int frame_headers(nw_http_frame *f, const char *data, size_t limit)
                 return -501;
             f->chunked = true;
         } else if (equal_nocase(pos, name_len, "Expect")) {
-            if (equal_nocase(value, value_len, "100-continue"))
+            /* ignored in an HTTP/1.0 request (RFC 9110 10.1.1): a 1.0
+             * client knows no interim response */
+            if (equal_nocase(value, value_len, "100-continue") && !is_http10(data, f->head_size))
                 f->expect_continue = true;
         }
         pos = line_end + 2;
@@ -133,6 +146,29 @@ static bool has_control(const char *data, size_t from, size_t to)
             return true;
     }
     return false;
+}
+
+/* the trailer lines after the last chunk, up to the empty one. it goes on
+ * where the previous call stopped: a trailer that trickles in is not read
+ * again from its start for every byte */
+static int frame_trailer(nw_http_frame *f, const char *data, size_t max)
+{
+    for (;;) {
+        size_t cur = f->chunk_pos;
+        const char *nl = memchr(data + f->trailer_scanned, '\n', max - f->trailer_scanned);
+        if (nl == NULL) {
+            f->trailer_scanned = max;
+            return 0;
+        }
+        size_t trailer_end = nl - data;
+        if (trailer_end == cur || data[trailer_end - 1] != '\r')
+            return -400;
+        if (has_control(data, cur, trailer_end - 1))
+            return -400;
+        if (trailer_end == cur + 1)
+            return (int)(trailer_end + 1);
+        f->chunk_pos = f->trailer_scanned = trailer_end + 1;
+    }
 }
 
 /*
@@ -180,6 +216,8 @@ static int frame_request(nw_http_frame *f, const char *data, size_t max, size_t 
 
     /* chunked: <hex size>[;extension] CR LF <data> CR LF ..., ended by a
      * chunk of size 0, optional trailer lines and an empty line */
+    if (f->trailer_scanned)
+        return frame_trailer(f, data, max);
     for (;;) {
         size_t pos = f->chunk_pos;
         const char *nl = memchr(data + pos, '\n', max - pos);
@@ -214,21 +252,8 @@ static int frame_request(nw_http_frame *f, const char *data, size_t max, size_t 
             return -400;
 
         if (size == 0) {
-            /* skip the trailer lines up to the empty one */
-            size_t cur = line_end + 1;
-            for (;;) {
-                nl = memchr(data + cur, '\n', max - cur);
-                if (nl == NULL)
-                    return 0;
-                size_t trailer_end = nl - data;
-                if (trailer_end == cur || data[trailer_end - 1] != '\r')
-                    return -400;
-                if (has_control(data, cur, trailer_end - 1))
-                    return -400;
-                if (trailer_end == cur + 1)
-                    return (int)(trailer_end + 1);
-                cur = trailer_end + 1;
-            }
+            f->chunk_pos = f->trailer_scanned = line_end + 1;
+            return frame_trailer(f, data, max);
         }
 
         size_t chunk_end = line_end + 1 + size + 2;
@@ -411,7 +436,10 @@ static int parse_request(nw_http_frame *f, char *data, nw_http_request *req)
     if (ret != 0)
         return ret;
 
-    const char *connection = NULL;
+    /* the tokens of every Connection line: a header sent on several lines
+     * is one list (RFC 9110 5.3) */
+    bool conn_close = false;
+    bool conn_keep_alive = false;
     uint32_t host_count = 0;
     req->header_count = 0;
     char *pos = line_end + 2;
@@ -424,9 +452,10 @@ static int parse_request(nw_http_frame *f, char *data, nw_http_request *req)
         if (ret != 0)
             return ret;
         req->header_count++;
-        if (strcasecmp(header->name, "Connection") == 0)
-            connection = header->value;
-        else if (strcasecmp(header->name, "Host") == 0)
+        if (strcasecmp(header->name, "Connection") == 0) {
+            conn_close |= has_token(header->value, "close");
+            conn_keep_alive |= has_token(header->value, "keep-alive");
+        } else if (strcasecmp(header->name, "Host") == 0)
             host_count++;
         pos = line_end + 2;
     }
@@ -435,9 +464,9 @@ static int parse_request(nw_http_frame *f, char *data, nw_http_request *req)
     if (host_count > 1 || (host_count == 0 && req->version_minor == 1))
         return 400;
     if (req->version_minor == 1)
-        req->keep_alive = !(connection && has_token(connection, "close"));
+        req->keep_alive = !conn_close;
     else
-        req->keep_alive = connection && has_token(connection, "keep-alive");
+        req->keep_alive = conn_keep_alive;
 
     if (f->chunked) {
         if (req->version_minor == 0)
@@ -828,7 +857,9 @@ static void on_continue_timer(nw_timer *timer, void *privdata)
         if (ses == NULL)
             continue;
         nw_http_conn *conn = ses->privdata;
-        if (conn->receiving)
+        /* the request noted may be done, and the one now coming did not
+         * ask, or comes while the one before is unanswered */
+        if (conn->receiving && conn->frame.expect_continue && !conn->pending)
             nw_ses_send(ses, msg, sizeof(msg) - 1);
     }
     svr->continue_count = 0;
@@ -887,7 +918,11 @@ static int decode_pkg(nw_ses *ses, void *data, size_t max)
         conn->error = -ret;
         return max;
     }
-    if (ret == 0 && conn->frame.head_size && conn->frame.expect_continue && !conn->continue_sent) {
+    /* not while the request before is unanswered: the client would take
+     * it for an answer to that one, and this request is dropped if it is
+     * complete before that answer (no pipelining) */
+    if (ret == 0 && conn->frame.head_size && conn->frame.expect_continue &&
+            !conn->continue_sent && !conn->pending) {
         conn->continue_sent = true;
         want_continue(svr, ses);
     }
