@@ -2,7 +2,13 @@
 
 A demo of a spot matching engine. It implements only a limited, incomplete set of features. Its purpose is an experiment: **can a matching engine handle a million requests per second while keeping full persistence?**
 
-The result is yes. Half of the requests place orders and half cancel them, and every reply is sent only after its request has been written to the binlog:
+The engine works under the conditions of a crypto exchange, which make it harder than matching alone:
+
+- **Many assets, many markets, one account:** a user holds many assets and trades on many markets with the same balances, so the markets are coupled through the balances of their users.
+- **Real-time settlement:** each trade moves the assets of both users, and the fees, at once, inside the engine. A balance is up to date the moment a trade ends, and the next order can spend it; there is no clearing afterwards.
+- **Full persistence:** every reply is sent only after its request is in the binlog.
+
+The result is yes. Half of the requests place orders and half cancel them:
 
 | Setup | Throughput | What limits it |
 |------|------|------|
@@ -152,6 +158,7 @@ doc/           Design documents
 
 ## Key design
 
+- **What the requirements ask of the design:** with balances shared by all markets, the engine can't be split into one independent engine per market, as an exchange that leaves clearing to others can. Here the writers share the memory instead: each market has one writer, and a user's balances have a short lock (see "Locks" and "Freeze" below). And since the binlog records results, not requests, recovery does not repeat the order in which the writers ran, so several of them can run at once.
 - **Assets and markets are identified by id:** requests, the binlog and snapshots use only ids. Names exist only in the config files, mapped to ids. To rename an asset or a market, change only the config and restart; binlogs, snapshots and downstream databases, which store ids too, need no change. Replies and output carry both ids and names, so a front end needs no lookup.
 - **Threads:** several IO threads receive, send, parse and check requests. Each market is handled by one fixed writer thread, which runs its orders and cancels, so writers never contend for the lock of a market. Deposits and withdrawals go to the shared writers by `user_id`. Read requests go to the reader threads, which build their own replies.
 - **Writer groups:** markets can be put in groups with `writer` in `markets.json`. Each group has a writer of its own (BTC and ETH on one, the other top markets on another, say), and the markets of no group are spread evenly over the `writer_num` shared writers. A market is never faster than its one writer, so a group gives a hot market three things:
