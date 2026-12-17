@@ -8,6 +8,15 @@ Status: **implemented**.
 
 ## 1. Scope
 
+**Requirements**
+
+The engine works under the conditions of a crypto exchange. They decide much of the design, and the benchmarks hold under them:
+
+- **Many assets, many markets, one account.** A user holds many assets and trades on many markets with the same balances, so the markets are coupled through the balances of their users. The engine can't be split into one independent engine per market, as an exchange that leaves clearing to others can: the writers share the memory instead, each market with one writer, and a user's balances behind a short lock (sections 4 and 6).
+- **Real-time settlement.** Each trade moves the assets of both users, and the fees to the system user, at once, inside the engine: a balance is up to date the moment the trade ends, and the next order can spend it. There is no clearing afterwards. Freezing what an order may spend when it is placed makes this possible without a transaction across users (section 7).
+- **Precisions that differ widely.** Each asset has a precision of its own, and each market a `price_prec` and an `amount_prec`: BTCUSDT has prices with 2 decimals and amounts with 6, PEPEUSDT prices with 8 and amounts in whole coins, and prices of different markets differ by ten orders of magnitude. Every value carries the precision of its asset or market, and every rounding has a fixed direction: frozen rounded up, trade money and fees rounded down (sections 5 and 7).
+- **Full persistence.** A reply is sent only after its request is in the binlog (section 9.5). The binlog records results, not requests, so recovery does not depend on the order in which the writers ran, and several of them can run at once (section 9).
+
 **In scope**
 
 - Multiple IO threads, multiple writer threads, multiple reader threads; shared memory with locks.
