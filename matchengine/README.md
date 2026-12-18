@@ -93,7 +93,7 @@ A **trade** is one match between a taker and a maker, and involves both a buyer 
 
 Output files are large, so they use short field names. A short name means the same thing in all three kinds of files: `i` the record's own id, `t` time, `u` user, `m` / `mi` market name / id, `p` price, `q` amount. The tables below list both names.
 
-**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail` (`null` when the order does not exist), and the output file `orders`.
+**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail`, and the output file `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
 
 | Reply | `orders` file | Meaning |
 |------|------|------|

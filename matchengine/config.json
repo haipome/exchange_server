@@ -42,6 +42,8 @@
     "snapshot_interval": 3600,
     "snapshot_keep": 3,
     "update_keep_days": 7,
+    "finished_keep_seconds": 10,
+    "finished_keep_max": 100000,
     "message_keep_days": 3,
     "message_queue": 67108864
 }

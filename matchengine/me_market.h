@@ -37,6 +37,21 @@
  * me_w and the group, 15 characters at most */
 # define WRITER_GROUP_MAX_LEN 11
 
+/* an order that finished lately, and when */
+typedef struct finished_slot {
+    struct order_t *order;
+    double          time;
+} finished_slot;
+
+/* the orders that finished lately, oldest first: a ring of cap slots,
+ * count of them from head */
+typedef struct finished_queue {
+    finished_slot *slots;
+    size_t         cap;
+    size_t         head;
+    size_t         count;
+} finished_queue;
+
 typedef struct market_t {
     /* configuration */
     uint32_t        id;             /* what requests, the binlog and the snapshot name it by */
@@ -62,6 +77,12 @@ typedef struct market_t {
     skiplist_t     *bids;           /* by price down, then by id */
     dict_t         *orders;         /* order id -> order_t */
     dict_t         *user_orders;    /* user id -> list_t (ut_list) of its orders, newest first */
+    /* the orders that finished in the last finished_keep_seconds, at most
+     * finished_keep_max of them, filled or not, for order.pending_detail
+     * until the history has them (me_order.c); not in the binlog nor in
+     * snapshots */
+    dict_t         *finished;       /* order id -> order_t */
+    finished_queue  finished_queue;
 
     /* the depth, see me_depth.h. book_version changes, under the write
      * lock, whenever the book does, and is read without a lock; depth is

@@ -270,9 +270,9 @@ void reply_success(const me_task *task)
     send_reply_values(task, HUB_SUCCESS, 0, NULL);
 }
 
-void write_order(json_writer *json, const order_t *order)
+/* the fields of an order, in an object that is open */
+static void write_order_fields(json_writer *json, const order_t *order)
 {
-    json_begin_obj(json);
     json_add_uint(json, "id", order->id);
     json_add_uint(json, "market_id", order->market->id);
     json_add_str(json, "market", order->market->name);
@@ -290,6 +290,20 @@ void write_order(json_writer *json, const order_t *order)
     json_add_str(json, "money_fee", dec_str(order->money_fee, false));
     json_add_str(json, "stock_fee", dec_str(order->stock_fee, false));
     json_add_str(json, "source", order->source);
+}
+
+void write_order(json_writer *json, const order_t *order)
+{
+    json_begin_obj(json);
+    write_order_fields(json, order);
+    json_end_obj(json);
+}
+
+void write_order_detail(json_writer *json, const order_t *order, bool finished)
+{
+    json_begin_obj(json);
+    write_order_fields(json, order);
+    json_add_bool(json, "finished", finished);
     json_end_obj(json);
 }
 

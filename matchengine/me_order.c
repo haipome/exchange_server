@@ -15,6 +15,7 @@
 # include "ut_misc.h"
 # include "ut_dict_mt.h"
 # include "ut_log.h"
+# include "me_config.h"
 # include "nw_loop.h"
 
 /* how a trade changes a balance, see settle */
@@ -239,6 +240,10 @@ int order_init_market(market_t *market)
     market->user_orders = dict_create(&users, 1024);
     if (market->user_orders == NULL)
         return -1;
+    market->finished = dict_create(&orders, 1024);
+    if (market->finished == NULL)
+        return -1;
+    memset(&market->finished_queue, 0, sizeof(finished_queue));
     return 0;
 }
 
@@ -367,9 +372,81 @@ static void unfreeze_left(order_t *order)
     dec_make(&order->frozen, 0, asset->prec);
 }
 
+/*
+ * The orders that finished lately: kept by the market, under its lock, for
+ * order.pending_detail, until the history has them. Oldest first in the
+ * ring of the market, by id in its dict; the oldest go when they are older
+ * than finished_keep_seconds, or to make room past finished_keep_max.
+ */
+
+/* the oldest one out, and freed */
+static void finished_drop_oldest(market_t *m)
+{
+    finished_queue *q = &m->finished_queue;
+    order_t *order = q->slots[q->head].order;
+    dict_delete(m->finished, (void *)(uintptr_t)order->id);
+    free(order);
+    q->head = (q->head + 1) % q->cap;
+    q->count--;
+}
+
+/* room for one more slot: twice the slots, up to finished_keep_max; -1 if
+ * memory ran out */
+static int finished_grow(finished_queue *q)
+{
+    if (q->count < q->cap)
+        return 0;
+    size_t cap = q->cap ? q->cap * 2 : 1024;
+    if (cap > (size_t)settings.finished_keep_max)
+        cap = (size_t)settings.finished_keep_max;
+    finished_slot *slots = malloc(cap * sizeof(finished_slot));
+    if (slots == NULL)
+        return -1;
+    /* in order from 0: the ring unrolled */
+    for (size_t i = 0; i < q->count; i++)
+        slots[i] = q->slots[(q->head + i) % q->cap];
+    free(q->slots);
+    q->slots = slots;
+    q->cap = cap;
+    q->head = 0;
+    return 0;
+}
+
+/* keep a finished order (it is the market's now), or free it if none are
+ * kept or memory ran out */
+static void finished_keep(market_t *m, order_t *order)
+{
+    if (settings.finished_keep_max == 0) {
+        free(order);
+        return;
+    }
+    finished_queue *q = &m->finished_queue;
+    double now = nw_loop_now();
+    while (q->count > 0 && q->slots[q->head].time < now - settings.finished_keep_seconds)
+        finished_drop_oldest(m);
+    while (q->count >= (size_t)settings.finished_keep_max)
+        finished_drop_oldest(m);
+    if (finished_grow(q) < 0) {
+        free(order);
+        return;
+    }
+    if (dict_add(m->finished, (void *)(uintptr_t)order->id, order) == NULL) {
+        free(order);
+        return;
+    }
+    /* out of the book: its nodes there are gone */
+    order->book_node = NULL;
+    order->user_node = NULL;
+    size_t tail = (q->head + q->count) % q->cap;
+    q->slots[tail].order = order;
+    q->slots[tail].time = now;
+    q->count++;
+}
+
 /* an order that is done: out of the book (if it is there), frozen back,
  * to the output if it was filled at all, into *result as it ends (if result
- * is not NULL: the taker or the order cancelled, not a maker). Freed */
+ * is not NULL: the taker or the order cancelled, not a maker). Then kept a
+ * while with the finished orders of the market */
 static void finish_order(market_t *m, order_t *order, bool in_book, order_t *result)
 {
     if (in_book) {
@@ -381,7 +458,7 @@ static void finish_order(market_t *m, order_t *order, bool in_book, order_t *res
         message_order(order);
     if (result)
         *result = *order;
-    free(order);
+    finished_keep(m, order);
 }
 
 /*
@@ -861,6 +938,12 @@ int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *resu
 const order_t *order_get(market_t *m, uint64_t order_id)
 {
     dict_entry *e = dict_find(m->orders, (void *)(uintptr_t)order_id);
+    return e ? e->val : NULL;
+}
+
+const order_t *order_get_finished(market_t *m, uint64_t order_id)
+{
+    dict_entry *e = dict_find(m->finished, (void *)(uintptr_t)order_id);
     return e ? e->val : NULL;
 }
 

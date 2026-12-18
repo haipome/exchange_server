@@ -72,6 +72,9 @@ int order_cancel(market_t *m, uint32_t user_id, uint64_t order_id, order_t *resu
  * Queries, with the read lock of the market.
  */
 const order_t *order_get(market_t *m, uint64_t order_id);
+/* an order that finished in the last finished_keep_seconds, filled or not;
+ * NULL if it is not one, or no longer kept */
+const order_t *order_get_finished(market_t *m, uint64_t order_id);
 
 /* the orders of a user in a market, newest first, from offset on */
 size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total);

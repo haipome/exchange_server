@@ -52,6 +52,8 @@ typedef struct me_settings {
     int             snapshot_interval;  /* seconds */
     int             snapshot_keep;      /* snapshots kept */
     int             update_keep_days;   /* business ids remembered */
+    int             finished_keep_seconds;  /* how long a market keeps its finished orders */
+    int             finished_keep_max;      /* the most it keeps; 0: none are kept */
 
     char           *message_dir;        /* orders, trades, balances */
     uint32_t        message_queue;      /* bytes of the queue of the output; changes are refused (busy) past MESSAGE_QUEUE_REFUSE_PCT */

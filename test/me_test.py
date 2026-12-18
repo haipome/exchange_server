@@ -259,6 +259,38 @@ def test_basic(c, n, eng):
     c.call(CMD_ORDER_CANCEL, 2, M["ETHUSDT"], o["id"])
 
 
+FINISHED = {}     # an order cancelled in test_finished, to look for after a restart
+
+
+def test_finished(c):
+    """order.pending_detail finds an order of the book, and one that finished
+    lately, filled or cancelled, with finished set"""
+    btc = M["BTCUSDT"]
+    c.call(CMD_ASSET_UPDATE, 60, A["USDT"], "deposit", 6000, "2000", None)
+    c.call(CMD_ASSET_UPDATE, 61, A["BTC"], "deposit", 6100, "1", None)
+
+    # in the book, then cancelled: still found, as it ended
+    low = c.call(CMD_ORDER_PUT_LIMIT, 60, btc, BID, "0.001", "1", "test")
+    d = c.call(CMD_ORDER_PENDING_DETAIL, btc, low["id"])
+    check(d["id"] == low["id"] and d["finished"] is False, f"an order in the book {d}")
+    c.call(CMD_ORDER_CANCEL, 60, btc, low["id"])
+    d = c.call(CMD_ORDER_PENDING_DETAIL, btc, low["id"])
+    check(d is not None and d["finished"] is True and D(d["left"]) == D("0.001") and D(d["frozen"]) == 0,
+          f"an order cancelled just now {d}")
+    FINISHED["cancelled"] = low["id"]
+
+    # filled at once, never in the book: found too
+    ask = c.call(CMD_ORDER_PUT_LIMIT, 61, btc, ASK, "0.001", "1000000", "test")
+    bid = c.call(CMD_ORDER_PUT_LIMIT, 60, btc, BID, "0.001", "1000000", "test")
+    check(D(bid["left"]) == 0, f"a bid that takes it all {bid}")
+    d = c.call(CMD_ORDER_PENDING_DETAIL, btc, bid["id"])
+    check(d is not None and d["finished"] is True and D(d["left"]) == 0, f"an order filled at once {d}")
+    if c.call(CMD_ORDER_PENDING_DETAIL, btc, ask["id"])["finished"] is False:
+        c.call(CMD_ORDER_CANCEL, 61, btc, ask["id"])
+
+    check(c.call(CMD_ORDER_PENDING_DETAIL, btc, 10 ** 15) is None, "an order that never was")
+
+
 def test_depth(c, n):
     """the version of the depth, levels merged by an interval, a side cut
     at depth_max_orders; the orders are cancelled after"""
@@ -619,14 +651,15 @@ def main():
     c = Client("127.0.0.1", PORT)
     n = Client("127.0.0.1", NOTIFY_PORT)
     test_basic(c, n, eng)
+    test_finished(c)
     n.close()
 
     users = list(range(100, 110))
     test_random(c, users, 3000)
     check_pending_all(c, users)
-    t = totals(c, [1, 2, 3, 20, 21, 22, 40, 41] + users)       # 20 to 22: test_market; 40, 41: test_max
-    want = {"BTC": D(100) * len(users) + D(10) + D(200000),
-            "USDT": D(1000000) * len(users) + D(105000) + D(100000) + D(20000000000),
+    t = totals(c, [1, 2, 3, 20, 21, 22, 40, 41, 60, 61] + users)   # 20 to 22: test_market; 40, 41: test_max; 60, 61: test_finished
+    want = {"BTC": D(100) * len(users) + D(10) + D(200000) + D(1),
+            "USDT": D(1000000) * len(users) + D(105000) + D(100000) + D(20000000000) + D(2000),
             "SHIB": D(100000000000) * len(users)}
     for a in want:
         check(t[a] == want[a], f"total of {a}: {t[a]}, {want[a]} expected")
@@ -643,6 +676,8 @@ def main():
     c = Client("127.0.0.1", PORT)
     check(state(c, all_users, ["BTC", "USDT", "SHIB"], markets) == before, "state after SIGTERM and start")
     check_pending_all(c, all_users)
+    check(c.call(CMD_ORDER_PENDING_DETAIL, M["BTCUSDT"], FINISHED["cancelled"]) is None,
+          "the finished orders are not kept through a restart")
 
     # 2. a snapshot, more orders, killed: what was written comes back
     expected = totals(c, list(range(1, 1000)))      # every user of the tests is below 1000

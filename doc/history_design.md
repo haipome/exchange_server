@@ -23,7 +23,7 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 
 **Out of scope**
 
-- Open orders, and orders that finished in the last few seconds: the engine answers for those (`doc/matchengine_design.md`, section 15).
+- Open orders, and orders that finished in the last few seconds: the engine answers for those (`order.pending_detail`, `doc/matchengine_design.md`, section 5).
 - Statistics over all users, and history beyond what users keep: the trades also go to a columnar database (as for the K-lines, `doc/kline_design.md`), which is not queried here.
 
 ---

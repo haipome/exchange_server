@@ -191,18 +191,24 @@ static void do_pending(const me_task *task)
     reply_end(task, json);
 }
 
+/* an order in the book, or one that finished lately (me_order.h) */
 static void do_order_detail(const me_task *task)
 {
     order_t order;
+    bool finished = false;
     market_lock_read(task->market);
     const order_t *o = order_get(task->market, task->order.order_id);
+    if (o == NULL) {
+        o = order_get_finished(task->market, task->order.order_id);
+        finished = true;
+    }
     if (o)
         order = *o;
     market_unlock(task->market);
 
     json_writer *w = reply_begin();
     if (o)
-        write_order(w, &order);
+        write_order_detail(w, &order, finished);
     else
         json_put_null(w);
     reply_end(task, w);

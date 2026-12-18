@@ -164,5 +164,7 @@ void reply_order(const me_task *task, const order_t *order);
 /* an order as JSON, in a reply (the output has text_order in me_message.c,
  * with short names) */
 void write_order(json_writer *json, const order_t *order);
+/* the reply of order.pending_detail: an order, open or finished lately */
+void write_order_detail(json_writer *json, const order_t *order, bool finished);
 
 # endif

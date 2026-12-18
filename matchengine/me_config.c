@@ -78,6 +78,8 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_int(root, "snapshot_interval", &settings.snapshot_interval, false, 3600));
     ERR_RET_LN(read_cfg_int(root, "snapshot_keep", &settings.snapshot_keep, false, 3));
     ERR_RET_LN(read_cfg_int(root, "update_keep_days", &settings.update_keep_days, false, 7));
+    ERR_RET_LN(read_cfg_int(root, "finished_keep_seconds", &settings.finished_keep_seconds, false, 10));
+    ERR_RET_LN(read_cfg_int(root, "finished_keep_max", &settings.finished_keep_max, false, 100000));
     ERR_RET_LN(read_cfg_str(root, "message_dir", message_dir, false, NULL));
     ERR_RET_LN(read_cfg_int(root, "message_keep_days", &settings.message_keep_days, false, 3));
     ERR_RET_LN(read_cfg_uint32(root, "message_queue", &settings.message_queue, false, 64 << 20));
@@ -147,6 +149,14 @@ int init_config(const char *path)
             settings.message_keep_days < 1) {
         fprintf(stderr, "config: snapshot_interval (>= 10), snapshot_keep, update_keep_days and "
                 "message_keep_days must be positive\n");
+        goto out;
+    }
+    if (settings.finished_keep_seconds < 1 || settings.finished_keep_seconds > 3600) {
+        fprintf(stderr, "config: finished_keep_seconds is 1 to 3600\n");
+        goto out;
+    }
+    if (settings.finished_keep_max < 0 || settings.finished_keep_max > 10000000) {
+        fprintf(stderr, "config: finished_keep_max is 0 to 10000000\n");
         goto out;
     }
     if (config_check_protect("config: market_order_protect", settings.market_order_protect) < 0)

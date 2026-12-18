@@ -133,6 +133,8 @@ All configuration comes from local files, is read with `ut_config`, and is loade
     "snapshot_interval": 3600,
     "snapshot_keep": 3,
     "update_keep_days": 7,
+    "finished_keep_seconds": 10,
+    "finished_keep_max": 100000,
     "message_keep_days": 3,
     "message_queue": 67108864
 }
@@ -159,6 +161,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `binlog_file_size` | When a binlog file reaches this size, start a new file |
 | `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds (at least 10); keep the latest this many (at least 1) (section 10) |
 | `update_keep_days` | How many days to remember business ids, at least 1 |
+| `finished_keep_seconds`, `finished_keep_max` | How long a market keeps its finished orders for `order.pending_detail` (1 to 3600 s, default 10), and the most it keeps (0 to 10,000,000, default 100,000; 0 keeps none) (section 5) |
 | `message_keep_days` | How many days to keep output files, at least 1 |
 | `binlog_max_lag` | When more than this many records are allocated but not yet written to the binlog file, refuse write requests (busy); default 1 million, at least 100 |
 | `message_queue` | Size of the output thread queue in bytes, default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
@@ -301,6 +304,8 @@ typedef struct market_t {
     skiplist_t     *bids;           /* price descending, same price by order id */
     dict_t         *orders;         /* order id → order_t */
     dict_t         *user_orders;    /* user_id → this user's resting orders in this market (ut_list, newest first) */
+    dict_t         *finished;       /* order id → order_t, the orders finished lately */
+    finished_queue  finished_queue; /* the same, oldest first: a ring of pointers and times */
 
     uint64_t            book_version;   /* incremented on every order book change, section 13 */
     struct depth_snap  *depth;          /* latest depth snapshot */
@@ -309,6 +314,13 @@ typedef struct market_t {
 ```
 
 Markets are not added or removed after startup. There is one read-only dict by id and one by name.
+
+**Orders finished lately.** An order leaves the book when it is filled or cancelled, and reaches a history database a fraction of a second later, or seconds when the database is slow. In between it would be found nowhere, and a program that polls the state of its order by id would take it for lost. So a market keeps the orders that finished in it lately:
+
+- Every order that finishes, filled or not, never in the book or taken out of it, goes to `finished` and to the tail of `finished_queue` (`finish_order` in `me_order.c`), instead of being freed: the `order_t` itself, as it ended. The writer of the market does it, under its write lock; no global table.
+- Orders leave from the head of the queue, and are freed, when they are older than `finished_keep_seconds`, or to make room past `finished_keep_max`: at the busiest, the count wins, and a market keeps its last `finished_keep_max` orders for less time. This happens when an order finishes in the market; a market where none finishes keeps what it has. Memory: about 260 bytes an order (the `order_t`, its dict entry, its slot), about 26 MB for a market at the default cap. The cost is in the memory held, not in the code: with one market saturated by `me_bench` on a 4-core machine, throughput was 10% lower with 100,000 orders kept, 5% lower with 10,000, and the same as before with 0. At the rates of production a market keeps far fewer.
+- Not in the binlog or the snapshots: after a restart they are gone, and the history database has them shortly.
+- `order.pending_detail` looks in the book first, then here (section 8).
 
 **The user's market table**
 
@@ -463,7 +475,7 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 | `order.cancel` | 203 | Write |
 | `order.depth` | 205 | Read |
 | `order.pending` | 206 | Read |
-| `order.pending_detail` | 207 | Read |
+| `order.pending_detail` | 207 | Read; an order of the book, or one finished lately (section 5), with `finished` |
 | `depth.notify` | 208 | Push: sent by the matching engine on the depth notification port |
 | `market.list` | 301 | Answered directly on the IO thread |
 | `market.status` | 303 | Read |
@@ -701,19 +713,11 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 Written down to be worked out later; nothing here is decided.
 
-**Recently finished orders.** An order leaves the book when it is filled or cancelled, and reaches the history database a fraction of a second later, or seconds when the database is slow. In between it is found nowhere, and a program that polls the state of its order by id takes it for lost. The engine could keep the orders that finished in the last few seconds:
-
-- by market, like the book: kept by the writer of the market, under its lock, with a dict by order id and a queue by the time they finished; no global table;
-- every finished order, filled or not, in a compact form of the fields a query returns;
-- for a time window well above the delay of the history database (10 s, say), with a cap on the count, so that memory stays bounded at the highest rates;
-- not in the binlog or the snapshots: after a restart the history database has them shortly;
-- `order.detail` looks in the book first, then here.
-
 **Orders that end without a fill, recorded for most users.** Today they are never recorded (section 11). Most of them come from programs that place and cancel many orders and trade few of them; for other users they are few, and worth keeping. The engine could decide by itself, with no list kept by hand:
 
 - for each user, count the orders that finished and those of them that had a fill, whatever is recorded, so that the ratio can still be seen once the user's unfilled orders are no longer recorded;
 - record the unfilled orders of a user unless the user finishes many orders and few of them have a fill; with a margin between the two thresholds, so that a user does not switch back and forth;
-- the recently finished orders keep every order either way;
+- the orders finished lately (section 5) keep every order either way;
 - the front end and the API documents say that unfilled orders of such users are not kept.
 
 The rule (window, thresholds) is to be decided.
