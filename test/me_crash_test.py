@@ -13,12 +13,17 @@ one of a moment between requests:
   the market and cancels some during the load, and every order and cancel
   it had a reply for is found so after the restart. Not in the trials that
   cut the binlog: cutting takes away what was written and replied to,
-  which a crash of the process does not do.
+  which a crash of the process does not do;
+- no id is given twice: the counters of order, trade and balance ids
+  after the restart are at least the highest id in the output files
+  (again not when the binlog is cut).
 
     python3 me_crash_test.py ../matchengine/matchengine ./me_bench [trials]
 """
+import json
 import os
 import random
+import re
 import shutil
 import signal
 import subprocess
@@ -150,6 +155,38 @@ def check_state(what):
     c.close()
 
 
+def output_ids(work):
+    """the highest id of each kind of the output files: orders, trades and
+    balance changes, each line with its id in "i"; a line cut by the kill
+    is passed over"""
+    folder = os.path.join(work, "data", "message")
+    top = {"orders": 0, "trades": 0, "balances": 0}
+    for f in os.listdir(folder):
+        kind = f.split(".")[0]
+        if kind not in top:
+            continue
+        for line in open(os.path.join(folder, f)):
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            top[kind] = max(top[kind], obj["i"])
+    return top
+
+
+def check_counters(what, eng, top):
+    """after the restart, the counters are no lower than the ids already
+    given out: the next ones can't be given twice"""
+    status = eng.cli("status")
+    m = re.search(r"order id: (\d+), trade id: (\d+), balance id: (\d+)", status)
+    T.check(m is not None, f"{what}: no counters in the status: {status}")
+    if m is None:
+        return
+    counters = {"orders": int(m.group(1)), "trades": int(m.group(2)), "balances": int(m.group(3))}
+    for kind, highest in top.items():
+        T.check(counters[kind] >= highest, f"{what}: the counter of {kind} is {counters[kind]}, {highest} given out")
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     bench = os.path.abspath(sys.argv[2])
@@ -172,6 +209,7 @@ def main():
         proc.kill()
         proc.wait()
         what = f"trial {trial}: killed under load"
+        top = output_ids(work)
         cut = trial % 2 == 1
         if cut:
             n = cut_binlog(work, rnd)
@@ -180,7 +218,8 @@ def main():
         check_state(what)
         if not cut:
             puts, cancels = check_replied(what, done)
-            what += f", {puts} orders and {cancels} cancels replied to are there"
+            check_counters(what, eng, top)
+            what += f", {puts} orders and {cancels} cancels replied to are there, no id lower than one given out"
         print(what + ": checked")
         eng.stop()
         if T.failures == 0:

@@ -131,7 +131,7 @@ CREATE TABLE balance_history (
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
-A balance event has no id of its own in the output today: the engine has to give each one an id from a global counter, as it does for orders and trades (`doc/matchengine_design.md`, section 15). The id comes from the engine, not from the writer (a Kafka offset) or from the bridge (a line of a file): an offset changes when a part is sent again, and the same event would then come with another key.
+`balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The id comes from the engine, not from the writer (a Kafka offset) or from the bridge (a line of a file): an offset changes when a part is sent again, and the same event would then come with another key.
 
 ### 4.4 Time to id
 
@@ -229,11 +229,9 @@ The cleaner runs on the primaries, slowly, all the time, a user after the other.
 
 ---
 
-## 8. What the engine has to give
+## 8. What the engine gives
 
-- **An id for each balance event:** `balance_id`, from a global counter, section 4.3.
-- Order and trade events carry their ids already, which are the keys of their rows.
-- Markets and assets are in the output by id already.
+Nothing more: order, trade and balance events carry their ids (`i`), which are the keys of their rows, and markets and assets are in the output by id.
 
 ---
 

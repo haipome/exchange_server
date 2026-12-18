@@ -65,6 +65,7 @@ typedef struct trade_event {
 typedef struct balance_event {
     uint32_t type;                              /* EVENT_BALANCE */
     uint32_t user_id;
+    uint64_t id;                                /* from balance_id_last */
     double   time;
     const asset_t  *asset;                      /* markets and assets live as long as the process */
     char     business[BUSINESS_NAME_MAX_LEN + 1];
@@ -76,6 +77,9 @@ typedef struct balance_event {
     uint32_t detail_len;                        /* bytes of detail, of a change from outside */
     char     detail[];
 } balance_event;
+
+/* shared by the writers, atomic: see me_message.h */
+uint64_t balance_id_last;
 
 static nw_exe  *exe;
 static dlog_t  *log_orders;
@@ -160,6 +164,7 @@ void message_balance(const balance_line *line)
     balance_event *ev = (balance_event *)buf;
     ev->type = EVENT_BALANCE;
     ev->user_id = line->user_id;
+    ev->id = __atomic_add_fetch(&balance_id_last, 1, __ATOMIC_RELAXED);
     ev->time = line->time;
     ev->asset = line->asset;
     sstrncpy(ev->business, line->business, sizeof(ev->business));
@@ -257,6 +262,7 @@ static void text_trade(json_writer *json, const trade_event *ev)
 static void text_balance(json_writer *json, const balance_event *ev)
 {
     json_begin_obj(json);
+    json_add_uint(json, "i", ev->id);                                   /* id */
     json_add_real(json, "t", ev->time);                                 /* time */
     json_add_uint(json, "u", ev->user_id);                              /* user */
     json_add_uint(json, "ai", ev->asset->id);                           /* asset_id */

@@ -346,7 +346,7 @@ typedef struct order_t {
 ```
 
 - An order in the book keeps its two nodes, so taking it out (a cancel, a maker filled) needs no search. In the side of the book it is a skip list node: each level of `ut_skiplist` links a node both ways, and `skiplist_delete` unlinks it in O(1) on average, where a search is O(log n); with one writer and half of the requests cancels, this gave 8% to 18% more throughput on a 4-core machine. The orders of a user in a market are a plain doubly linked list (`ut_list`), newest first: one market is worked on by one writer, which gives ids in order, so a new order goes at the head, and a skip list (with a header of 24 levels for every user in every market) bought nothing, as the pending queries walk from the newest anyway. That cut the memory of 10,000 users resting orders in 24 markets by 30% and raised throughput by 10%. A snapshot writes the orders of a market by id, oldest first, so that a restore adds each at the head too.
-- Order ids and trade ids are allocated by global atomic counters. The counter values are saved with the binlog and snapshots.
+- Order ids, trade ids and balance ids (of the lines of the balance history, section 11) are allocated by global atomic counters. The counters are saved in the head of every binlog segment and in snapshots (sections 9 and 10).
 - Timestamps are taken by the writer and written into the order and the binlog; they are not recomputed during recovery. A timestamp is the time of the writer's loop (`nw_loop_now`), read once a turn of the loop: the orders and trades of one batch of tasks share it, which saves a read of the clock for each, at the cost of being up to the time of that batch late (well under a millisecond, unless `worker_spin_us` lets a writer stay out of its loop longer).
 - There is no limit on the number of resting orders per user or per market; resting orders are limited by the user's balance.
 - Memory allocation uses jemalloc (linked in normal builds, not in sanitizer builds). When glibc frees memory that another thread allocated, it takes the lock of the allocating arena; inside the market lock, that lengthens the hold. When writers were assigned by user, a maker's order was often finished by the taker's writer, and on a 4-core machine jemalloc gave 38% to 57% higher throughput than glibc and halved the lock sleeps (a thread-local cache of orders on glibc won back only part of it). Now each market's book is allocated and freed by its own writer, and the frees across threads left are rarer: balance records and user-market entries of a user who trades in markets on different writers. jemalloc is kept; it was not measured again against glibc.
@@ -484,16 +484,18 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 | Order deletion | Market id, order id |
 | Market | Market id, status, last price |
 | Business id | user_id, asset id, business name, business id, time |
-| Global | Order id and trade id counters |
+| Global | The counters of order, trade and balance ids: in snapshots only; the binlog has them in the head of each segment |
 
-- Each record carries a global sequence number, allocated while holding the lock of what it records: the balance lock, the market lock, or the business id entry lock (with the balance lock). The counters record is written by the writer at the flush task, under no lock.
+- Each record carries a global sequence number, allocated while holding the lock of what it records: the balance lock, the market lock, or the business id entry lock (with the balance lock).
 - Within one hold of a balance lock, multiple changes to the same asset produce only one record with the final value, written when the lock is released.
-- The order id and trade id counters are recorded only when they change, so the binlog does not grow while idle.
+- The counters of order, trade and balance ids are not records: the binlog thread puts them in the head of each segment, read when it makes the segment, after it has taken the batches of the writers. A request gives its ids before its writer hands its records over, so the counters in the head are at least as high as any id given by a request in the segment, and they reach the file with those records or not at all. The replies and output of a request, with its ids, go out only once its segment is written (section 9.5). So a restart never gives an id that has been seen outside.
+
+  They were a record of their own before, written by each writer at its flush task. But a segment is cut at the lowest watermark of the writers, and a writer's counters record, made at its flush, could fall after the cut while its requests before it did not: their replies and output went out, the counters stayed for the next segment, and a crash between the two would have given the same trade id again (and an order id, unless the order rested). The head of the segment has no such gap.
 
 A file consists of segments. Each write round (section 9.2) is one segment:
 
 ```
-| size u32 | crc32 u32 | first seq u64 | last seq u64 | record count u32 | records ... |
+| size u32 | crc32 u32 | first seq u64 | last seq u64 | record count u32 | order id u64 | trade id u64 | balance id u64 | records ... |
 ```
 
 `size` is the length of the record part, and crc32 is the checksum of everything after it (the two sequence numbers, the record count and the records). A record:
@@ -617,7 +619,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 
 1. Load from the latest snapshot; if it fails validation, try the next older one, and so on. A snapshot whose checksum is right but which cannot be applied stops the process.
 2. Read from the latest file whose starting sequence number is at most S+1, which is normally `<S+1>.bin`, and replay from its first record. If the parent crashed before this round was written (the child still finishes the snapshot), there is no `<S+1>.bin`; read from the file that contains S, and skip records with sequence numbers up to S.
-3. Read one segment at a time: first check the length and crc32, then replay its records if they pass. Sequence numbers must be contiguous between files, between segments and between records.
+3. Read one segment at a time: first check the length and crc32, then replay its records if they pass, and raise the counters of ids to those in its head. Sequence numbers must be contiguous between files, between segments and between records.
 4. In the last file, the first incomplete or corrupt segment is cut off, together with everything after it. In any other file, an incomplete or corrupt segment, a gap in sequence numbers, or a file read error makes the process refuse to start. A crash can only leave a torn segment at the end of the last file, and that is the case this rule is for. Recovery does not tell it apart from a corrupt segment in the middle of the last file (a disk error, say): then the whole segments after it, which may hold requests already replied to, are cut off as well, and only the log line says so. This is a known limit, kept on purpose; a production system would refuse to start when whole segments follow a bad one.
 5. If the snapshot or binlog directory cannot be listed completely, the process refuses to start; it does not start from an empty state.
 6. For assets or markets that are no longer in the config (delisted), their balances and orders are dropped during recovery, with one log line each.
@@ -632,7 +634,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 - Three kinds of files, one JSON object per line, split by hour, kept for `message_keep_days` days:
   - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded. Section 15 has an idea to record them for most users.
   - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
-  - `balances`: balance history, recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
+  - `balances`: balance history, each line with a balance id of its own (`i`, a unique key for a history database, see `doc/history_design.md`), recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
 - For balance history caused by trades, the output thread produces the `detail` text (market, order id, trade id); it is not formatted inside the market lock.
 - Field names are abbreviated (`i` id, `t` time, `u` user, `m`/`mi` market, `p` price, `q` amount...), and each abbreviation means the same in all three kinds of files. The output volume is on the same order as the trade volume, and the abbreviations make each line 20% to 35% shorter. Orders are encoded by the output thread's own `text_order`, separate from `write_order` used for replies; replies still use full names.
 - For the fields, see `matchengine/README.md`.
@@ -643,7 +645,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 
 | Command | Purpose |
 |---|---|
-| `status` | Number of users, resting orders and business ids, order id and trade id, binlog sequence numbers (allocated and written), latest snapshot, queue lengths, lock waits and sleeps (market, balance, business id), depth snapshots built and notification connections, binlog lag in records, output queue usage, write requests refused because of these, dropped output events, number of special fee rates |
+| `status` | Number of users, resting orders and business ids, the last order, trade and balance ids, binlog sequence numbers (allocated and written), latest snapshot, queue lengths, lock waits and sleeps (market, balance, business id), depth snapshots built and notification connections, binlog lag in records, output queue usage, write requests refused because of these, dropped output events, number of special fee rates |
 | `market` / `market suspend <id or name>` / `market resume <id or name>` | Show, suspend, resume markets (written to the binlog) |
 | `fee reload` | Reload fee.json |
 | `fee show <user_id>` | Show the user's current fee rates |
@@ -716,10 +718,4 @@ Written down to be worked out later; nothing here is decided.
 
 The rule (window, thresholds) is to be decided.
 
-**A balance id, as there are order ids and trade ids.** The history database needs a unique key for every row; orders and trades have their ids, balance history has none today. The engine would give each balance event an id from a global counter, `balance_id_last`, as it does for orders and trades:
-
-- **Made when the event is made:** an atomic add, while the user is locked (`settle` in `me_order.c`, `funds_update`). An event is made only when the total of an asset of a user changes (a trade, a fee, a deposit or a withdrawal), never for freezing or unfreezing: a few for each trade, far fewer than requests, so the counter is not contended as the order counter is.
-- **Saved as the other counters are:** in the record of the counters in the binlog, and in the snapshots, so that ids keep growing after a restart.
-- **In the output:** `i` in each line of `balances`.
-- **Why the engine:** a key is of use only if an event gets the same one every time it is read. The history writer could take the Kafka position of an event, and the bridge that sends the output files to Kafka its place in the file; but an offset changes when the bridge sends a part again after a crash, or when Kafka is filled again from the files, and the same event then comes with another key and is written twice. An id from the engine is the same from the source to the database, whatever the programs between do.
 

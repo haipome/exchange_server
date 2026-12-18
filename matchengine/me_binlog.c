@@ -4,11 +4,15 @@
  * A file is a run of segments, one for each write of the thread of the
  * binlog, which takes every round that is ready (write_rounds):
  *
- *   | size u32 | crc32 u32 | first u64 | last u64 | count u32 | records |
+ *   | size u32 | crc32 u32 | first u64 | last u64 | count u32 |
+ *   | order id u64 | trade id u64 | balance id u64 | records |
  *
- * size counts the records, crc32 is the one of what follows it (first,
- * last, count and the records), and the records are the sequence numbers
- * first to last, count of them. A record:
+ * size counts the records, crc32 is the one of what follows it (first to
+ * the records), and the records are the sequence numbers first to last,
+ * count of them. The ids are the counters of order, trade and balance ids
+ * when the segment was made (see segment_close), as high as any id given
+ * by a request of the segment: a restore takes the highest, so that after
+ * a crash no id is given twice. A record:
  *
  *   | size u32 | index u64 | type u8 | payload |
  *
@@ -38,7 +42,8 @@
  * The writers and the thread of the binlog never share a buffer: a buffer
  * is handed over whole (a batch), and after that only its new owner
  * touches it. What else they share is read and written atomically:
- * binlog_index, written_last and broken.
+ * binlog_index, written_last and broken; and the counters of ids, which
+ * the thread of the binlog reads for the head of a segment.
  */
 
 # define _GNU_SOURCE
@@ -60,6 +65,7 @@
 # include "me_market.h"
 # include "me_funds.h"
 # include "me_writer.h"
+# include "me_message.h"
 # include "nw_exe.h"
 # include "ut_pack.h"
 # include "ut_crc32.h"
@@ -70,7 +76,7 @@
 # define RECORD_META    9           /* its sequence number u64 and type u8 */
 # define RECORD_MAX     (RECORD_HEAD + RECORD_META + BINLOG_RECORD_MAX)
 # define SEGMENT_CRC_AT 8           /* the crc32 is of what follows size and itself */
-# define SEGMENT_HEAD   28          /* size, crc32, first, last, count */
+# define SEGMENT_HEAD   52          /* size, crc32, first, last, count, the three counters */
 # define SEGMENT_MAX    (1u << 30)  /* a bigger size is damage */
 # define BUF_INIT       (64 << 10)
 # define BINLOG_SLOW_WRITE  0.1     /* seconds: a write (and fdatasync) slower than this is logged */
@@ -106,11 +112,19 @@ typedef struct batch_node {
     struct batch_node *next;
 } batch_node;
 
+/* the counters of ids, as a segment carries them */
+typedef struct id_counters {
+    uint64_t order;
+    uint64_t trade;
+    uint64_t balance;
+} id_counters;
+
 /* a segment read from a file */
 typedef struct segment_view {
     uint64_t first;
     uint64_t last;
     uint32_t count;
+    id_counters ids;
     char    *records;
     size_t   records_size;
     size_t   size;          /* of the segment, head included */
@@ -367,6 +381,7 @@ void binlog_pack_global(void **p, size_t *left)
 {
     pack_uint64_le(p, left, __atomic_load_n(&order_id_last, __ATOMIC_RELAXED));
     pack_uint64_le(p, left, __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED));
+    pack_uint64_le(p, left, __atomic_load_n(&balance_id_last, __ATOMIC_RELAXED));
 }
 
 /*
@@ -458,16 +473,6 @@ void binlog_funds(const funds_key *key, double time)
     record_end(BINLOG_FUNDS, p);
 }
 
-void binlog_global(void)
-{
-    size_t left;
-    void *p = record_begin(&left);
-    if (p == NULL)
-        return;
-    binlog_pack_global(&p, &left);
-    record_end(BINLOG_GLOBAL, p);
-}
-
 int binlog_thread_init(int writer)
 {
     tl_buf = calloc(1, sizeof(binlog_buf));
@@ -540,18 +545,9 @@ void binlog_flush_round(bool final)
 {
     if (tl_buf == NULL)
         return;
-    /* the counters, if they moved since this thread wrote them last (an
-     * idle engine writes nothing); then the watermark: every number this
-     * thread gives from now on is above it */
-    static __thread uint64_t last_order, last_trade;
-    uint64_t order = __atomic_load_n(&order_id_last, __ATOMIC_RELAXED);
-    uint64_t trade = __atomic_load_n(&trade_id_last, __ATOMIC_RELAXED);
-    if (order != last_order || trade != last_trade) {
-        binlog_global();
-        binlog_request_end();
-        last_order = order;
-        last_trade = trade;
-    }
+    /* the watermark: every number this thread gives from now on is above
+     * it. The counters of ids need no record: the thread of the binlog puts
+     * them in the head of each segment (segment_close) */
     uint64_t watermark = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     hand_over(final, false, watermark);
 }
@@ -561,8 +557,7 @@ void binlog_snapshot_flush(uint64_t index)
     if (tl_buf == NULL)
         return;
     /* every record of this thread up to index is in its buffer: it waited
-     * at the barrier, and has done nothing since. The counters are in the
-     * snapshot: no record of them here */
+     * at the barrier, and has done nothing since */
     hand_over(false, true, index);
 }
 
@@ -645,16 +640,25 @@ static int apply_funds(void *p, size_t left)
     return funds_restore(&key, time);
 }
 
+/* the counters of ids no lower than these: a restore, before the other
+ * threads start */
+static void raise_counters(const id_counters *ids)
+{
+    if (ids->order > order_id_last)
+        order_id_last = ids->order;
+    if (ids->trade > trade_id_last)
+        trade_id_last = ids->trade;
+    if (ids->balance > balance_id_last)
+        balance_id_last = ids->balance;
+}
+
 static int apply_global(void *p, size_t left)
 {
-    uint64_t order_id, trade_id;
-    ERR_RET_LN(unpack_uint64_le(&p, &left, &order_id));
-    ERR_RET_LN(unpack_uint64_le(&p, &left, &trade_id));
-
-    if (order_id > order_id_last)
-        order_id_last = order_id;
-    if (trade_id > trade_id_last)
-        trade_id_last = trade_id;
+    id_counters ids;
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &ids.order));
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &ids.trade));
+    ERR_RET_LN(unpack_uint64_le(&p, &left, &ids.balance));
+    raise_counters(&ids);
     return 0;
 }
 
@@ -786,6 +790,9 @@ static int read_segment(int fd, const char *path, size_t size, size_t pos, binlo
     unpack_uint64_le(&p, &left, &seg->first);
     unpack_uint64_le(&p, &left, &seg->last);
     unpack_uint32_le(&p, &left, &seg->count);
+    unpack_uint64_le(&p, &left, &seg->ids.order);
+    unpack_uint64_le(&p, &left, &seg->ids.trade);
+    unpack_uint64_le(&p, &left, &seg->ids.balance);
     if (records_size > SEGMENT_MAX) {
         *why = "a damaged size";
         return 1;
@@ -882,6 +889,7 @@ static int64_t apply_segment(const file_info *file, const segment_view *seg, uin
         log_error("binlog: %s: segment %"PRIu64" ends at %"PRIu64", not %"PRIu64, file->path, seg->first, *last, seg->last);
         return -1;
     }
+    raise_counters(&seg->ids);
     return applied;
 }
 
@@ -1336,6 +1344,15 @@ static void drop_prefix(binlog_buf *buf, size_t prefix)
 }
 
 /* the head of the segment in out, with its crc32 */
+/*
+ * The head of the segment in out. The counters of ids are read now, after
+ * the batches of its records were taken (take_batches): a request gave its
+ * ids before its writer handed its records over, so they are no higher
+ * than what is read here. In the head, the counters go to the file with
+ * the records of the requests that gave the ids, or not at all; and the
+ * replies and the output of those requests, with these ids, go only once
+ * the segment is in the file.
+ */
 static void segment_close(uint64_t first, uint64_t last, uint64_t count)
 {
     void *p = out.data;
@@ -1345,6 +1362,9 @@ static void segment_close(uint64_t first, uint64_t last, uint64_t count)
     pack_uint64_le(&p, &left, first);
     pack_uint64_le(&p, &left, last);
     pack_uint32_le(&p, &left, (uint32_t)count);
+    pack_uint64_le(&p, &left, __atomic_load_n(&order_id_last, __ATOMIC_ACQUIRE));
+    pack_uint64_le(&p, &left, __atomic_load_n(&trade_id_last, __ATOMIC_ACQUIRE));
+    pack_uint64_le(&p, &left, __atomic_load_n(&balance_id_last, __ATOMIC_ACQUIRE));
     uint32_t crc = ut_crc32(out.data + SEGMENT_CRC_AT, out.size - SEGMENT_CRC_AT);
     p = out.data + 4;
     left = 4;

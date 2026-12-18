@@ -22,7 +22,7 @@ enum {
     BINLOG_ORDER_DEL = 3,   /* an order out of the book */
     BINLOG_MARKET    = 4,   /* status and last price of a market */
     BINLOG_FUNDS     = 5,   /* a business id done */
-    BINLOG_GLOBAL    = 6,   /* the counters of order and trade ids */
+    BINLOG_GLOBAL    = 6,   /* the counters of order, trade and balance ids: in a snapshot only */
 };
 
 /* the last sequence number given, atomic */
@@ -40,7 +40,6 @@ void binlog_order(const struct order_t *order);
 void binlog_order_del(const struct market_t *m, uint64_t order_id);
 void binlog_market(const struct market_t *m);
 void binlog_funds(const struct funds_key *key, double time);
-void binlog_global(void);
 
 /*
  * The payloads of the records, for the snapshot, which is made of them:

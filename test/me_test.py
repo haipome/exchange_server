@@ -485,17 +485,18 @@ def test_random(c, users, rounds):
 
 def binlog_range(path):
     """the first and last sequence numbers of a binlog file, from the heads of
-    its segments: | size u32 | crc32 u32 | first u64 | last u64 | count u32 |"""
+    its segments: | size u32 | crc32 u32 | first u64 | last u64 | count u32 |
+    the counters of order, trade and balance ids u64 |"""
     data = open(path, "rb").read()
     first = None
     last = None
     pos = 0
-    while pos + 28 <= len(data):
+    while pos + 52 <= len(data):
         size, crc, seg_first, seg_last, count = struct.unpack_from("<IIQQI", data, pos)
         if first is None:
             first = seg_first
         last = seg_last
-        pos += 28 + size
+        pos += 52 + size
     return first, last
 
 
@@ -571,7 +572,7 @@ def totals(c, users):
 MESSAGE_FIELDS = {
     "orders": {"i", "mi", "m", "u", "tp", "s", "ct", "mt", "p", "q", "l", "fs", "fm", "mf", "sf", "src"},
     "trades": {"i", "t", "mi", "m", "ts", "p", "q", "mn", "ao", "au", "af", "afi", "afa", "bo", "bu", "bf", "bfi", "bfa"},
-    "balances": {"t", "u", "ai", "a", "b", "c", "bl"},     # and d, of most
+    "balances": {"i", "t", "u", "ai", "a", "b", "c", "bl"},     # and d, of most
 }
 
 
@@ -591,6 +592,8 @@ def check_messages(work):
                 check(False, f"fields of a line in {kind}: {sorted(line)}")
                 break
     check(all(D(o["fs"]) > 0 for o in lines["orders"]), "an order in the output that was not filled")
+    ids = [b["i"] for b in lines["balances"]]
+    check(len(set(ids)) == len(ids) and min(ids) > 0, "balance ids are not all different")
     trade_detail = [b["d"] for b in lines["balances"] if b["b"] in ("trade", "fee")]
     check(trade_detail and all(set(d) == {"mi", "m", "o", "tr"} for d in trade_detail), "detail of a trade")
 

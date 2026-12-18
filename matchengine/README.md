@@ -131,6 +131,7 @@ The `orders` file records only orders that had trades. It records each one once,
 
 | Field | Full name | Meaning |
 |------|------|------|
+| `i` | id | Balance id: given in order by the engine, never twice |
 | `t`, `u` | time, user | Time, user |
 | `ai`, `a` | asset_id, asset | Asset |
 | `b` | business | Business: the business name from `asset.update` (such as `deposit`), or `trade` or `fee` from a trade |

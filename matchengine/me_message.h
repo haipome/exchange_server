@@ -17,6 +17,11 @@
 
 # include "me_order.h"
 
+/* the last balance id given: the writers take the next ones, atomically,
+ * when they make a line of the balance history (message_balance). Saved
+ * with the counters of order and trade ids, see me_binlog.h */
+extern uint64_t balance_id_last;
+
 int init_message(void);
 /* write what is queued and stop */
 void fini_message(void);
