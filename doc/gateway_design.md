@@ -190,7 +190,15 @@ It keeps nothing but the buckets, in memory: after a restart they are full again
 
 ---
 
-## 9. Errors
+## 9. Deployment
+
+Two servers are enough: the second is there to take over, not for load. Each runs an API gateway and a user limiter (and a web gateway); each is sized to carry all the traffic alone.
+
+- **Two limiters, M = 2:** a user goes to limiter `user_id % 2`, and when one server is down all users go to the other (section 6.1).
+- **On the same server, a Unix socket; to the other, TCP.** A limiter listens on both: a unix bind for the gateway of its server and a tcp bind for the other one (an `rpc_svr` takes several binds). A gateway's pool to the limiter of its own server uses the unix address, its pool to the other the tcp one: half of the requests stay on their server, and skip the TCP/IP stack of the loopback (about 30% to 40% faster for small requests in public tests of databases; not measured here).
+- The same for the services on the server, if any: a unix bind for the programs beside them.
+
+## 10. Errors
 
 | Where | HTTP | JSON-RPC error | When |
 |---|---|---|---|
@@ -208,7 +216,7 @@ Error 9 (too many requests) is new, in `utils/ut_define.h`.
 
 ---
 
-## 10. To be decided
+## 11. To be decided
 
 - The sizes of the buckets, by tier, and the weights of the methods.
 - `recv_window`, and whether a request also carries a nonce, to refuse one sent twice within the window.
