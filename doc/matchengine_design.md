@@ -630,7 +630,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 - Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and writes the files.
 - Output is never lost: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
 - Three kinds of files, one JSON object per line, split by hour, kept for `message_keep_days` days:
-  - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded.
+  - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded. Section 15 has an idea to record them for most users.
   - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
   - `balances`: balance history, recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
 - For balance history caused by trades, the output thread produces the `detail` text (market, order id, trade id); it is not formatted inside the market lock.
@@ -692,3 +692,29 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 - Write the log buffers to file, write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
 - asnw worker threads do not block these signals, so the handler runs on the crashing thread.
 - Records not yet written to the binlog are lost, but none of their requests has been replied to, and their output events have not been sent either: a reply that says success is never lost (section 9.5).
+
+---
+
+## 15. Ideas, not implemented
+
+Written down to be worked out later; nothing here is decided.
+
+**Recently finished orders.** An order leaves the book when it is filled or cancelled, and reaches the history database a fraction of a second later, or seconds when the database is slow. In between it is found nowhere, and a program that polls the state of its order by id takes it for lost. The engine could keep the orders that finished in the last few seconds:
+
+- by market, like the book: kept by the writer of the market, under its lock, with a dict by order id and a queue by the time they finished; no global table;
+- every finished order, filled or not, in a compact form of the fields a query returns;
+- for a time window well above the delay of the history database (10 s, say), with a cap on the count, so that memory stays bounded at the highest rates;
+- not in the binlog or the snapshots: after a restart the history database has them shortly;
+- `order.detail` looks in the book first, then here.
+
+**Orders that end without a fill, recorded for most users.** Today they are never recorded (section 11). Most of them come from programs that place and cancel many orders and trade few of them; for other users they are few, and worth keeping. The engine could decide by itself, with no list kept by hand:
+
+- for each user, count the orders that finished and those of them that had a fill, whatever is recorded, so that the ratio can still be seen once the user's unfilled orders are no longer recorded;
+- record the unfilled orders of a user unless the user finishes many orders and few of them have a fill; with a margin between the two thresholds, so that a user does not switch back and forth;
+- the recently finished orders keep every order either way;
+- the front end and the API documents say that unfilled orders of such users are not kept.
+
+The rule (window, thresholds) is to be decided.
+
+**A sequence number in every output event.** Each event of the output comes from one binlog record. With the sequence number of that record, every row written to the history database has a unique key, balance history included, which has no id of its own today. The history writer can then insert with `INSERT IGNORE`, move its read position only after the database has the rows, and read a part twice without writing it twice.
+
