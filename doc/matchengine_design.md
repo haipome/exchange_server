@@ -716,5 +716,5 @@ Written down to be worked out later; nothing here is decided.
 
 The rule (window, thresholds) is to be decided.
 
-**A sequence number in every output event.** Each event of the output comes from one binlog record. With the sequence number of that record, every row written to the history database has a unique key, balance history included, which has no id of its own today. The history writer can then insert with `INSERT IGNORE`, move its read position only after the database has the rows, and read a part twice without writing it twice.
+**A unique key in every output event.** The history database needs a unique key for every row, and balance history has no id of its own today. Each event comes from a binlog record: an order or a trade from the record of its order, a balance change from the balance record of its user and asset. But one balance record can stand for several events: within one lock of a user, the changes of one asset (the money of a trade and its fee) go to the binlog once, as one record (`flush_dirty` in `me_balance.c`). So an event carries the sequence number of its record and its place among the events of that record: (seq, n). With that key the history writer can insert with `INSERT IGNORE`, move its read position only after the database has the rows, and read a part twice without writing it twice.
 
