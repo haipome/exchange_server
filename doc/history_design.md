@@ -47,7 +47,7 @@ The engine writes its events to local files (`orders`, `trades`, `balances`, see
 
 1. **Every query names a user.** The data is split by user, and every index begins with `user_id`.
 2. **The primary key is (user_id, an id of the business).** InnoDB keeps a table in the order of its primary key, so the rows of a user lie together: a page of a query is a short scan of the primary key, the oldest rows of a user are one range to delete (section 7), and a row written twice is passed over (section 6.1).
-3. **Rows are ordered by their id, not by time.** Order ids, trade ids and binlog sequence numbers grow with time, so newest first is the id descending, and most queries need no index on time.
+3. **Rows are ordered by their id, not by time.** Order ids, trade ids and balance ids grow with time, so newest first is the id descending, and most queries need no index on time.
 4. **Pages by cursor.** The next page is `id < the last id of the page before`, not `LIMIT offset, n`: a deep page costs what the first does.
 5. **Ids, not names.** Markets and assets are stored by id, as the engine knows them: renaming one changes nothing here.
 6. **One type for amounts: `DECIMAL(38,18)`.** The engine's numbers have at most 18 decimals, so any value of any asset fits, and a change of precision needs no change of the tables. Times are `BIGINT`, microseconds since the epoch, UTC.
@@ -117,22 +117,21 @@ CREATE TABLE deal_history (
 ```sql
 CREATE TABLE balance_history (
     user_id    INT UNSIGNED     NOT NULL,
-    seq        BIGINT UNSIGNED  NOT NULL,   -- the binlog record of the change
-    n          TINYINT UNSIGNED NOT NULL,   -- the place of the event among those of the record
+    balance_id BIGINT UNSIGNED  NOT NULL,   -- from the engine
     asset_id   INT UNSIGNED     NOT NULL,
     business   VARCHAR(30) CHARACTER SET ascii NOT NULL,
     time       BIGINT UNSIGNED  NOT NULL,
     `change`   DECIMAL(38,18)   NOT NULL,
     balance    DECIMAL(38,18)   NOT NULL,
     detail     VARCHAR(1024)    NOT NULL,
-    PRIMARY KEY (user_id, seq, n),
-    KEY idx_user_asset    (user_id, asset_id, seq),
-    KEY idx_user_business (user_id, business, seq)
+    PRIMARY KEY (user_id, balance_id),
+    KEY idx_user_asset    (user_id, asset_id, balance_id),
+    KEY idx_user_business (user_id, business, balance_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
-A balance event has no id of its own in the output today, and one binlog record can stand for several events (the money of a trade and its fee, in one lock of the user): the engine has to give each event its (seq, n) (`doc/matchengine_design.md`, section 15). The key comes from the engine, not from the writer (a Kafka offset) or from the bridge (a line of a file): an offset changes when a part is sent again, and the same event would then come with another key.
+A balance event has no id of its own in the output today: the engine has to give each one an id from a global counter, as it does for orders and trades (`doc/matchengine_design.md`, section 15). The id comes from the engine, not from the writer (a Kafka offset) or from the bridge (a line of a file): an offset changes when a part is sent again, and the same event would then come with another key.
 
 ### 4.4 Time to id
 
@@ -232,7 +231,7 @@ The cleaner runs on the primaries, slowly, all the time, a user after the other.
 
 ## 8. What the engine has to give
 
-- **A unique key for each balance event:** (seq, n), section 4.3.
+- **An id for each balance event:** `balance_id`, from a global counter, section 4.3.
 - Order and trade events carry their ids already, which are the keys of their rows.
 - Markets and assets are in the output by id already.
 
