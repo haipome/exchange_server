@@ -31,7 +31,7 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 ## 2. Overall structure
 
 ```
-matching engine ── orders, trades, balances ──▶ Kafka ──▶ history writer ──▶ MySQL, N databases, by user
+matching engine ── orders, trades, balances ──▶ Kafka ──▶ history writer ──▶ MySQL, one primary
                                                                │
                                                                └── trades ──▶ columnar database (statistics, archive)
 
@@ -56,9 +56,9 @@ The engine writes its events to local files (`orders`, `trades`, `balances`, see
 
 ## 4. Tables
 
-**Databases.** A user's rows are in database `(user_id / 100) % N`. Not `user_id % N`: with that, the users of a database would share their remainder by 100 with few others (with N = 4, database 0 would have only the users whose `user_id % 100` is a multiple of 4), and use a quarter of the partitions below.
+**One database.** All the history is in one MySQL primary, with replicas for the readers. One primary takes the history of thousands of trades a second: a trade is two rows of `deal_history`, a few of `balance_history` and, when an order ends, one of `order_history`, in batches of many rows a statement (estimate). Several databases are left for when one is not enough (section 10).
 
-**Partitions.** In a database each table is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
+**Partitions.** Each table is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
 
 ### 4.1 Finished orders
 
@@ -145,7 +145,7 @@ CREATE TABLE id_by_minute (
 ) ENGINE=InnoDB;
 ```
 
-One small table, in a database of its own, that the writer adds a row to every minute and the readers keep in memory. It turns a range of time into a range of ids (section 5.2).
+One small table that the writer adds a row to every minute and the readers keep in memory. It turns a range of time into a range of ids (section 5.2).
 
 ---
 
@@ -175,7 +175,7 @@ No index on time is needed for this.
 
 ### 5.3 Readers
 
-- Threads of a `nw_job`, each with a connection to every database; a query goes to the database of its user.
+- Threads of a `nw_job`, each with a connection to a replica.
 - They read the replicas: a row is there a moment later than on the primary, as the history is a moment behind the engine anyway.
 - A reply carries the cursor of the next page: the last id of the page.
 
@@ -185,7 +185,7 @@ No index on time is needed for this.
 
 ### 6.1 Batches
 
-- Events are read from Kafka, and put into one multi-row `INSERT IGNORE` for each table, of each database. A statement goes to a `nw_job` thread of its database when it reaches 1 MB, or every 0.5 s.
+- Events are read from Kafka, and put into one multi-row `INSERT IGNORE` for each table. A statement goes to a `nw_job` thread when it reaches 1 MB, or every 0.5 s.
 - **`INSERT IGNORE`:** a row already there (same primary key) is passed over, and the other rows of the statement are written. So reading an event twice writes it once.
 - Trades also go, in batches, to the columnar database.
 
@@ -196,7 +196,7 @@ The writer saves the Kafka offset it has read to (in Redis, or in the database) 
 ### 6.3 Failures and back pressure
 
 - A statement that fails for a lost connection is sent again after reconnecting; one that fails otherwise is retried after a pause, and logged. It is never dropped: the offset can't move past it.
-- When the statements waiting for a database pass a limit, the writer stops reading Kafka, and goes on once every queue is below the limit again.
+- When the statements waiting pass a limit, the writer stops reading Kafka, and goes on once every queue is below the limit again.
 
 ### 6.4 Indexes and writing
 
@@ -271,4 +271,4 @@ A team that runs PostgreSQL already, and not MySQL, may still find it the better
 
 - `keep_rows` and `keep_days`, for each table.
 - Whether the orders that end without a fill are recorded, and for which users (`doc/matchengine_design.md`, section 15).
-- N, the number of databases, and how users move when it grows.
+- When one database is not enough: users can be split over several by groups of whole partitions (partitions 0 to 49 on one, 50 to 99 on the other, say), so that a partition moves as a whole, and the database of a user is still found from `user_id % 100`.
