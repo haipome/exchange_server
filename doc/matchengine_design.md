@@ -33,7 +33,7 @@ The engine works under the conditions of a crypto exchange. They decide much of 
 - Stop orders, call auctions, order amendment, client_id, batch cancel, and order options such as IOC, FOK and post-only. The place-order command reserves an `option` parameter.
 - Paying fees with a platform token, rebates (fee rates cannot be negative).
 - Adding or removing assets and markets at runtime (requires a restart). At runtime, markets can only be suspended and resumed.
-- MySQL, Kafka, Redis, metrics reporting.
+- Databases, Kafka, Redis, metrics reporting.
 
 ---
 
@@ -716,5 +716,5 @@ Written down to be worked out later; nothing here is decided.
 
 The rule (window, thresholds) is to be decided.
 
-**A unique key in every output event.** The history database needs a unique key for every row, and balance history has no id of its own today. Each event comes from a binlog record: an order or a trade from the record of its order, a balance change from the balance record of its user and asset. But one balance record can stand for several events: within one lock of a user, the changes of one asset (the money of a trade and its fee) go to the binlog once, as one record (`flush_dirty` in `me_balance.c`). So an event carries the sequence number of its record and its place among the events of that record: (seq, n). With that key the history writer can insert with `INSERT IGNORE`, move its read position only after the database has the rows, and read a part twice without writing it twice.
+**A unique key in every output event.** The history database needs a unique key for every row, and balance history has no id of its own today. Each event comes from a binlog record: an order or a trade from the record of its order, a balance change from the balance record of its user and asset. But one balance record can stand for several events: within one lock of a user, the changes of one asset (the money of a trade and its fee) go to the binlog once, as one record (`flush_dirty` in `me_balance.c`). So an event carries the sequence number of its record and its place among the events of that record: (seq, n). With that key the history writer can insert and pass over the rows already there (`ON CONFLICT DO NOTHING`), move its read position only after the database has the rows, and read a part twice without writing it twice.
 
