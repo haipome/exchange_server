@@ -180,6 +180,32 @@ doc/           Design documents
 
 For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_design.md). The design draft of the WebSocket push service is in [`doc/websocket_design.md`](doc/websocket_design.md); it is not implemented yet.
 
+## How the architecture got here
+
+This is the third generation of one engine. Each was enough for its time:
+
+| Generation | Throughput | Threads | Libraries |
+|------|------|------|------|
+| [viabtc_exchange_server](https://github.com/viabtc/viabtc_exchange_server) (open source) | 20,000 to 30,000 requests/s | One thread runs every request | Mature ones: jansson, mpdecimal, MySQL, Kafka |
+| The CoinEx matching engine | 200,000 to 300,000 requests/s | IO, writer and reader threads sharing memory under locks | The same |
+| This demo | Millions (see the top of this file) | The same skeleton, a writer for each market, no global lock | Its own: [hijson](https://github.com/haipome/hijson), [sdec](https://github.com/haipome/sdec), `ut_rwlock`; jemalloc |
+
+- **viabtc:** mature libraries kept the risk where it was known, and 20,000 requests/s was far more than the traffic of the time, with no slowdown at the peaks of the market. With one thread the execution is deterministic, so its log could record the requests and replay them.
+- **CoinEx:** the framework changed, not the libraries: requests ran on several threads at once, about ten times as fast, which met the needs of production. With several threads the order of execution can't be replayed, so the binlog records results instead.
+- **This demo:** an experiment on the limit, after the requirements had become clear (the precision of each asset, the limits of an order and a balance), and once writing and testing a library of one's own had become cheap.
+
+What contributed most to the last step, in order. This is a judgment from the code and from profiles, not a measurement of each change on its own:
+
+1. **The libraries: hijson and sdec.** jansson builds a tree of the JSON before it writes it, and mpdecimal allocates memory for its operations. hijson writes the text directly, and sdec computes on an int64, so most of the allocations leave the hot path, and many cache misses with them.
+2. **JSON out of the writers.** A writer only hands raw values to the IO thread of the connection, which builds the reply. The writer, the limit of a market, does less, and holds the market lock for less time.
+3. **A writer for each market.** One writer changes a market, so no other writer contends for its lock, and its order book stays in the cache of one core.
+4. **Nothing global that every writer writes.** Orders are kept by market only: there is no global table of orders by id and no global list of the orders of a user, and a cancel names its market. The one global index, the markets where a user has orders, changes only when the first order of a user enters a market or the last one leaves.
+5. **Locks and memory allocation.** `ut_rwlock` spins before it sleeps, `dict_mt` waits for an entry without holding the table, and jemalloc keeps a free of memory from another thread in a cache of the freeing thread, where glibc takes the lock of the other thread's arena at once.
+
+Besides these, the global lock `binlog_global` is gone, which stopped all threads at every flush and snapshot (see the table below). It counts less for the average throughput than for the tail of the latency.
+
+Items 1, 2 and 5 make one writer faster; items 3 and 4 let the throughput grow with the number of writers.
+
 ## Differences from the CoinEx matching engine
 
 The architecture of this demo comes from the CoinEx matching engine. The skeleton is the same: several IO threads, several writer threads and several reader threads sharing memory under locks; the binlog records the results of state changes, and each writer first writes to its own buffer; snapshots are taken with fork; the lock hierarchy rules are also the same. The table below lists only framework differences, not business logic (order types, stop orders, and so on). The CoinEx side follows its internal design notes.
