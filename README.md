@@ -123,7 +123,7 @@ Commands:
 - Margin, futures, options;
 - Hot primary/standby failover (it is a single machine now, and recovers by restarting);
 - Output to message queues such as Kafka;
-- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), the history of users (a design draft: [`doc/history_design.md`](doc/history_design.md)), gateway, authentication;
+- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), the history of users (a design draft: [`doc/history_design.md`](doc/history_design.md)), gateways, authentication and limits (a design draft: [`doc/gateway_design.md`](doc/gateway_design.md));
 - Monitoring metrics, reconciliation tools.
 
 ## Quick start
@@ -178,7 +178,7 @@ doc/           Design documents
 - **Depth:** the depth thread builds a read-only snapshot of each market every 200 ms (configurable), only if the order book changed, with the markets staggered in time, and then notifies downstream, which pulls it. Queries read the snapshot without the market lock, so within one interval all of them, at any precision, see the same book.
 - **Error handling:** if writing the binlog to disk fails, the engine enters a read-only state and refuses every request that would change state, so a restart can recover the state from before the error. If reading a directory fails, the engine refuses to start rather than start from an empty state.
 
-For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_design.md). The design drafts of the WebSocket push service, the K-line service and the history service are in [`doc/websocket_design.md`](doc/websocket_design.md), [`doc/kline_design.md`](doc/kline_design.md) and [`doc/history_design.md`](doc/history_design.md); they are not implemented yet.
+For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_design.md). The design drafts of the WebSocket push service, the K-line service, the history service and the gateways are in [`doc/websocket_design.md`](doc/websocket_design.md), [`doc/kline_design.md`](doc/kline_design.md), [`doc/history_design.md`](doc/history_design.md) and [`doc/gateway_design.md`](doc/gateway_design.md); they are not implemented yet.
 
 ## How the architecture got here
 
