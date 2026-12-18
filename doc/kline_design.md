@@ -16,7 +16,7 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 **In scope**
 
 - Bars of every market: open, high, low, close, volume, value and number of trades.
-- Intervals: 1s; 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h; 1d, 1w and 1M, in UTC and in UTC+8.
+- Intervals: 1s; 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h; 1d, 1w and 1M in any time zone.
 - Queries of a range of bars, the last bar included, with the id of the last trade that is counted in them (`last_id`).
 - History for as long as the database keeps it.
 
@@ -24,7 +24,6 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 
 - Pushing bars: clients build the last bar from the trades (section 7).
 - 24-hour statistics (the ticker), index prices, aggregates over several markets.
-- Daily, weekly and monthly bars in other time zones than UTC and UTC+8; they can be added from the 1h bars (section 3.2).
 
 ---
 
@@ -61,7 +60,7 @@ The matching engine writes its trades to local files (`trades`, see `matchengine
 
 Numbers are int64 fixed-point (`sdec`) with the precision of the market, as in the engine. The sums `v` and `m` are kept as `__int128`: an order is limited to 10^18 at the precision of its asset, but the value of a month of a busy market is not (10^18 is 10 billion at precision 8). They are written as decimal strings.
 
-A bar exists only if its market had trades in it. A gap is filled when bars are read (section 6.2).
+A bar exists only if its market had trades in it. A gap is filled when bars are read (section 6.1).
 
 ### 3.2 Stored and derived intervals
 
@@ -71,12 +70,21 @@ The writer stores a few intervals, the readers derive the others from them:
 |---|---|
 | 1s | — |
 | 1m | 3m, 5m |
-| 15m | 30m |
-| 1h | 2h, 4h, 6h, 12h; 1d, 1w, 1M of other time zones (not offered yet) |
+| 15m | 30m; 1d, 1w, 1M of a time zone whose boundaries are not on whole hours |
+| 1h | 2h, 4h, 6h, 12h; 1d, 1w, 1M of any other time zone |
 | 1d UTC | 1w UTC (weeks begin on Monday), 1M UTC (calendar months) |
-| 1d UTC+8 | 1w UTC+8, 1M UTC+8 |
 
-A day of UTC+8 can't be made of days of UTC, and 8 is not a multiple of 6: so the days of each time zone are stored on their own. Every stored interval is updated by every trade (section 4.2): it costs a few comparisons and additions each, and the readers merge few bars.
+Every stored interval is updated by every trade (section 4.2): it costs a few comparisons and additions each, and the readers merge few bars.
+
+### 3.3 Time zones
+
+A query of 1d, 1w or 1M names a time zone (`tz`): an IANA name (`Asia/Shanghai`, `America/New_York`) or a fixed offset (`+08:00`), UTC if none. A day begins at midnight there, a week on Monday, a month on the 1st; the boundaries come from the time zone database, so with daylight saving time a day can be 23 or 25 hours long.
+
+- **UTC:** the stored 1d bars.
+- **Boundaries on whole hours** (most time zones, and their daylight saving changes): merged from the 1h bars, 24 for a day, about 720 for a month.
+- **Others** (`+05:30`, `+05:45`, `+12:45`, a change of 30 minutes): merged from the 15m bars. Every offset in use today is a multiple of 15 minutes.
+
+A merged bar of a closed day, week or month never changes: a reader caches it by (market, time zone, interval, start), so each is merged once (section 6.2). For the time zones most clients use, the writer can also store 1d bars itself, as for UTC, listed in `day_zones` (`Asia/Shanghai`, say): each costs one more bar for every trade, and saves the readers the first merge.
 
 ---
 
@@ -142,7 +150,7 @@ Redis keeps each stored interval for a limited time (section 8). The writer keep
 | Main | Reads the trades (Kafka), updates the bars, runs the flush timer and writes to Redis |
 | `nw_job` thread | Writes the closed bars to the columnar database |
 
-One thread for the trades is enough: a trade updates six bars, with additions and comparisons on integers. Tens of thousands to hundreds of thousands of trades a second fit in one core (estimate).
+One thread for the trades is enough: a trade updates five bars, and one more for each of `day_zones`, with additions and comparisons on integers. Tens of thousands to hundreds of thousands of trades a second fit in one core (estimate).
 
 ---
 
@@ -150,9 +158,9 @@ One thread for the trades is enough: a trade updates six bars, with additions an
 
 ### 6.1 A query
 
-`kline.query(market, interval, start, end, limit)`:
+`kline.query(market, interval, start, end, limit, tz)`, `tz` for 1d, 1w and 1M only:
 
-1. Pick the stored interval it is derived from (section 3.2).
+1. Pick the stored interval it is derived from (sections 3.2 and 3.3).
 2. Read the bars of the range, and one bar more before it to fill a gap at the start: from Redis while the range is within what Redis keeps, from the database otherwise. With them, read `last_id` in the same call (the same slot), so that the two agree.
 3. Merge them into the bars of the interval asked for, and fill each gap with a bar of no trades: open = high = low = close = the close of the bar before, `v` = `m` = `n` = 0. A gap before the first trade of the market stays empty.
 4. Reply with the bars and `last_id`.
@@ -187,11 +195,11 @@ Redis keeps (estimate, to be set by use):
 | 1m | 7 days | up to 10 million |
 | 15m | 90 days | 8.6 million |
 | 1h | 1 year | 8.8 million |
-| 1d (two time zones) | for ever | 0.7 million a year |
+| 1d UTC, and of each of `day_zones` | for ever | 0.37 million a year each |
 
 At about 100 bytes a bar in a Redis hash, that is a few GB (estimate). Bars of no trade are not stored, and most markets are quiet most of the time.
 
-The database: 1m bars of 1000 markets are 1.44 million a day, about 33 GB a year at 64 bytes a bar before compression (estimate).
+The database keeps the 15m and 1h bars for ever, as the days, weeks and months of any time zone are merged from them: 35 million and 8.8 million bars a year for 1000 markets. With the 1m bars, 1.44 million a day, that is about 36 GB a year at 64 bytes a bar before compression (estimate).
 
 ---
 
@@ -200,3 +208,4 @@ The database: 1m bars of 1000 markets are 1.44 million a day, about 33 GB a year
 - The 1s interval: whether it is worth its size, or only kept for a few markets.
 - Where the trades are archived for making bars again: the database, or object storage.
 - `flush_interval` and `close_delay`.
+- Which time zones go in `day_zones`.
