@@ -1,6 +1,6 @@
 # exchange_server: notes for coding agents
 
-A demo implementation of a spot matching engine (`matchengine/`), and the general-purpose libraries it uses: the network framework `asnw/` and the utility library `utils/`. The design is in `doc/matchengine_design.md` (a draft of the WebSocket push service is in `doc/websocket_design.md`), and usage is in `matchengine/README.md`. asnw has its own notes in `asnw/AGENTS.md`.
+A demo implementation of a spot matching engine (`matchengine/`), and the general-purpose libraries it uses: the network framework `asnw/` and the utility library `utils/`. The design is in `doc/matchengine_design.md` (drafts of the WebSocket push service and of the K-line service are in `doc/websocket_design.md` and `doc/kline_design.md`), and usage is in `matchengine/README.md`. asnw has its own notes in `asnw/AGENTS.md`.
 
 This repository is a demo: it keeps only the core features. Do not add anything that is not core.
 

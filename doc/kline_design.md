@@ -1,0 +1,202 @@
+# K-line service design (draft)
+
+K-lines (candlesticks) of every market, from the trades of the matching engine. It consists of two programs:
+
+- **kline writer:** one process. It reads the trades, keeps the bars of every market, and writes them to Redis and to a columnar database.
+- **kline reader:** any number of processes, with no state of their own. They answer queries from Redis, or from the database for older bars.
+
+There is no push of K-lines. A client gets the bars once from a query, and then keeps the last bar up to date itself, from the trades it already receives from the WebSocket service (section 7).
+
+Status: **in design, not implemented**. Numbers marked "estimate" have not been measured.
+
+---
+
+## 1. Scope
+
+**In scope**
+
+- Bars of every market: open, high, low, close, volume, value and number of trades.
+- Intervals: 1s; 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h; 1d, 1w and 1M, in UTC and in UTC+8.
+- Queries of a range of bars, the last bar included, with the id of the last trade that is counted in them (`last_id`).
+- History for as long as the database keeps it.
+
+**Out of scope**
+
+- Pushing bars: clients build the last bar from the trades (section 7).
+- 24-hour statistics (the ticker), index prices, aggregates over several markets.
+- Daily, weekly and monthly bars in other time zones than UTC and UTC+8; they can be added from the 1h bars (section 3.2).
+
+---
+
+## 2. Overall structure
+
+```
+matching engine ── trades ──▶ Kafka ──▶ kline writer (one thread: a trade updates the bars of its market)
+                                             │ bars and last_id, every flush_interval
+                                             ├──────────────────────────────▶ Redis (recent bars)
+                                             │ closed bars, in batches
+                                             └──────────────────────────────▶ columnar database (history)
+
+clients ◀── bars and last_id ── gateway ◀── kline readers (no state) ◀── Redis, and the database for older bars
+clients ◀── trades ──────────── WebSocket service (doc/websocket_design.md)
+```
+
+The matching engine writes its trades to local files (`trades`, see `matchengine/README.md`). As for the WebSocket service, a bridge forwards them to Kafka, or the engine gets a Kafka output.
+
+**The trades are the only source.** The bars are derived from them, and can be made again from them at any time: after a bug, for a new interval, or on a new machine. So the trades must be kept for as long as the bars may have to be made again; the output files of the engine are kept for `message_keep_days` only.
+
+---
+
+## 3. Data
+
+### 3.1 A bar
+
+| Field | Meaning |
+|---|---|
+| `t` | Start of the bar, in seconds since the epoch |
+| `o`, `h`, `l`, `c` | Open, high, low, close: prices, with the `price_prec` of the market |
+| `v` | Volume: the sum of the trade amounts, in the stock |
+| `m` | Value: the sum of the trade values, in the money |
+| `n` | Number of trades |
+
+Numbers are int64 fixed-point (`sdec`) with the precision of the market, as in the engine. The sums `v` and `m` are kept as `__int128`: an order is limited to 10^18 at the precision of its asset, but the value of a month of a busy market is not (10^18 is 10 billion at precision 8). They are written as decimal strings.
+
+A bar exists only if its market had trades in it. A gap is filled when bars are read (section 6.2).
+
+### 3.2 Stored and derived intervals
+
+The writer stores a few intervals, the readers derive the others from them:
+
+| Stored | Derived from it when read |
+|---|---|
+| 1s | — |
+| 1m | 3m, 5m |
+| 15m | 30m |
+| 1h | 2h, 4h, 6h, 12h; 1d, 1w, 1M of other time zones (not offered yet) |
+| 1d UTC | 1w UTC (weeks begin on Monday), 1M UTC (calendar months) |
+| 1d UTC+8 | 1w UTC+8, 1M UTC+8 |
+
+A day of UTC+8 can't be made of days of UTC, and 8 is not a multiple of 6: so the days of each time zone are stored on their own. Every stored interval is updated by every trade (section 4.2): it costs a few comparisons and additions each, and the readers merge few bars.
+
+---
+
+## 4. The writer
+
+### 4.1 The order of the trades, and `last_id`
+
+Trade ids come from one counter of the engine, shared by its writer threads. **Within a market they increase**: a market has one writer thread, which makes its trades one after the other, and the output keeps their order. **Across markets they do not**: two writer threads interleave in the output. So the writer keeps, for each market, the id of the last trade it has counted, `last_id`, and counts a trade only if its id is greater than the `last_id` of its market. This makes reading a trade twice harmless: after a restart, or when the input is read again from an earlier place.
+
+### 4.2 A trade
+
+1. If its id is not greater than the `last_id` of its market, skip it.
+2. For each stored interval: find the bar of the trade's time, start it if there is none (open = high = low = close = the price), and add the trade: high and low, close, `v`, `m`, `n`.
+3. Set `last_id` of the market to the trade's id, and mark the changed bars as dirty.
+
+Trade times come from the clock of the engine, which can step back a little (an NTP correction). A trade whose time falls before the start of the last bar of its market goes into that last bar, so that a bar never changes once a later one has started.
+
+### 4.3 Writing to Redis
+
+Every `flush_interval` (1 s, say), for each market with dirty bars, the writer runs one Lua script with:
+
+- the dirty bars, by stored interval;
+- the `last_id` of the market.
+
+The keys of a market share a hash tag, so they are in one slot of a Redis Cluster, and one script can change them all at once:
+
+```
+k:{<market id>}:last_id          the id of the last trade counted
+k:{<market id>}:1m               hash: start of the bar -> the bar
+k:{<market id>}:15m ...
+```
+
+The script writes the bars and `last_id` only if the new `last_id` is greater than the stored one, and changes nothing otherwise. So the bars and `last_id` of a market are always written together: a reader never sees bars that count a trade beyond `last_id`, nor the other way round. And a writer that is behind can't overwrite one that is ahead: a standby writer, or two writers, can run at the same time (section 4.6).
+
+After the bars, the writer saves the place it has read the input to (the Kafka offset). It is only a place to start from: the place can be older than the bars, never ahead of them, and step 1 of section 4.2 skips what is counted already.
+
+### 4.4 The columnar database
+
+When a bar closes (a trade of a later bar comes, or its end has passed by `close_delay`), the writer adds it to a batch, and writes the batch to the database every few seconds, on a thread of its own (`nw_job`), not to hold up the trades.
+
+The table is keyed by (market, interval, start). A bar can be written twice, after a restart; it is the same bar then, and the database keeps one copy: a ReplacingMergeTree in ClickHouse, or a merge from a staging table in Redshift.
+
+### 4.5 Start
+
+1. Read the markets and their precisions (`market.list`).
+2. Read from Redis the `last_id` of each market and its last bars, as many as section 4.2 needs (the last bar of each stored interval).
+3. Read the input from the saved place, or from an earlier one; trades already counted are skipped.
+
+Redis keeps each stored interval for a limited time (section 8). The writer keeps in memory only the last bar of each stored interval of each market.
+
+### 4.6 Failures
+
+- **The writer stops:** bars stop changing, queries still answer, clients keep their last bar up to date from the trades. On restart it catches up from the saved place.
+- **A standby writer:** it reads the same trades and runs the same script. While the first writer is ahead, its writes change nothing; if the first one stops, its writes take over, with no switch and no double count.
+- **Bars made again:** clear the bars of a market (or all) and `last_id`, and read the trades again from the archive.
+
+---
+
+## 5. Threads of the writer
+
+| Thread | What it does |
+|---|---|
+| Main | Reads the trades (Kafka), updates the bars, runs the flush timer and writes to Redis |
+| `nw_job` thread | Writes the closed bars to the columnar database |
+
+One thread for the trades is enough: a trade updates six bars, with additions and comparisons on integers. Tens of thousands to hundreds of thousands of trades a second fit in one core (estimate).
+
+---
+
+## 6. The readers
+
+### 6.1 A query
+
+`kline.query(market, interval, start, end, limit)`:
+
+1. Pick the stored interval it is derived from (section 3.2).
+2. Read the bars of the range, and one bar more before it to fill a gap at the start: from Redis while the range is within what Redis keeps, from the database otherwise. With them, read `last_id` in the same call (the same slot), so that the two agree.
+3. Merge them into the bars of the interval asked for, and fill each gap with a bar of no trades: open = high = low = close = the close of the bar before, `v` = `m` = `n` = 0. A gap before the first trade of the market stays empty.
+4. Reply with the bars and `last_id`.
+
+### 6.2 Caching
+
+A closed bar never changes. A reader caches the closed bars it reads, and only the last bar of a query comes from Redis each time. The reply to a query whose range is closed can be cached by HTTP and a CDN.
+
+---
+
+## 7. Clients
+
+The client builds the last bar from the trades of the WebSocket service:
+
+1. Subscribe to the trades of the market, and keep them in a buffer.
+2. Query the bars. The reply carries `last_id`.
+3. Drop the buffered trades with an id not greater than `last_id`, and add the others to the bars, as the writer does (section 4.2); then keep adding the trades as they come.
+4. When the time of the server passes the end of the last bar with no trade, start a bar of no trades. Bars begin by the time of the server, not of the client: the client keeps the offset between the two.
+5. After a reconnect, query the last bars again and start over from step 1: trades missed while disconnected can't be added.
+
+This needs every trade in the trade channel. If the WebSocket service merges trades to send less, a merged message must carry the high, the low, the volume, the value and the count of what it merges, and the id of its last trade, not just the last trade.
+
+---
+
+## 8. Sizes
+
+Redis keeps (estimate, to be set by use):
+
+| Interval | Kept in Redis | Bars, 1000 markets |
+|---|---|---|
+| 1s | 6 hours | up to 21.6 million, fewer for quiet markets |
+| 1m | 7 days | up to 10 million |
+| 15m | 90 days | 8.6 million |
+| 1h | 1 year | 8.8 million |
+| 1d (two time zones) | for ever | 0.7 million a year |
+
+At about 100 bytes a bar in a Redis hash, that is a few GB (estimate). Bars of no trade are not stored, and most markets are quiet most of the time.
+
+The database: 1m bars of 1000 markets are 1.44 million a day, about 33 GB a year at 64 bytes a bar before compression (estimate).
+
+---
+
+## 9. To be decided
+
+- The 1s interval: whether it is worth its size, or only kept for a few markets.
+- Where the trades are archived for making bars again: the database, or object storage.
+- `flush_interval` and `close_delay`.
