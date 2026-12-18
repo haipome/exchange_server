@@ -132,7 +132,7 @@ CREATE TABLE balance_history (
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
-A balance event has no id of its own in the output today, and one binlog record can stand for several events (the money of a trade and its fee, in one lock of the user): the engine has to give each event its (seq, n) (`doc/matchengine_design.md`, section 15).
+A balance event has no id of its own in the output today, and one binlog record can stand for several events (the money of a trade and its fee, in one lock of the user): the engine has to give each event its (seq, n) (`doc/matchengine_design.md`, section 15). The key comes from the engine, not from the writer (a Kafka offset) or from the bridge (a line of a file): an offset changes when a part is sent again, and the same event would then come with another key.
 
 ### 4.4 Time to id
 
