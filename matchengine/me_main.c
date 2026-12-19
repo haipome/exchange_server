@@ -44,7 +44,8 @@ static nw_timer flush_timer;
 static nw_timer expire_timer;
 
 /* refuse changes while the binlog or the output is behind, see me_server.h.
- * Every flush tick, idle or not */
+ * Every flush tick, idle or not. The output: step 3 of the four at the top
+ * of me_message.c */
 static void check_load(void)
 {
     uint64_t given = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);

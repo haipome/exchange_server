@@ -13,12 +13,27 @@
  *                  is broken (message_broken), the counts of the cli
  *
  * Room: the producer never refuses a message for a full queue, as the
- * limits of librdkafka's queue are off (me_config.c sets them). What it
- * holds counts in message_queue_used with the queue of the thread, and
- * past MESSAGE_QUEUE_REFUSE_PCT of message_queue changes are refused at
- * the entry (check_load in me_main.c): the bytes of the output are bounded
- * there, before a request is taken, not by the producer. So a message is
- * never refused for room; one refused all the same breaks the output.
+ * limits of librdkafka's queue are off (me_config.c sets them). The bytes
+ * of the output are bounded at the entry instead, before a request is
+ * taken, in four steps on three threads:
+ *
+ *   1. the output's    store_stats, after each message given (send_message)
+ *                      and each told (on_delivered): the keys and values the
+ *                      producer holds, to kafka_bytes
+ *   2. any             message_queue_used: the bytes in the queue of this
+ *                      thread (nw_exe_pending) plus kafka_bytes
+ *   3. the main one    check_load (me_main.c), every binlog flush interval:
+ *                      past MESSAGE_QUEUE_REFUSE_PCT of message_queue, sets
+ *                      the flag of server_refuse_changes (me_server.c)
+ *   4. the IO ones     a change (order, cancel, asset.update) seen with the
+ *                      flag set is answered busy (ERR_SERVICE_BUSY); queries
+ *                      go on
+ *
+ * The events of the requests taken before the flag still come, and fit in
+ * the rest of message_queue, roughly: the text is longer than the events,
+ * so the output can pass it a little. So a message is never refused for
+ * room; one refused all the same breaks the output (message_broken, which
+ * the IO threads answer "service unavailable").
  *
  * Order: Kafka keeps the order of a partition, and the key picks the
  * partition. Trades go by market (the K-line service counts the trades of

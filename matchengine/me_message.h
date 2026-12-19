@@ -66,7 +66,9 @@ void message_discard(void);
 uint64_t message_dropped(void);
 
 /* bytes of the output not with Kafka yet, of message_queue: the queue of
- * the thread, and the keys and values the producer holds. Any thread */
+ * the thread, and the keys and values the producer holds. Any thread; the
+ * main one refuses changes by it (check_load in me_main.c, the steps at the
+ * top of me_message.c) */
 size_t message_queue_used(void);
 
 /* Kafka refused a message, or the producer had a fatal error: a message is
