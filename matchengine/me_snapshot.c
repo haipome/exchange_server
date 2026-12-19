@@ -1,14 +1,18 @@
 /*
  * Snapshots, see me_snapshot.h.
  *
- * A snapshot file, snapshot/<20 digits of the sequence number>.snap:
+ * A snapshot file, snapshot/<time>.snap, the time it was taken in UTC as
+ * YYYYMMDD-HHMMSS:
  *
  *   | "MESNAP01" | index u64 | items ... | 0 u8 | crc32 u32 of all before |
  *
- * an item is a binlog type (u8), the size of its payload (u32) and the
+ * index is the sequence number the snapshot is of: the order of the
+ * snapshots, and the binlog that follows one, are found from it, read
+ * from the head of the file, never from the name (a clock can go back).
+ * An item is a binlog type (u8), the size of its payload (u32) and the
  * payload as the binlog record of that type has it.
  *
- * Next to it, snapshot/<20 digits>.summary.json: the totals of each asset
+ * Next to it, snapshot/<time>.summary.json: the totals of each asset
  * over all users, for a reconciliation outside, a check that the frozen
  * balances are what the resting orders hold, and the book of each market
  * in figures. It goes with its snapshot when that one is removed.
@@ -31,6 +35,7 @@
 # include <stdbool.h>
 # include <errno.h>
 # include <fcntl.h>
+# include <time.h>
 # include <unistd.h>
 # include <dirent.h>
 # include <inttypes.h>
@@ -96,9 +101,12 @@ typedef struct snap_out {
     bool          overflow; /* a total does not fit in a dec_t: no summary */
 } snap_out;
 
+# define SNAP_NAME_SIZE 32          /* YYYYMMDD-HHMMSS, and room */
+
 /* a snapshot in the directory */
 typedef struct snap_file {
-    uint64_t index;
+    uint64_t index;                 /* from the head of the file; 0 if it can't be read */
+    char     name[SNAP_NAME_SIZE];  /* the time, without ".snap" */
     char     path[1400];
 } snap_file;
 
@@ -263,7 +271,7 @@ static int write_file(const char *tmp, const char *path, const char *data, size_
 
 /* the whole snapshot of index into its file, and the totals into
  * out->totals; 0 or -1 */
-static int write_snapshot(snap_out *out, uint64_t index)
+static int write_snapshot(snap_out *out, uint64_t index, const char *name)
 {
     out_buf *buf = &out->buf;
     if (out_reserve(buf, 64) < 0)
@@ -311,8 +319,8 @@ static int write_snapshot(snap_out *out, uint64_t index)
     buf->size += 4;
 
     char tmp[1400], path[1400];
-    snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".snap.tmp", snap_dir, index);
-    snprintf(path, sizeof(path), "%s/%020"PRIu64".snap", snap_dir, index);
+    snprintf(tmp, sizeof(tmp), "%s/%s.snap.tmp", snap_dir, name);
+    snprintf(path, sizeof(path), "%s/%s.snap", snap_dir, name);
     return write_file(tmp, path, buf->data, buf->size);
 }
 
@@ -389,7 +397,7 @@ static void summary_market(json_writer *w, const market_t *market, const market_
  *
  * 0 or -1
  */
-static int write_summary(const snap_out *out, uint64_t index, double snap_time)
+static int write_summary(const snap_out *out, uint64_t index, double snap_time, const char *name)
 {
     bool all_match = true;
     for (size_t i = 0; i < asset_count(); i++) {
@@ -426,16 +434,16 @@ static int write_summary(const snap_out *out, uint64_t index, double snap_time)
         return -1;
     }
     char tmp[1400], path[1400];
-    snprintf(tmp, sizeof(tmp), "%s/%020"PRIu64".summary.json.tmp", snap_dir, index);
-    snprintf(path, sizeof(path), "%s/%020"PRIu64".summary.json", snap_dir, index);
+    snprintf(tmp, sizeof(tmp), "%s/%s.summary.json.tmp", snap_dir, name);
+    snprintf(path, sizeof(path), "%s/%s.summary.json", snap_dir, name);
     int ret = write_file(tmp, path, text, size);
     json_writer_clear(&w);
     return ret;
 }
 
-/* all the child does, for the snapshot of index taken at snap_time; its
- * exit status, a CHILD_* */
-static int child_run(uint64_t index, double snap_time)
+/* all the child does, for the snapshot of index taken at snap_time, in
+ * the files of name; its exit status, a CHILD_* */
+static int child_run(uint64_t index, double snap_time, const char *name)
 {
     snap_out out;
     memset(&out, 0, sizeof(out));
@@ -459,11 +467,11 @@ static int child_run(uint64_t index, double snap_time)
         dec_make(&out.books[i].bid_frozen, 0, market->money->prec);
     }
 
-    if (write_snapshot(&out, index) < 0)
+    if (write_snapshot(&out, index, name) < 0)
         return CHILD_FAILED;
     if (out.overflow)
         return CHILD_NO_SUMMARY;
-    if (write_summary(&out, index, snap_time) < 0)
+    if (write_summary(&out, index, snap_time, name) < 0)
         return CHILD_NO_SUMMARY;
     for (size_t i = 0; i < asset_count(); i++) {
         if (!frozen_matches(&out.totals[i]))
@@ -488,10 +496,30 @@ uint64_t snapshot_barrier(void)
  * snapshots.
  */
 
+/* the name of a snapshot taken at time: YYYYMMDD-HHMMSS, in UTC */
+static void snapshot_name(double time, char *name, size_t size)
+{
+    time_t seconds = (time_t)time;
+    struct tm tm;
+    gmtime_r(&seconds, &tm);
+    strftime(name, size, "%Y%m%d-%H%M%S", &tm);
+}
+
 int snapshot_start(void)
 {
     if (child > 0) {
         log_error("snapshot: one is being written, by process %d", (int)child);
+        return -1;
+    }
+    /* the time of the loop: the same before the barrier as at the fork,
+     * as it stands still in a callback */
+    double snap_time = nw_loop_now();
+    char name[SNAP_NAME_SIZE];
+    snapshot_name(snap_time, name, sizeof(name));
+    char path[1400];
+    snprintf(path, sizeof(path), "%s/%s.snap", snap_dir, name);
+    if (access(path, F_OK) == 0) {
+        log_error("snapshot: %s is there already: one a second at most", path);
         return -1;
     }
     me_task t;
@@ -506,10 +534,9 @@ int snapshot_start(void)
     double start = current_timestamp();
     uint64_t index = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
     dlog_flush_all();
-    double snap_time = nw_loop_now();
     pid_t pid = fork();
     if (pid == 0)
-        _exit(child_run(index, snap_time));
+        _exit(child_run(index, snap_time, name));
     /* the writers hand their records up to index to the binlog: the file
      * that follows starts at index + 1 (binlog_snapshot_flush) */
     barrier_index = index;
@@ -521,8 +548,8 @@ int snapshot_start(void)
     }
     child = pid;
     child_index = index;
-    log_info("snapshot %"PRIu64": process %d writes it, the threads waited %.3f ms",
-            index, (int)pid, (current_timestamp() - start) * 1000);
+    log_info("snapshot %"PRIu64" (%s): process %d writes it, the threads waited %.3f ms",
+            index, name, (int)pid, (current_timestamp() - start) * 1000);
     return 0;
 }
 
@@ -537,8 +564,32 @@ static int snap_compare(const void *a, const void *b)
     return (x < y) - (x > y);   /* newest first */
 }
 
-/* the snapshots of the directory, newest first, into *files (to be
- * freed) and *count. -1 if they can't all be listed */
+/* the sequence number a snapshot file is of, from its head; 0 if the head
+ * can't be read (a damaged file: a restore tries it last, and fails) */
+static uint64_t read_snap_index(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        log_error("snapshot: open %s: %s", path, strerror(errno));
+        return 0;
+    }
+    char head[16];
+    ssize_t got = read(fd, head, sizeof(head));
+    close(fd);
+    if (got != (ssize_t)sizeof(head) || memcmp(head, SNAP_MAGIC, 8) != 0) {
+        log_error("snapshot: %s has no head that can be read", path);
+        return 0;
+    }
+    void *cursor = head + 8;
+    size_t left = 8;
+    uint64_t index;
+    unpack_uint64_le(&cursor, &left, &index);
+    return index;
+}
+
+/* the snapshots of the directory, newest first (by the sequence number of
+ * their head), into *files (to be freed) and *count. -1 if they can't all
+ * be listed */
 static int list_snapshots(snap_file **files, size_t *count)
 {
     *files = NULL;
@@ -558,11 +609,11 @@ static int list_snapshots(snap_file **files, size_t *count)
         struct dirent *ent = readdir(dir);
         if (ent == NULL)
             break;
-        uint64_t index;
-        char tail[8];
-        if (sscanf(ent->d_name, "%20"SCNu64"%7s", &index, tail) != 2)
+        /* <name>.snap, not .snap.tmp nor a summary */
+        size_t len = strlen(ent->d_name);
+        if (len <= 5 || len - 5 >= SNAP_NAME_SIZE)
             continue;
-        if (strcmp(tail, ".snap") != 0)
+        if (strcmp(ent->d_name + len - 5, ".snap") != 0)
             continue;
         if (*count == cap) {
             cap *= 2;
@@ -575,8 +626,11 @@ static int list_snapshots(snap_file **files, size_t *count)
             }
             list = more;
         }
-        list[*count].index = index;
-        snprintf(list[*count].path, sizeof(list[*count].path), "%s/%s", snap_dir, ent->d_name);
+        snap_file *file = &list[*count];
+        memcpy(file->name, ent->d_name, len - 5);
+        file->name[len - 5] = '\0';
+        snprintf(file->path, sizeof(file->path), "%s/%s", snap_dir, ent->d_name);
+        file->index = read_snap_index(file->path);
         (*count)++;
     }
     closedir(dir);
@@ -596,7 +650,7 @@ static void clean_old_snapshots(void)
         if (unlink(files[i].path) == 0)
             log_info("snapshot: %s removed", files[i].path);
         char summary[1400];
-        snprintf(summary, sizeof(summary), "%s/%020"PRIu64".summary.json", snap_dir, files[i].index);
+        snprintf(summary, sizeof(summary), "%s/%s.summary.json", snap_dir, files[i].name);
         unlink(summary);
     }
     size_t oldest = count < (size_t)settings.snapshot_keep ? count : (size_t)settings.snapshot_keep;

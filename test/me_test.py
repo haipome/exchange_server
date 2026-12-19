@@ -6,6 +6,7 @@ again and checks that the state came back.
 """
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -532,14 +533,25 @@ def binlog_range(path):
     return first, last
 
 
+def snap_index(path):
+    """the sequence number a snapshot file is of, from its head:
+    | "MESNAP01" | index u64 | ..."""
+    head = open(path, "rb").read(16)
+    check(head[:8] == b"MESNAP01", f"the head of {path}")
+    return struct.unpack_from("<Q", head, 8)[0]
+
+
 def check_snapshot_split(work):
     """the newest snapshot S goes on with the binlog file S + 1, and no file
-    has records on both sides of S"""
-    snaps = sorted(f for f in os.listdir(os.path.join(work, "data", "snapshot")) if f.endswith(".snap"))
+    has records on both sides of S; a snapshot is named by its time"""
+    snapdir = os.path.join(work, "data", "snapshot")
+    snaps = [f for f in os.listdir(snapdir) if f.endswith(".snap")]
     check(snaps, "a snapshot was written")
     if not snaps:
         return
-    s = int(snaps[-1][:20])
+    for f in snaps:
+        check(re.fullmatch(r"\d{8}-\d{6}\.snap", f) is not None, f"the name of a snapshot: {f}")
+    s = max(snap_index(os.path.join(snapdir, f)) for f in snaps)
     binlog = os.path.join(work, "data", "binlog")
     files = sorted(os.listdir(binlog))
     check(f"{s + 1:020d}.bin" in files, f"binlog file {s + 1} after snapshot {s}: {files}")
@@ -557,9 +569,11 @@ def check_summary(work, expected):
     snapdir = os.path.join(work, "data", "snapshot")
     path = None
     for _ in range(50):         # the child writes it after the snapshot
-        names = sorted(f for f in os.listdir(snapdir) if f.endswith(".summary.json"))
+        names = [f for f in os.listdir(snapdir) if f.endswith(".summary.json")]
         if names:
-            path = os.path.join(snapdir, names[-1])
+            # the newest: of the highest sequence number, not the last name
+            paths = [os.path.join(snapdir, f) for f in names]
+            path = max(paths, key=lambda p: json.load(open(p))["index"])
             break
         time.sleep(0.1)
     check(path is not None, "a summary was written")
@@ -588,8 +602,10 @@ def check_summary(work, expected):
             check(D(m["best_ask"]) > D(m["best_bid"]), f"{m['name']}: the book is not crossed")
     for name, a in by_name.items():
         check(held.get(name, 0) == D(a["order_frozen"]), f"{name}: the markets hold {held.get(name, 0)}")
-    snap = os.path.basename(path)[:20] + ".snap"
+    snap = os.path.basename(path)[:-len(".summary.json")] + ".snap"
     check(os.path.exists(os.path.join(snapdir, snap)), f"{snap} next to its summary")
+    if os.path.exists(os.path.join(snapdir, snap)):
+        check(snap_index(os.path.join(snapdir, snap)) == summary["index"], f"{snap} and its summary are of one index")
 
 
 def totals(c, users):
