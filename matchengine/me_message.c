@@ -307,9 +307,10 @@ static void on_delivered(as_kafka_reply *reply, void *privdata)
     }
 }
 
+/* the message of as_kafka starts with "kafka" already */
 static void on_kafka_error(const char *message)
 {
-    log_error("message: kafka: %s", message);
+    log_error("message: %s", message);
 }
 
 static void on_kafka_fatal(const char *message)

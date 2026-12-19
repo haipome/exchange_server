@@ -34,11 +34,20 @@ def check(cond, what):
         print("FAIL:", what)
 
 
+def kafka_client(**more):
+    """the settings of a client of the test: no log of librdkafka on stderr
+    (errors still come as exceptions), and not long to wait for a broker
+    that is not there"""
+    cfg = {"bootstrap.servers": KAFKA, "log_level": 0, "socket.connection.setup.timeout.ms": 5000}
+    cfg.update(more)
+    return cfg
+
+
 def kafka_read(topics, idle=3):
     """every message of topics, from the start, as (topic, key, value):
     read until none comes for idle seconds"""
     from confluent_kafka import Consumer, TopicPartition, OFFSET_BEGINNING
-    consumer = Consumer({"bootstrap.servers": KAFKA, "group.id": "me_test", "enable.auto.commit": False})
+    consumer = Consumer(kafka_client(**{"group.id": "me_test", "enable.auto.commit": False}))
     partitions = []
     for topic in topics:
         meta = consumer.list_topics(topic, timeout=10).topics[topic]
@@ -129,12 +138,17 @@ class Engine:
         if KAFKA == "off":
             return
         from confluent_kafka.admin import AdminClient
-        admin = AdminClient({"bootstrap.servers": KAFKA})
-        for future in admin.delete_topics(list(self.topics.values()), operation_timeout=30).values():
+        from confluent_kafka import KafkaException
+        admin = AdminClient(kafka_client())
+        futures = admin.delete_topics(list(self.topics.values()), operation_timeout=10, request_timeout=10)
+        for topic, future in futures.items():
             try:
                 future.result()
-            except Exception:
-                pass        # one that was never made
+            except KafkaException as e:
+                # one that was never made is fine; Kafka away is said, once
+                if e.args[0].name() != "UNKNOWN_TOPIC_OR_PART":
+                    print(f"topics not deleted: {e.args[0].str()}")
+                    return
 
     def cli(self, line):
         s = socket.create_connection(("127.0.0.1", CLI_PORT), timeout=5)
