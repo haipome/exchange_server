@@ -61,14 +61,16 @@ int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, b
  * The log, asnw's nw_log (nw_log.h): read into its nw_log_cfg, and the
  * levels apart, as nw_log keeps them for the whole process (nw_log_levels).
  *
+ * The keys are the fields of nw_log_cfg, and "levels" for nw_log_levels:
+ *
  *     "log": {
  *         "path": "/var/log/exchange/me",    file name without suffix, required
- *         "flag": "fatal, error, info",       levels, default "fatal, error"
- *         "shift": "day",                     size, min, hour or day (default)
- *         "max": 1000000000,                  bytes per file, default 1 G
- *         "num": 100,                         files kept by size, default 100
- *         "keep": 7,                          files kept by time: minutes, hours or days, default 7
- *         "buffer": 8388608,                  bytes of the buffer, default 0 (nw_log's 8 MB)
+ *         "levels": "fatal, error, info",     default "fatal, error"
+ *         "rotate": "day",                    size, minute, hour or day (default)
+ *         "max_file_size": 1000000000,        bytes, default 1 G
+ *         "max_file_count": 100,              default 100
+ *         "keep": 7,                          minutes, hours or days of files, default 7
+ *         "buffer_size": 0,                   bytes, 0 (default) for nw_log's 8 MB
  *         "thread_id": false                  the id of the thread after the time of a line
  *     }
  *

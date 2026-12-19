@@ -35,7 +35,7 @@ Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots, named by th
 
 ## Logs
 
-The log is asnw's `nw_log`: a thread that logs copies the line into a buffer, and a thread of the log writes the files every 10 ms. The `log` section of `config.json` is read into a `nw_log_cfg` (`ut_config.h` lists its keys: `path`, `flag`, `shift`, `max`, `num`, `keep`, `buffer`, `thread_id`). `log.flag` sets the levels (default `fatal, error, warn, info`); cli `log <levels>` changes them while running. What each level has:
+The log is asnw's `nw_log`: a thread that logs copies the line into a buffer, and a thread of the log writes the files every 10 ms. The `log` section of `config.json` is read into a `nw_log_cfg` with the names of its fields (`path`, `rotate`, `max_file_size`, `max_file_count`, `keep`, `buffer_size`, `thread_id`; see `ut_config.h`), and `levels`. `log.levels` sets the levels (default `fatal, error, warn, info`); cli `log <levels>` changes them while running. What each level has:
 
 | Level | What |
 |------|------|

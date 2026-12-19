@@ -92,8 +92,8 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 {
     "log": {
         "path": "/var/lib/matchengine/log/me",
-        "flag": "fatal, error, warn, info",
-        "shift": "day",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
         "keep": 7
     },
     "svr": {

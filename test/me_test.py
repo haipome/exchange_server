@@ -39,7 +39,7 @@ class Engine:
             shutil.copy(os.path.join(src, f), workdir)
         cfg = json.load(open(os.path.join(src, "config.json")))
         cfg["log"]["path"] = os.path.join(workdir, "log", "me")
-        cfg["log"]["flag"] = "fatal, error, warn, info"
+        cfg["log"]["levels"] = "fatal, error, warn, info"
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{PORT}"
         cfg["cli"]["bind"] = f"tcp@127.0.0.1:{CLI_PORT}"
         cfg["data_dir"] = os.path.join(workdir, "data")

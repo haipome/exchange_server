@@ -245,54 +245,54 @@ int load_cfg_log(const json_val *root, const char *key, nw_log_cfg *cfg, int *le
         return fail("%s: required, an object", key);
     in_section = key;
 
-    char *path = NULL, *flag = NULL, *shift = NULL;
-    int max, num, keep, buffer;
+    char *path = NULL, *level_names = NULL, *rotate = NULL;
+    int max_file_size, max_file_count, keep, buffer_size;
     bool thread_id;
     ERR_GOTO(read_cfg_str(node, "path", &path, true, NULL), bad);
-    ERR_GOTO(read_cfg_str(node, "flag", &flag, false, "fatal, error"), bad);
-    ERR_GOTO(read_cfg_str(node, "shift", &shift, false, "day"), bad);
-    ERR_GOTO(read_cfg_int(node, "max", &max, false, 1000 * 1000 * 1000), bad);
-    ERR_GOTO(read_cfg_int(node, "num", &num, false, 100), bad);
+    ERR_GOTO(read_cfg_str(node, "levels", &level_names, false, "fatal, error"), bad);
+    ERR_GOTO(read_cfg_str(node, "rotate", &rotate, false, "day"), bad);
+    ERR_GOTO(read_cfg_int(node, "max_file_size", &max_file_size, false, 1000 * 1000 * 1000), bad);
+    ERR_GOTO(read_cfg_int(node, "max_file_count", &max_file_count, false, 100), bad);
     ERR_GOTO(read_cfg_int(node, "keep", &keep, false, 7), bad);
-    ERR_GOTO(read_cfg_int(node, "buffer", &buffer, false, 0), bad);
+    ERR_GOTO(read_cfg_int(node, "buffer_size", &buffer_size, false, 0), bad);
     ERR_GOTO(read_cfg_bool(node, "thread_id", &thread_id, false, false), bad);
 
     memset(cfg, 0, sizeof(*cfg));
-    if (strcasecmp(shift, "size") == 0)
+    if (strcasecmp(rotate, "size") == 0)
         cfg->rotate = NW_LOG_ROTATE_BY_SIZE;
-    else if (strcasecmp(shift, "min") == 0)
+    else if (strcasecmp(rotate, "minute") == 0)
         cfg->rotate = NW_LOG_ROTATE_BY_MINUTE;
-    else if (strcasecmp(shift, "hour") == 0)
+    else if (strcasecmp(rotate, "hour") == 0)
         cfg->rotate = NW_LOG_ROTATE_BY_HOUR;
-    else if (strcasecmp(shift, "day") == 0)
+    else if (strcasecmp(rotate, "day") == 0)
         cfg->rotate = NW_LOG_ROTATE_BY_DAY;
     else {
-        fail("shift: \"%s\" is none of size, min, hour, day", shift);
+        fail("rotate: \"%s\" is none of size, minute, hour, day", rotate);
         goto bad;
     }
-    if (max < 0 || num < 0 || keep < 0) {
-        fail("max, num and keep: 0 or more");
+    if (max_file_size < 0 || max_file_count < 0 || keep < 0) {
+        fail("max_file_size, max_file_count and keep: 0 or more");
         goto bad;
     }
-    if (buffer != 0 && buffer < 64 * 1024) {
-        fail("buffer: 0 (the default) or at least 64 KB");
+    if (buffer_size != 0 && buffer_size < 64 * 1024) {
+        fail("buffer_size: 0 (the default) or at least 64 KB");
         goto bad;
     }
     cfg->path = path;
-    cfg->max_file_size = (size_t)max;
-    cfg->max_file_count = num;
+    cfg->max_file_size = (size_t)max_file_size;
+    cfg->max_file_count = max_file_count;
     cfg->keep = keep;
-    cfg->buffer_size = (size_t)buffer;
+    cfg->buffer_size = (size_t)buffer_size;
     cfg->thread_id = thread_id;
-    *levels = nw_log_parse_levels(flag);
-    free(flag);
-    free(shift);
+    *levels = nw_log_parse_levels(level_names);
+    free(level_names);
+    free(rotate);
     return leave(0);
 
 bad:
     free(path);
-    free(flag);
-    free(shift);
+    free(level_names);
+    free(rotate);
     return leave(-1);
 }
 

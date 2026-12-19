@@ -58,7 +58,7 @@ int main(void)
     char text[2048];
     snprintf(text, sizeof text,
         "{\n"
-        "  \"log\": { \"path\": \"%s\", \"flag\": \"fatal, error, info\", \"shift\": \"HOUR\", \"keep\": 3 },\n"
+        "  \"log\": { \"path\": \"%s\", \"levels\": \"fatal, error, info\", \"rotate\": \"HOUR\", \"keep\": 3 },\n"
         "  \"svr\": { \"bind\": [\"tcp@0.0.0.0:7316\", \"seqpacket@/tmp/me.sock\"], \"max_pkg_size\": 1048576,\n"
         "           \"heartbeat_timeout\": 3.5, \"thread_count\": 4, \"queue_limit\": 1000000, \"reuse_port\": true },\n"
         "  \"plain\": { \"bind\": \"udp@127.0.0.1:9000\", \"max_pkg_size\": 65536, \"idle_timeout\": 60 },\n"
@@ -121,7 +121,7 @@ int main(void)
     /* errors name the key */
     json_val *bad = parse("{ \"svr\": { \"bind\": \"tcp@1.2.3.4\", \"max_pkg_size\": 10 },"
                           "  \"c\": { \"addr\": [\"tcp@1.1.1.1:1\", \"udp@1.1.1.1:2\"], \"max_pkg_size\": 10 },"
-                          "  \"s2\": { \"bind\": \"tcp@1.2.3.4:5\" }, \"log\": { \"path\": \"x\", \"shift\": \"week\" } }");
+                          "  \"s2\": { \"bind\": \"tcp@1.2.3.4:5\" }, \"log\": { \"path\": \"x\", \"rotate\": \"week\" } }");
     CHECK(bad != NULL);
     rpc_svr_cfg b1; memset(&b1, 0, sizeof b1);
     CHECK(load_cfg_rpc_svr(bad, "svr", &b1) < 0); printf("  %s\n", last_error());
@@ -134,7 +134,7 @@ int main(void)
     b3.binds = NULL;
     nw_log_cfg b4; memset(&b4, 0, sizeof b4);
     int b4_levels = 0;
-    CHECK(load_cfg_log(bad, "log", &b4, &b4_levels) < 0 && strstr(last_error(), "log.shift") == last_error()); printf("  %s\n", last_error());
+    CHECK(load_cfg_log(bad, "log", &b4, &b4_levels) < 0 && strstr(last_error(), "log.rotate") == last_error()); printf("  %s\n", last_error());
     CHECK(load_cfg_svr(bad, "absent", &b3) < 0); printf("  %s\n", last_error());
     CHECK(parse("{ \"a\": 1,, }") == NULL); printf("  %s\n", last_error());
     CHECK(cfg_load_file("/nonexistent/x.json") == NULL); printf("  %s\n", last_error());
