@@ -27,7 +27,7 @@ bin/kafka-storage.sh format --standalone -t $(bin/kafka-storage.sh random-uuid) 
 bin/kafka-server-start.sh config/server.properties
 ```
 
-Create the topics, or let the broker create them (`auto.create.topics.enable`, on by default).
+Create the topics, or let the broker create them (`auto.create.topics.enable`, on by default). To run without Kafka, for tests and benchmarks, set `kafka.enable` to false: the engine makes its messages as usual, then drops them.
 
 Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` / `LimitNOFILE=` for the core and file limits. `SIGTERM` stops it in order: it stops accepting requests, finishes the requests in the queues, writes the last round of binlog, then exits.
 
@@ -178,7 +178,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 ## Tests
 
-The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`) that creates topics, and `pip install confluent-kafka`. Each run writes to topics of its own, `me_test.<pid>.<n>.<kind>`, and deletes them when it passes.
+The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`) that creates topics, and `pip install confluent-kafka`. With `ME_TEST_KAFKA=off` they run without Kafka (`kafka.enable` false: the engine drops its messages), and leave out the checks of the output. Each run writes to topics of its own, `me_test.<pid>.<n>.<kind>`, and deletes them when it passes.
 
 ```
 cd ../test

@@ -80,6 +80,7 @@ typedef struct message_counts {
     uint32_t pending;       /* with the producer, not written yet */
     uint64_t pending_bytes; /* their keys and values */
     uint64_t lost;          /* not written, or not known to be */
+    uint64_t off;           /* dropped, as the output is off (kafka.enable) */
 } message_counts;
 void message_stats(message_counts *counts);
 

@@ -45,6 +45,7 @@
     "finished_keep_seconds": 10,
     "finished_keep_max": 10000,
     "kafka": {
+        "enable": true,
         "brokers": "127.0.0.1:9092",
         "topics": {
             "orders": "orders",

@@ -35,6 +35,10 @@
  * room; one refused all the same breaks the output (message_broken, which
  * the IO threads answer "service unavailable").
  *
+ * Off (kafka.enable false, for tests): no producer; the thread still makes
+ * the text of each event, as it would for Kafka, then drops it and counts
+ * it (kafka_off). The rest of the engine runs as with Kafka.
+ *
  * Order: Kafka keeps the order of a partition, and the key picks the
  * partition. Trades go by market (the K-line service counts the trades of
  * a market in the order of their ids), orders and balances by user. The
@@ -139,6 +143,7 @@ static as_kafka_producer *producer;
 /* shared, atomic: written by the thread of the output, read by any */
 static uint32_t kafka_pending;          /* given to the producer, not told yet */
 static uint64_t kafka_bytes;            /* their keys and values, counted in message_queue_used */
+static uint64_t kafka_off;              /* dropped as the output is off (kafka.enable) */
 static uint64_t kafka_lost;             /* not written, or not known to be: an error, or the stop */
 static int      broken;                 /* Kafka refused a message, or the producer had a fatal error */
 
@@ -253,6 +258,7 @@ void message_stats(message_counts *counts)
     counts->pending = __atomic_load_n(&kafka_pending, __ATOMIC_RELAXED);
     counts->pending_bytes = __atomic_load_n(&kafka_bytes, __ATOMIC_RELAXED);
     counts->lost = __atomic_load_n(&kafka_lost, __ATOMIC_RELAXED);
+    counts->off = __atomic_load_n(&kafka_off, __ATOMIC_RELAXED);
 }
 
 uint64_t message_dropped(void)
@@ -315,6 +321,11 @@ static void on_kafka_fatal(const char *message)
  * for room, which it always has (see the top), but too big, or no memory */
 static void send_message(const char *topic, uint64_t key, const char *value, size_t size)
 {
+    if (producer == NULL) {
+        /* the output is off */
+        __atomic_add_fetch(&kafka_off, 1, __ATOMIC_RELAXED);
+        return;
+    }
     char key_text[24];
     int key_size = snprintf(key_text, sizeof(key_text), "%"PRIu64, key);
     as_kafka_msg msg;
@@ -339,6 +350,10 @@ static void send_message(const char *topic, uint64_t key, const char *value, siz
 static int on_thread_start(nw_exe *e)
 {
     pthread_setname_np(pthread_self(), "me_message");
+    if (!settings.kafka.enable) {
+        log_warn("message: the output to Kafka is off (kafka.enable): every message is dropped");
+        return 0;
+    }
 
     as_kafka_producer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -362,6 +377,11 @@ static int on_thread_start(nw_exe *e)
  * write what it holds; what it can't is told as lost (AS_KAFKA_SHUTDOWN) */
 static void on_thread_stop(nw_exe *e)
 {
+    if (producer == NULL) {
+        log_info("message: the output to Kafka was off, %"PRIu64" messages dropped",
+                __atomic_load_n(&kafka_off, __ATOMIC_RELAXED));
+        return;
+    }
     as_kafka_producer_release(producer);
     producer = NULL;
     uint64_t lost = __atomic_load_n(&kafka_lost, __ATOMIC_RELAXED);

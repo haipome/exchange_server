@@ -138,6 +138,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
     "finished_keep_max": 10000,
     "message_queue": 67108864,
     "kafka": {
+        "enable": true,
         "brokers": "127.0.0.1:9092",
         "topics": {
             "orders": "orders",
@@ -176,7 +177,8 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `finished_keep_seconds`, `finished_keep_max` | How long a market keeps its finished orders for `order.pending_detail` (1 to 3600 s, default 10), and the most it keeps (0 to 10,000,000, default 10,000; 0 keeps none) (section 5) |
 | `binlog_max_lag` | When more than this many records are allocated but not yet written to the binlog file, refuse write requests (busy); default 1 million, at least 100 |
 | `message_queue` | Bytes of output that may wait: the output thread's queue, and the keys and values the Kafka producer holds, not yet taken by Kafka. Default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
-| `kafka.brokers` | Kafka brokers, `host:port,...` |
+| `kafka.enable` | Default true. False, for tests: no Kafka; the output thread makes the text of each event as usual, then drops it (counted in cli `status`) |
+| `kafka.brokers` | Kafka brokers, `host:port,...`; required when `kafka.enable` is true |
 | `kafka.topics` | The topic of each kind of output, default `orders`, `trades`, `balances` |
 | `kafka.flush_timeout` | At shutdown, how many seconds to wait for Kafka to take the messages left, default 10, 0 to 3600 |
 | `kafka.config` | Optional: librdkafka settings, name and value, both strings, except the limits of its queue (`queue.buffering.max.*`), which the engine sets (section 11) |

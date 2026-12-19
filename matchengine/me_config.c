@@ -98,7 +98,8 @@ static int read_kafka_config(const json_val *node)
 
 /*
  *     "kafka": {
- *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",     required
+ *         "enable": true,                              false: no Kafka, messages dropped (tests)
+ *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",     required if enabled
  *         "topics": { "orders": "orders", "trades": "trades", "balances": "balances" },
  *         "flush_timeout": 10,
  *         "config": { "compression.type": "lz4", ... }  more of librdkafka
@@ -111,7 +112,8 @@ static int read_kafka(const json_val *root)
         fprintf(stderr, "config: kafka: required, an object\n");
         return -1;
     }
-    ERR_RET_LN(read_cfg_str(node, "brokers", &settings.kafka.brokers, true, NULL));
+    ERR_RET_LN(read_cfg_bool(node, "enable", &settings.kafka.enable, false, true));
+    ERR_RET_LN(read_cfg_str(node, "brokers", &settings.kafka.brokers, settings.kafka.enable, NULL));
     ERR_RET_LN(read_cfg_real(node, "flush_timeout", &settings.kafka.flush_timeout, false, 10));
 
     const json_val *topics = json_obj_get(node, "topics");

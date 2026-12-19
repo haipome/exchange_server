@@ -159,6 +159,8 @@ def output_ids(eng):
     """the highest id of each kind of the output in Kafka: orders, trades
     and balance changes, each message with its id in "i"""
     top = {"orders": 0, "trades": 0, "balances": 0}
+    if T.KAFKA == "off":
+        return top      # no output to check the counters against
     for kind, messages in eng.messages().items():
         for key, obj in messages:
             top[kind] = max(top[kind], obj["i"])

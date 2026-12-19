@@ -20,7 +20,9 @@ from decimal import Decimal as D
 from me_client import *
 
 PORT, CLI_PORT, NOTIFY_PORT = 17316, 17317, 17318
-KAFKA = os.environ.get("ME_TEST_KAFKA", "127.0.0.1:9092")     # the output goes to Kafka
+# the output goes to Kafka; "off": no Kafka, its messages dropped (kafka.enable),
+# and the tests of the output are left out
+KAFKA = os.environ.get("ME_TEST_KAFKA", "127.0.0.1:9092")
 INTERVAL = 0.02         # depth_interval_ms of the tests
 failures = 0
 
@@ -77,6 +79,7 @@ class Engine:
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
         Engine.count += 1
         self.topics = {kind: f"me_test.{os.getpid()}.{Engine.count}.{kind}" for kind in ("orders", "trades", "balances")}
+        cfg["kafka"]["enable"] = KAFKA != "off"
         cfg["kafka"]["brokers"] = KAFKA
         cfg["kafka"]["topics"] = self.topics
         self.cfg = cfg
@@ -123,6 +126,8 @@ class Engine:
 
     def drop_topics(self):
         """the topics of this engine away, once its test is done"""
+        if KAFKA == "off":
+            return
         from confluent_kafka.admin import AdminClient
         admin = AdminClient({"bootstrap.servers": KAFKA})
         for future in admin.delete_topics(list(self.topics.values()), operation_timeout=30).values():
@@ -677,6 +682,9 @@ def check_messages(eng):
     """every message of the output has the fields of its kind, and the key
     that keeps its order: the market of a trade, the user of an order or a
     balance change"""
+    if KAFKA == "off":
+        print("the output is not checked: ME_TEST_KAFKA=off")
+        return
     messages = eng.messages()
     lines = {kind: [obj for key, obj in messages[kind]] for kind in MESSAGE_FIELDS}
     check(all(key == str(obj["mi"]) for key, obj in messages["trades"]), "the key of a trade is its market")

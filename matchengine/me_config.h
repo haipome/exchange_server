@@ -22,7 +22,8 @@
 
 /* where the output goes: Kafka (me_message.c) */
 typedef struct kafka_cfg {
-    char        *brokers;           /* "host1:9092,host2:9092" */
+    bool         enable;            /* false: no Kafka, the messages are dropped (for tests) */
+    char        *brokers;           /* "host1:9092,host2:9092", required if enabled */
     char        *topic_orders;
     char        *topic_trades;
     char        *topic_balances;
