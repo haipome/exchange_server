@@ -238,60 +238,71 @@ int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, b
  * The log.
  */
 
-int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
+int load_cfg_log(const json_val *root, const char *key, nw_log_cfg *cfg, int *levels)
 {
     const json_val *node = json_obj_get(root, key);
     if (!json_is_obj(node))
         return fail("%s: required, an object", key);
     in_section = key;
 
-    char *flag = NULL, *shift = NULL;
-    ERR_GOTO(read_cfg_str(node, "path", &cfg->path, true, NULL), bad);
+    char *path = NULL, *flag = NULL, *shift = NULL;
+    int max, num, keep, buffer;
+    bool thread_id;
+    ERR_GOTO(read_cfg_str(node, "path", &path, true, NULL), bad);
     ERR_GOTO(read_cfg_str(node, "flag", &flag, false, "fatal, error"), bad);
     ERR_GOTO(read_cfg_str(node, "shift", &shift, false, "day"), bad);
-    ERR_GOTO(read_cfg_int(node, "max", &cfg->max, false, 1000 * 1000 * 1000), bad);
-    ERR_GOTO(read_cfg_int(node, "num", &cfg->num, false, 100), bad);
-    ERR_GOTO(read_cfg_int(node, "keep", &cfg->keep, false, 7), bad);
+    ERR_GOTO(read_cfg_int(node, "max", &max, false, 1000 * 1000 * 1000), bad);
+    ERR_GOTO(read_cfg_int(node, "num", &num, false, 100), bad);
+    ERR_GOTO(read_cfg_int(node, "keep", &keep, false, 7), bad);
+    ERR_GOTO(read_cfg_int(node, "buffer", &buffer, false, 0), bad);
+    ERR_GOTO(read_cfg_bool(node, "thread_id", &thread_id, false, false), bad);
 
-    cfg->flag = nw_log_parse_levels(flag);
-    free(flag);
-    flag = NULL;
-
+    memset(cfg, 0, sizeof(*cfg));
     if (strcasecmp(shift, "size") == 0)
-        cfg->shift = NW_LOG_ROTATE_BY_SIZE;
+        cfg->rotate = NW_LOG_ROTATE_BY_SIZE;
     else if (strcasecmp(shift, "min") == 0)
-        cfg->shift = NW_LOG_ROTATE_BY_MINUTE;
+        cfg->rotate = NW_LOG_ROTATE_BY_MINUTE;
     else if (strcasecmp(shift, "hour") == 0)
-        cfg->shift = NW_LOG_ROTATE_BY_HOUR;
+        cfg->rotate = NW_LOG_ROTATE_BY_HOUR;
     else if (strcasecmp(shift, "day") == 0)
-        cfg->shift = NW_LOG_ROTATE_BY_DAY;
+        cfg->rotate = NW_LOG_ROTATE_BY_DAY;
     else {
         fail("shift: \"%s\" is none of size, min, hour, day", shift);
         goto bad;
     }
+    if (max < 0 || num < 0 || keep < 0) {
+        fail("max, num and keep: 0 or more");
+        goto bad;
+    }
+    if (buffer != 0 && buffer < 64 * 1024) {
+        fail("buffer: 0 (the default) or at least 64 KB");
+        goto bad;
+    }
+    cfg->path = path;
+    cfg->max_file_size = (size_t)max;
+    cfg->max_file_count = num;
+    cfg->keep = keep;
+    cfg->buffer_size = (size_t)buffer;
+    cfg->thread_id = thread_id;
+    *levels = nw_log_parse_levels(flag);
+    free(flag);
     free(shift);
     return leave(0);
 
 bad:
+    free(path);
     free(flag);
     free(shift);
     return leave(-1);
 }
 
-int init_log_cfg(const log_cfg *cfg)
+int init_log_cfg(nw_log_cfg *cfg, int levels)
 {
-    nw_log_cfg lc;
-    memset(&lc, 0, sizeof(lc));
-    lc.path = cfg->path;
-    lc.rotate = cfg->shift;
-    lc.max_file_size = (size_t)cfg->max;
-    lc.max_file_count = cfg->num;
-    lc.keep = cfg->keep;
-    nw_log *log = nw_log_create(&lc);
+    nw_log *log = nw_log_create(cfg);
     if (log == NULL)
         return fail("log: can't open %s: %s", cfg->path, strerror(errno));
     nw_log_default = log;
-    __atomic_store_n(&nw_log_levels, cfg->flag, __ATOMIC_RELAXED);
+    __atomic_store_n(&nw_log_levels, levels, __ATOMIC_RELAXED);
     return 0;
 }
 

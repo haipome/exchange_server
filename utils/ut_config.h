@@ -27,7 +27,7 @@
  *     json_val *root = cfg_load_file("config.json");
  *     if (root == NULL)
  *         exit(EXIT_FAILURE);
- *     if (load_cfg_log(root, "log", &settings.log) < 0)
+ *     if (load_cfg_log(root, "log", &settings.log, &settings.log_levels) < 0)
  *         exit(EXIT_FAILURE);
  *
  * Strings, arrays of binds and addresses that the cfg structs point to are
@@ -58,7 +58,8 @@ int read_cfg_real(const json_val *node, const char *key, double *val, bool requi
 int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, bool required, const char *def);
 
 /*
- * The log, asnw's nw_log (nw_log.h).
+ * The log, asnw's nw_log (nw_log.h): read into its nw_log_cfg, and the
+ * levels apart, as nw_log keeps them for the whole process (nw_log_levels).
  *
  *     "log": {
  *         "path": "/var/log/exchange/me",    file name without suffix, required
@@ -66,22 +67,17 @@ int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, b
  *         "shift": "day",                     size, min, hour or day (default)
  *         "max": 1000000000,                  bytes per file, default 1 G
  *         "num": 100,                         files kept by size, default 100
- *         "keep": 7                           files kept by time: minutes, hours or days, default 7
+ *         "keep": 7,                          files kept by time: minutes, hours or days, default 7
+ *         "buffer": 8388608,                  bytes of the buffer, default 0 (nw_log's 8 MB)
+ *         "thread_id": false                  the id of the thread after the time of a line
  *     }
+ *
+ * cfg->path is allocated: nw_log_create keeps a copy of its own.
  */
-typedef struct log_cfg {
-    char *path;
-    int   flag;         /* NW_LOG_FATAL | ... */
-    int   shift;        /* NW_LOG_ROTATE_BY_xxx */
-    int   max;
-    int   num;
-    int   keep;
-} log_cfg;
-
-int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg);
-/* open the log, and make it the default one of the log_xxx macros, with the
- * levels of the configuration. -1 if it can't be opened */
-int init_log_cfg(const log_cfg *cfg);
+int load_cfg_log(const json_val *root, const char *key, nw_log_cfg *cfg, int *levels);
+/* open the log, and make it the default one of the log_xxx macros, with
+ * levels. -1 if it can't be opened */
+int init_log_cfg(nw_log_cfg *cfg, int levels);
 
 /*
  * Servers and clients. Addresses are written as nw_sock_addr_parse() reads

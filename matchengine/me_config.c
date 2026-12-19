@@ -52,7 +52,7 @@ static int check_fee(const char *key, dec_t fee)
 static int read_settings(const json_val *root, char **assets, char **markets, char **fee, char **data_dir,
         char **message_dir)
 {
-    ERR_RET_LN(load_cfg_log(root, "log", &settings.log));
+    ERR_RET_LN(load_cfg_log(root, "log", &settings.log, &settings.log_levels));
     ERR_RET_LN(load_cfg_rpc_svr(root, "svr", &settings.svr));
     ERR_RET_LN(load_cfg_cli(root, "cli", &settings.cli));
     ERR_RET_LN(load_cfg_rpc_svr(root, "depth_notify", &settings.depth_notify));

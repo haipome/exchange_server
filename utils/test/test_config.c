@@ -69,10 +69,12 @@ int main(void)
     json_val *root = parse(text);
     CHECK(root != NULL);
 
-    log_cfg log; memset(&log, 0, sizeof log);
-    CHECK(load_cfg_log(root, "log", &log) == 0);
-    CHECK(strcmp(log.path, logpath) == 0 && log.shift == NW_LOG_ROTATE_BY_HOUR && log.keep == 3 && log.num == 100);
-    CHECK(log.flag == (NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_INFO));
+    nw_log_cfg log; memset(&log, 0, sizeof log);
+    int levels = 0;
+    CHECK(load_cfg_log(root, "log", &log, &levels) == 0);
+    CHECK(strcmp(log.path, logpath) == 0 && log.rotate == NW_LOG_ROTATE_BY_HOUR && log.keep == 3 && log.max_file_count == 100);
+    CHECK(log.max_file_size == 1000 * 1000 * 1000 && log.buffer_size == 0 && !log.thread_id);
+    CHECK(levels == (NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_INFO));
 
     rpc_svr_cfg rs; memset(&rs, 0, sizeof rs);
     CHECK(load_cfg_rpc_svr(root, "svr", &rs) == 0);
@@ -130,9 +132,9 @@ int main(void)
     CHECK(load_cfg_svr(bad, "s2", &b3) < 0 && strcmp(last_error(), "s2.max_pkg_size: required") == 0); printf("  %s\n", last_error());
     free(b3.binds);         /* read before the failure */
     b3.binds = NULL;
-    log_cfg b4; memset(&b4, 0, sizeof b4);
-    CHECK(load_cfg_log(bad, "log", &b4) < 0 && strstr(last_error(), "log.shift") == last_error()); printf("  %s\n", last_error());
-    free(b4.path);
+    nw_log_cfg b4; memset(&b4, 0, sizeof b4);
+    int b4_levels = 0;
+    CHECK(load_cfg_log(bad, "log", &b4, &b4_levels) < 0 && strstr(last_error(), "log.shift") == last_error()); printf("  %s\n", last_error());
     CHECK(load_cfg_svr(bad, "absent", &b3) < 0); printf("  %s\n", last_error());
     CHECK(parse("{ \"a\": 1,, }") == NULL); printf("  %s\n", last_error());
     CHECK(cfg_load_file("/nonexistent/x.json") == NULL); printf("  %s\n", last_error());
@@ -140,11 +142,11 @@ int main(void)
     /* the log opens */
     char logdir[256]; snprintf(logdir, sizeof logdir, "%s/cfglog_%d", dir, getpid());
     CHECK(create_dir(logdir) == 0 || 1);
-    CHECK(init_log_cfg(&log) == 0);
+    CHECK(init_log_cfg(&log, levels) == 0);
     log_info("config read: fee %s", dec_str(fee, false));
     nw_log_flush();
     nw_log_release(nw_log_default);
-    free(log.path);         /* nw_log_create keeps a copy */
+    free((char *)log.path);     /* nw_log_create keeps a copy */
 
     json_free(bad);
     json_free(root);

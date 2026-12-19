@@ -21,7 +21,8 @@
 # define ME_WRITER_MAX  256
 
 typedef struct me_settings {
-    log_cfg         log;
+    nw_log_cfg      log;
+    int             log_levels;     /* NW_LOG_FATAL | ...: nw_log keeps them apart, see ut_config.h */
     rpc_svr_cfg     svr;
     nw_cli_cfg      cli;
     rpc_svr_cfg     depth_notify;       /* tells of new depth snapshots, on the depth thread: no thread_count */
