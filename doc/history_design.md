@@ -39,7 +39,7 @@ clients ◀── gateway ◀── history readers (no state) ◀── MySQL (
                         history cleaner ──────────────▶ MySQL (primaries)
 ```
 
-The engine writes its events to local files (`orders`, `trades`, `balances`, see `matchengine/README.md`). As for the WebSocket and K-line services, a bridge forwards them to Kafka, or the engine gets a Kafka output.
+The engine sends its events to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`): orders and balance history keyed by user, trades by market. A message is never written twice by the engine; the writer may still read one twice (after a restart, from the offset it saved: section 6.2), and `INSERT IGNORE` writes it once (section 6.1).
 
 ---
 

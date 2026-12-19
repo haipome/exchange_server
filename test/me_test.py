@@ -20,6 +20,7 @@ from decimal import Decimal as D
 from me_client import *
 
 PORT, CLI_PORT, NOTIFY_PORT = 17316, 17317, 17318
+KAFKA = os.environ.get("ME_TEST_KAFKA", "127.0.0.1:9092")     # the output goes to Kafka
 INTERVAL = 0.02         # depth_interval_ms of the tests
 failures = 0
 
@@ -31,7 +32,33 @@ def check(cond, what):
         print("FAIL:", what)
 
 
+def kafka_read(topics, idle=3):
+    """every message of topics, from the start, as (topic, key, value):
+    read until none comes for idle seconds"""
+    from confluent_kafka import Consumer, TopicPartition, OFFSET_BEGINNING
+    consumer = Consumer({"bootstrap.servers": KAFKA, "group.id": "me_test", "enable.auto.commit": False})
+    partitions = []
+    for topic in topics:
+        meta = consumer.list_topics(topic, timeout=10).topics[topic]
+        for p in meta.partitions:
+            partitions.append(TopicPartition(topic, p, OFFSET_BEGINNING))
+    consumer.assign(partitions)         # no group to join: read every partition from its start
+    out = []
+    quiet_since = time.time()
+    while time.time() - quiet_since < idle:
+        batch = consumer.consume(num_messages=10000, timeout=0.5)
+        for m in batch:
+            if m.error() is None:
+                out.append((m.topic(), m.key(), m.value()))
+        if batch:
+            quiet_since = time.time()
+    consumer.close()
+    return out
+
+
 class Engine:
+    count = 0       # engines made by this process: topics of their own
+
     def __init__(self, binary, workdir):
         self.binary, self.workdir, self.proc = binary, workdir, None
         src = os.path.join(os.path.dirname(os.path.abspath(binary)))
@@ -48,6 +75,10 @@ class Engine:
         cfg["depth_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
         cfg["depth_interval_ms"] = int(INTERVAL * 1000)
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
+        Engine.count += 1
+        self.topics = {kind: f"me_test.{os.getpid()}.{Engine.count}.{kind}" for kind in ("orders", "trades", "balances")}
+        cfg["kafka"]["brokers"] = KAFKA
+        cfg["kafka"]["topics"] = self.topics
         self.cfg = cfg
         self.markets = json.load(open(os.path.join(src, "markets.json")))
         self.writers({"BTCUSDT": "major", "ETHUSDT": "major"}, 2)
@@ -81,6 +112,24 @@ class Engine:
         code = self.proc.wait(30)
         if sig == signal.SIGTERM:
             check(code == 0, f"exit code {code} after SIGTERM")
+
+    def messages(self):
+        """the output of this engine in Kafka: {kind: [(key, JSON object), ...]}"""
+        kinds = {topic: kind for kind, topic in self.topics.items()}
+        out = {kind: [] for kind in self.topics}
+        for topic, key, value in kafka_read(self.topics.values()):
+            out[kinds[topic]].append((key.decode() if key else None, json.loads(value)))
+        return out
+
+    def drop_topics(self):
+        """the topics of this engine away, once its test is done"""
+        from confluent_kafka.admin import AdminClient
+        admin = AdminClient({"bootstrap.servers": KAFKA})
+        for future in admin.delete_topics(list(self.topics.values()), operation_timeout=30).values():
+            try:
+                future.result()
+            except Exception:
+                pass        # one that was never made
 
     def cli(self, line):
         s = socket.create_connection(("127.0.0.1", CLI_PORT), timeout=5)
@@ -624,14 +673,19 @@ MESSAGE_FIELDS = {
 }
 
 
-def check_messages(work):
-    """every line of the output files has the fields of its kind"""
-    folder = os.path.join(work, "data", "message")
-    lines = {kind: [] for kind in MESSAGE_FIELDS}
-    for f in os.listdir(folder):
-        kind = f.split(".")[0]
-        if kind in lines:
-            lines[kind] += [json.loads(l) for l in open(os.path.join(folder, f))]
+def check_messages(eng):
+    """every message of the output has the fields of its kind, and the key
+    that keeps its order: the market of a trade, the user of an order or a
+    balance change"""
+    messages = eng.messages()
+    lines = {kind: [obj for key, obj in messages[kind]] for kind in MESSAGE_FIELDS}
+    check(all(key == str(obj["mi"]) for key, obj in messages["trades"]), "the key of a trade is its market")
+    check(all(key == str(obj["u"]) for key, obj in messages["orders"]), "the key of an order is its user")
+    check(all(key == str(obj["u"]) for key, obj in messages["balances"]), "the key of a balance change is its user")
+    trade_ids = {}
+    for key, obj in messages["trades"]:
+        trade_ids.setdefault(obj["mi"], []).append(obj["i"])
+    check(all(ids == sorted(ids) for ids in trade_ids.values()), "the trades of a market in the order of their ids")
     for kind, fields in MESSAGE_FIELDS.items():
         check(len(lines[kind]) > 0, f"no lines in {kind}")
         for line in lines[kind]:
@@ -728,9 +782,10 @@ def main():
     c.close()
     eng.stop()
 
-    check_messages(work)
+    check_messages(eng)
     print(f"{failures} failures" if failures else "matchengine tests ok", f"({work})")
     if not failures:
+        eng.drop_topics()
         shutil.rmtree(work)
     sys.exit(1 if failures else 0)
 

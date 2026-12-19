@@ -43,9 +43,9 @@ clients ◀── bars and last_id ── gateway ◀── kline readers (no st
 clients ◀── trades ──────────── WebSocket service (doc/websocket_design.md)
 ```
 
-The matching engine writes its trades to local files (`trades`, see `matchengine/README.md`). As for the WebSocket service, a bridge forwards them to Kafka, or the engine gets a Kafka output.
+The matching engine sends its trades to Kafka, topic `trades` (see `matchengine/README.md`), keyed by market: the trades of a market are in one partition, in the order of their ids.
 
-**The trades are the only source.** The bars are derived from them, and can be made again from them at any time: after a bug, for a new interval, or on a new machine. So the trades must be kept for as long as the bars may have to be made again; the output files of the engine are kept for `message_keep_days` only.
+**The trades are the only source.** The bars are derived from them, and can be made again from them at any time: after a bug, for a new interval, or on a new machine. So the trades must be kept for as long as the bars may have to be made again, longer than the retention of the Kafka topic: in the columnar database the history writer fills (`doc/history_design.md`).
 
 ---
 

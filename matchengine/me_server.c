@@ -10,6 +10,7 @@
 # include <inttypes.h>
 
 # include "me_server.h"
+# include "me_message.h"
 # include "me_config.h"
 # include "me_writer.h"
 # include "me_binlog.h"
@@ -795,6 +796,12 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     if (write && binlog_broken()) {
         /* a change that could not be written: lost on a restart */
         log_debug("request: command %u refused: the binlog is broken", pkg->command);
+        reply_error(task, ERR_SERVICE_UNAVAILABLE);
+        goto out;
+    }
+    if (write && message_broken()) {
+        /* a message of the output is missing in its place: no more */
+        log_debug("request: command %u refused: the output to Kafka is broken", pkg->command);
         reply_error(task, ERR_SERVICE_UNAVAILABLE);
         goto out;
     }

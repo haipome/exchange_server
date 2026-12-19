@@ -5,14 +5,16 @@
 
 CC      := gcc
 CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw -I../utils
-LDLIBS  := -lev -lpthread -lz -lm
+# librdkafka: the output goes to Kafka (as_kafka of asnw, me_message.c)
+LDLIBS  := -lrdkafka -lev -lpthread -lz -lm
 
 ifeq ($(SAN),1)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
 LDFLAGS += -fsanitize=address,undefined
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined -I../asnw"
 else ifeq ($(TSAN),1)
-CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread
+# ME_TSAN_THRD: the threads of librdkafka made so that TSan sees them (me_tsan.c)
+CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DME_TSAN_THRD
 LDFLAGS += -fsanitize=thread
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
 else
@@ -26,7 +28,7 @@ endif
 
 SOURCE  := $(wildcard me_*.c)
 OBJS    := $(SOURCE:.c=.o)
-LIBS    := ../utils/libutils.a ../asnw/libasnw.a
+LIBS    := ../utils/libutils.a ../asnw/libas_kafka.a ../asnw/libasnw.a
 TARGET  := matchengine
 
 .PHONY: all clean deps FORCE
@@ -40,6 +42,9 @@ $(TARGET): $(OBJS) $(LIBS)
 # when a source of theirs changed, this one does not
 ../asnw/libasnw.a: FORCE
 	$(MAKE) -C ../asnw $(DEPS_FLAGS)
+
+../asnw/libas_kafka.a: ../asnw/libasnw.a FORCE
+	$(MAKE) -C ../asnw kafka $(DEPS_FLAGS)
 
 ../utils/libutils.a: ../asnw/libasnw.a FORCE
 	$(MAKE) -C ../utils $(DEPS_FLAGS)

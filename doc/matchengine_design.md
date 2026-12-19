@@ -24,7 +24,7 @@ The engine works under the conditions of a crypto exchange. They decide much of 
 - User balances: two fields, available and frozen; deposit and withdrawal, deduplicated by (user_id, asset_id, business, business_id).
 - Fee rates follow the user: the default fee rate is in the main config, special fee rates are in a separate file and can be reloaded via cli.
 - Persistence: state changes are written to the binlog, local snapshots are taken periodically, and state is restored after a restart.
-- Output: orders, trades and balance history are written to local files, one JSON object per line.
+- Output: orders, trades and balance history are sent to Kafka, one JSON object per message.
 - A benchmark tool (`test/me_bench.c`) and a functional test (`test/me_test.py`).
 
 **Out of scope**
@@ -33,7 +33,7 @@ The engine works under the conditions of a crypto exchange. They decide much of 
 - Stop orders, call auctions, order amendment, client_id, batch cancel, and order options such as IOC, FOK and post-only. The place-order command reserves an `option` parameter.
 - Paying fees with a platform token, rebates (fee rates cannot be negative).
 - Adding or removing assets and markets at runtime (requires a restart). At runtime, markets can only be suspended and resumed.
-- Databases, Kafka, Redis, metrics reporting.
+- Databases, Redis, metrics reporting. Kafka only as the output, with no input from it.
 
 ---
 
@@ -70,8 +70,9 @@ exchange_server/
 │   ├── me_reader.c/.h      reader threads and read commands
 │   ├── me_binlog.c/.h      binlog: record, flush, merge, write files, replay
 │   ├── me_snapshot.c/.h    snapshot: barrier, fork, write with its summary, load, clean up
-│   ├── me_message.c/.h     output: write orders, trades and balance history to local files
-│   └── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
+│   ├── me_message.c/.h     output: send orders, trades and balance history to Kafka
+│   ├── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
+│   └── me_tsan.c           TSan builds only: librdkafka's C11 threads and locks, made visible to TSan
 ├── test/
 │   ├── me_test.py          functional test, including restart recovery and kill -9 recovery
 │   ├── me_client.py        rpc client used by the two tests
@@ -135,8 +136,20 @@ All configuration comes from local files, is read with `ut_config`, and is loade
     "update_keep_days": 7,
     "finished_keep_seconds": 10,
     "finished_keep_max": 10000,
-    "message_keep_days": 3,
-    "message_queue": 67108864
+    "message_queue": 67108864,
+    "kafka": {
+        "brokers": "127.0.0.1:9092",
+        "topics": {
+            "orders": "orders",
+            "trades": "trades",
+            "balances": "balances"
+        },
+        "flush_timeout": 10,
+        "config": {
+            "compression.type": "lz4",
+            "linger.ms": "5"
+        }
+    }
 }
 ```
 
@@ -154,17 +167,19 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config |
 | `default_taker_fee`, `default_maker_fee` | Default fee rates |
 | `market_order_protect` | How far from the best opposite price a market order may fill at most, default 0.05 (5%), between 0 and 1, exclusive, at most 4 decimal places; a market can set its own value in `markets.json` (section 7.1.1) |
-| `data_dir` | Data directory: `binlog/`, `snapshot/`, and `message/` unless `message_dir` is set |
-| `message_dir` | Optional: directory of the output files, default `data_dir/message` |
+| `data_dir` | Data directory: `binlog/` and `snapshot/` |
 | `binlog_flush_interval_ms` | How often the binlog is flushed, in milliseconds, 1 to 1000, default 1. The reply to a write request is sent only after the binlog is written, which adds half an interval of waiting on average (section 9) |
 | `binlog_fsync` | Whether to `fdatasync` after each binlog write |
 | `binlog_file_size` | When a binlog file reaches this size, start a new file |
 | `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds (at least 10); keep the latest this many (at least 1) (section 10) |
 | `update_keep_days` | How many days to remember business ids, at least 1 |
 | `finished_keep_seconds`, `finished_keep_max` | How long a market keeps its finished orders for `order.pending_detail` (1 to 3600 s, default 10), and the most it keeps (0 to 10,000,000, default 10,000; 0 keeps none) (section 5) |
-| `message_keep_days` | How many days to keep output files, at least 1 |
 | `binlog_max_lag` | When more than this many records are allocated but not yet written to the binlog file, refuse write requests (busy); default 1 million, at least 100 |
-| `message_queue` | Size of the output thread queue in bytes, default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
+| `message_queue` | Bytes of output that may wait: the output thread's queue, and the messages the Kafka producer could not take yet. Default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
+| `kafka.brokers` | Kafka brokers, `host:port,...` |
+| `kafka.topics` | The topic of each kind of output, default `orders`, `trades`, `balances` |
+| `kafka.flush_timeout` | At shutdown, how many seconds to wait for Kafka to take the messages left, default 10, 0 to 3600 |
+| `kafka.config` | Optional: librdkafka settings, name and value, both strings (section 11) |
 
 **assets.json**: the `id`, `name` and `prec` of each asset.
 
@@ -230,7 +245,7 @@ IO thread × thread_count (rpc_svr + nw_hub)
 writer thread × (writer groups + writer_num) (nw_exe)   market lock + balance lock; produce binlog records and output events
 reader thread × reader_num (nw_exe)   read locks; copy data inside the lock, encode JSON outside the lock, send replies itself
 binlog thread × 1 (nw_exe)            merge the records of all writers, write files
-output thread × 1 (nw_exe)            encode events as JSON, write local files (its own writes, not nw_log: section 11)
+output thread × 1 (nw_exe)            encode events as JSON, give them to the Kafka producer, which it owns (section 11)
 log thread × 1 (nw_log)               write the lines of the log, every 10 ms; threads that log only copy a line into its buffer
 depth thread × 1 (nw_exe)             build depth snapshots periodically, run the depth notification service (section 13)
 main thread                           cli; timers: binlog flush, snapshot, business id expiry, freeing old fee tables
@@ -247,7 +262,7 @@ main thread                           cli; timers: binlog flush, snapshot, busin
 - There is still one balance lock per user: when a user trades in several markets at once, several writers contend for it, but the lock is held only briefly while a balance changes.
 
 - When a task queue is full (`nw_exe_add` returns -1), reply "service busy" (error code 8) immediately; do not queue and wait. A read tries the other of its two readers first.
-- When the binlog or the output cannot keep up, write requests (place, cancel, `asset.update`) are answered "service busy" directly on the IO thread, and queries work as usual. This happens when more than `binlog_max_lag` binlog records are allocated but not yet written to the file, or when the output queue reaches 80% of `message_queue`. The main thread computes this once per flush interval (`binlog_flush_interval_ms`, 1 ms by default) and stores the result in a flag; IO threads read only this flag and do not read the counters of each queue. A log line is written when the state changes. cli `status` shows the binlog lag in records, the output queue usage and the number of refused requests.
+- When the binlog or the output cannot keep up, write requests (place, cancel, `asset.update`) are answered "service busy" directly on the IO thread, and queries work as usual. This happens when more than `binlog_max_lag` binlog records are allocated but not yet written to the file, or when the output waiting (for the output thread, or for Kafka) reaches 80% of `message_queue`. When the output to Kafka is broken (section 11), write requests are answered "service unavailable" until a restart. The main thread computes this once per flush interval (`binlog_flush_interval_ms`, 1 ms by default) and stores the result in a flag; IO threads read only this flag and do not read the counters of each queue. A log line is written when the state changes. cli `status` shows the binlog lag in records, the output queue usage and the number of refused requests.
 - Writer threads use `rpc_hub_send` to hand the raw values of a reply to the IO thread that owns the connection, and the IO thread produces the JSON and the rpc packet. Writer threads do not produce JSON.
 - Reader threads produce the JSON themselves after releasing the market lock and balance locks, and send it with `rpc_svr_send`.
 
@@ -424,7 +439,7 @@ A market order fills against opposite prices level by level, starting from the b
 - **Freeze**: an ask freezes the stock to sell; a bid freezes all the money to spend.
 - **Each level**: for an ask, the fill amount is the smaller of the remaining amount and this level; for a bid, first compute how much the remaining money can buy at this level's price, round it down to `amount_prec`, then take the smaller of that and this level. When not even one minimum unit can be bought, stop and return the leftover. Trade value and fees are the same as for a limit order (sections 7.2, 7.3).
 - **Price protection**: when matching starts, based on the best opposite price, a bid fills at most up to `best ask × (1 + market_order_protect)` (rounded down to `price_prec`), and an ask at most down to `best bid × (1 - market_order_protect)` (rounded up). When the next level is beyond this price, stop and return the remainder, with no error. The best opposite price is used, not the last trade price: the last trade price may be stale and far from the current order book.
-- The binlog records only the changes caused by fills (the balances of both sides, the maker orders, the market's last price). The market order itself never enters the order book and has no order record; if it filled, it is recorded once in the `orders` output file.
+- The binlog records only the changes caused by fills (the balances of both sides, the maker orders, the market's last price). The market order itself never enters the order book and has no order record; if it filled, it is recorded once in the `orders` output.
 
 ### 7.2 Each trade
 
@@ -642,9 +657,14 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 
 ## 11. Output
 
-- Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and writes the files.
-- Output is never lost: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
-- Three kinds of files, one JSON object per line, a file an hour, `<kind>.YYYYMMDDHH.log` in UTC, kept for `message_keep_days` days. The output thread writes them itself, buffered and written every 10 ms or each 1 MB, not with `nw_log`: a log drops a line when its buffer is full, and writes a line of its own to say so, and the output may neither lose a line nor hold one that is not JSON. A write that fails is tried again until it goes; meanwhile the queue fills and changes are refused at the entry (section 4).
+- Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and gives them to a Kafka producer (asnw's `as_kafka`, on librdkafka). The output thread owns the producer: it creates it when it starts, and its callbacks (delivery reports, errors) run on it.
+- Output is never lost while the process runs: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
+- Three topics, `orders`, `trades` and `balances` (names set in `kafka.topics`), one JSON object per message. The key picks the partition, and Kafka keeps the order within a partition: trades are keyed by market id (the K-line service reads the trades of a market in the order of their ids), orders and balance history by user id. The key is the id in decimal text.
+- The producer is idempotent and retries a message for as long as it can (about 23 days, the most librdkafka takes): a message waits for Kafka in its place, and is never written twice nor sent again behind those after it. When Kafka is slow or away, the producer's own queue fills; a message it cannot take waits in the output thread, in order with every one after it, and is tried again every 10 ms. What waits counts against `message_queue`, so changes are refused at the entry once Kafka falls behind (section 4), and go on once it catches up.
+- If Kafka refuses a message for good (a topic that cannot be written, a message too large, the retries out) or the producer has a fatal error (the idempotent sequence broken), a message is missing in its place. The output is then broken: write requests are answered "service unavailable" until a restart, as with a broken binlog, and queries work as usual. cli `status` shows it, with the messages the producer holds, the messages that wait for it, and the messages lost.
+- At shutdown, the output thread gives Kafka what is left and waits up to `kafka.flush_timeout` seconds for it to be taken. Anything not taken is counted and logged as lost.
+- Kafka settings go to librdkafka unchanged through `kafka.config` (compression, `linger.ms`, TLS and SASL...). The timeout of a message and idempotence are set by the engine.
+- Known limit: messages given to the producer but not yet taken by Kafka are lost when the process is killed (`kill -9`, a crash) or the machine stops; their requests are in the binlog, and a restart does not send them again. Normally that is a few milliseconds of output (`linger.ms`). A production system would mark in the binlog what Kafka has taken, and send the rest again after a restart, with the ids as keys so that readers can drop the copies.
   - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded. Section 15 has an idea to record them for most users.
   - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
   - `balances`: balance history, each line with a balance id of its own (`i`, a unique key for a history database, see `doc/history_design.md`), recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
@@ -658,7 +678,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 
 | Command | Purpose |
 |---|---|
-| `status` | Number of users, resting orders and business ids, the last order, trade and balance ids, binlog sequence numbers (allocated and written), latest snapshot, queue lengths, lock waits and sleeps (market, balance, business id), depth snapshots built and notification connections, binlog lag in records, output queue usage, write requests refused because of these, dropped output events, number of special fee rates |
+| `status` | Number of users, resting orders and business ids, the last order, trade and balance ids, binlog sequence numbers (allocated and written), latest snapshot, queue lengths, lock waits and sleeps (market, balance, business id), depth snapshots built and notification connections, binlog lag in records, output queue usage, Kafka (messages with the producer, held, lost, broken), write requests refused because of these, dropped output events, number of special fee rates |
 | `market` / `market suspend <id or name>` / `market resume <id or name>` | Show, suspend, resume markets (written to the binlog) |
 | `fee reload` | Reload fee.json |
 | `fee show <user_id>` | Show the user's current fee rates |
@@ -700,7 +720,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 ## 14. Shutdown and crashes
 
-**Shutdown**: `SIGTERM` or `SIGINT` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread finishes writing → close connections, wait for a snapshot child still writing, exit.
+**Shutdown**: `SIGTERM` or `SIGINT` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread gives Kafka what is left and waits up to `kafka.flush_timeout` for it → close connections, wait for a snapshot child still writing, exit.
 
 **Crash**: `ut_signal` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT:
 

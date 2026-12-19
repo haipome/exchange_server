@@ -15,7 +15,7 @@ one of a moment between requests:
   cut the binlog: cutting takes away what was written and replied to,
   which a crash of the process does not do;
 - no id is given twice: the counters of order, trade and balance ids
-  after the restart are at least the highest id in the output files
+  after the restart are at least the highest id in the output in Kafka
   (again not when the binlog is cut).
 
     python3 me_crash_test.py ../matchengine/matchengine ./me_bench [trials]
@@ -155,21 +155,12 @@ def check_state(what):
     c.close()
 
 
-def output_ids(work):
-    """the highest id of each kind of the output files: orders, trades and
-    balance changes, each line with its id in "i"; a line cut by the kill
-    is passed over"""
-    folder = os.path.join(work, "data", "message")
+def output_ids(eng):
+    """the highest id of each kind of the output in Kafka: orders, trades
+    and balance changes, each message with its id in "i"""
     top = {"orders": 0, "trades": 0, "balances": 0}
-    for f in os.listdir(folder):
-        kind = f.split(".")[0]
-        if kind not in top:
-            continue
-        for line in open(os.path.join(folder, f)):
-            try:
-                obj = json.loads(line)
-            except ValueError:
-                continue
+    for kind, messages in eng.messages().items():
+        for key, obj in messages:
             top[kind] = max(top[kind], obj["i"])
     return top
 
@@ -209,7 +200,7 @@ def main():
         proc.kill()
         proc.wait()
         what = f"trial {trial}: killed under load"
-        top = output_ids(work)
+        top = output_ids(eng)
         cut = trial % 2 == 1
         if cut:
             n = cut_binlog(work, rnd)
@@ -223,6 +214,7 @@ def main():
         print(what + ": checked")
         eng.stop()
         if T.failures == 0:
+            eng.drop_topics()
             shutil.rmtree(work)
     print(f"{T.failures} failures" if T.failures else "crash tests ok")
     sys.exit(1 if T.failures else 0)

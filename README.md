@@ -114,7 +114,7 @@ Commands:
 - **Fees:** maker and taker fee rates are set per user. The special fee table can be reloaded at runtime.
 - **Queries:** balance, depth (can be merged by price step, with a version number), open orders, market status.
 - **Persistence:** a binlog of every state change, plus periodic snapshots. A restart loads the last snapshot and replays the binlog after it. Each snapshot comes with a summary file for reconciliation: the total of each asset over all users, a check that the frozen balances are what the resting orders hold, and for each market its last price, best prices, and the orders, amounts and frozen assets of each side. The reply to a write request is sent only after the binlog is written, so a change whose reply says success survives a process crash; a request with no reply may be lost. By default there is no fsync, so a power loss also loses what the OS has not put on disk yet; with `binlog_fsync` on, replies wait for `fdatasync`.
-- **Output:** orders, trades and balance history are written to local JSON files, split by hour.
+- **Output:** orders, trades and balance history are sent to Kafka as JSON, trades keyed by market and the rest by user, so each keeps its order; a message is never written twice.
 - **Operations:** a command-line interface to view status, suspend or resume a market, reload fee rates, take a snapshot now, and change the log level.
 
 ## Not implemented
@@ -122,13 +122,12 @@ Commands:
 - Order types such as stop orders, maker-only, IOC/FOK; self-trade prevention;
 - Margin, futures, options;
 - Hot primary/standby failover (it is a single machine now, and recovers by restarting);
-- Output to message queues such as Kafka;
 - Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), the history of users (a design draft: [`doc/history_design.md`](doc/history_design.md)), gateways, authentication and limits (a design draft: [`doc/gateway_design.md`](doc/gateway_design.md)), index prices (a design draft: [`doc/index_design.md`](doc/index_design.md));
 - Monitoring metrics, reconciliation tools.
 
 ## Quick start
 
-Requires Linux, gcc, make, libev, zlib and jemalloc (`apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev`), and Python 3 for the tests.
+Requires Linux, gcc, make, libev, zlib, jemalloc and librdkafka (`apt-get install build-essential libev-dev zlib1g-dev libjemalloc-dev librdkafka-dev`). The engine sends its output to Kafka, so it needs a broker; one node in KRaft mode is enough (see [`matchengine/README.md`](matchengine/README.md)). The tests need Python 3 and `pip install confluent-kafka`.
 
 ```
 cd matchengine && make && cd ..
@@ -221,7 +220,7 @@ The architecture of this demo comes from the CoinEx matching engine. The skeleto
 | Network and replies | `nw_svr_mt`; reply JSON is built inside the market lock | `rpc_svr` (utils, on asnw's `nw_svr`) + asnw's `nw_hub`; writers hand over only raw values, and IO threads encode the JSON |
 | Writer assignment | By `user_id % N` | By market; hot markets can be put in writer groups, each with a writer of its own; deposits and withdrawals go to shared writers by user |
 | Queues and backpressure | The write queue is unbounded; under backlog, memory keeps growing, and clients never get "busy" | Fixed-length queues that reply "busy" when full; when the binlog lags too far or the output queue is over 80% full, write requests are refused at the entry |
-| Output | Writers send directly to Kafka; history and snapshots are written to MySQL | The output thread writes local JSON files and releases events only after the binlog has written them, so nothing is lost |
+| Output | Writers send directly to Kafka; history and snapshots are written to MySQL | The output thread sends to Kafka only the events of requests the binlog has written; Kafka slow or away makes the engine refuse changes, and a message Kafka refuses for good stops changes until a restart, so none is skipped |
 | Locks | `pthread_rwlock`, sleeps right away when the lock is not available | `ut_rwlock`: spins first, then sleeps on a futex |
 | `dict_mt` | Waits for the entry lock while holding the table lock, so one busy entry can block the whole table | Pins the entry and releases the table lock first, then waits for the entry lock |
 | Memory allocation | glibc; every balance lock acquisition mallocs and frees an entry | jemalloc; cross-thread frees inside the lock no longer wait for the arena lock |

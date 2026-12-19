@@ -47,10 +47,77 @@ static int check_fee(const char *key, dec_t fee)
     return 0;
 }
 
+/* the properties of librdkafka of the kafka section: an object of strings,
+ * to name, value, ... NULL. -1 if one is not a string, said on stderr */
+static int read_kafka_config(const json_val *node)
+{
+    size_t count = json_obj_size(node);
+    const char **config = calloc(count * 2 + 1, sizeof(char *));
+    if (config == NULL)
+        return -1;
+    for (size_t i = 0; i < count; i++) {
+        const json_val *val = json_obj_val(node, i);
+        if (!json_is_str(val)) {
+            fprintf(stderr, "config: kafka.config.%s: a string\n", json_obj_key(node, i));
+            free(config);
+            return -1;
+        }
+        config[i * 2] = strdup(json_obj_key(node, i));
+        config[i * 2 + 1] = strdup(json_get_str(val));
+        if (config[i * 2] == NULL || config[i * 2 + 1] == NULL) {
+            free(config);
+            return -1;
+        }
+    }
+    settings.kafka.config = config;
+    return 0;
+}
+
+/*
+ *     "kafka": {
+ *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",     required
+ *         "topics": { "orders": "orders", "trades": "trades", "balances": "balances" },
+ *         "flush_timeout": 10,
+ *         "config": { "compression.type": "lz4", ... }  more of librdkafka
+ *     }
+ */
+static int read_kafka(const json_val *root)
+{
+    const json_val *node = json_obj_get(root, "kafka");
+    if (!json_is_obj(node)) {
+        fprintf(stderr, "config: kafka: required, an object\n");
+        return -1;
+    }
+    ERR_RET_LN(read_cfg_str(node, "brokers", &settings.kafka.brokers, true, NULL));
+    ERR_RET_LN(read_cfg_real(node, "flush_timeout", &settings.kafka.flush_timeout, false, 10));
+
+    const json_val *topics = json_obj_get(node, "topics");
+    if (topics != NULL && !json_is_obj(topics)) {
+        fprintf(stderr, "config: kafka.topics: an object\n");
+        return -1;
+    }
+    ERR_RET_LN(read_cfg_str(topics, "orders", &settings.kafka.topic_orders, false, "orders"));
+    ERR_RET_LN(read_cfg_str(topics, "trades", &settings.kafka.topic_trades, false, "trades"));
+    ERR_RET_LN(read_cfg_str(topics, "balances", &settings.kafka.topic_balances, false, "balances"));
+
+    const json_val *config = json_obj_get(node, "config");
+    if (config != NULL && !json_is_obj(config)) {
+        fprintf(stderr, "config: kafka.config: an object\n");
+        return -1;
+    }
+    if (config == NULL) {
+        settings.kafka.config = calloc(1, sizeof(char *));
+        if (settings.kafka.config == NULL)
+            return -1;
+        return 0;
+    }
+    ERR_RET_LN(read_kafka_config(config));
+    return 0;
+}
+
 /* every setting of the file, and the names of the other files; < 0 at the
  * first that is wrong (minus its line), said on stderr */
-static int read_settings(const json_val *root, char **assets, char **markets, char **fee, char **data_dir,
-        char **message_dir)
+static int read_settings(const json_val *root, char **assets, char **markets, char **fee, char **data_dir)
 {
     ERR_RET_LN(load_cfg_log(root, "log", &settings.log, &settings.log_levels));
     ERR_RET_LN(load_cfg_rpc_svr(root, "svr", &settings.svr));
@@ -80,8 +147,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_int(root, "update_keep_days", &settings.update_keep_days, false, 7));
     ERR_RET_LN(read_cfg_int(root, "finished_keep_seconds", &settings.finished_keep_seconds, false, 10));
     ERR_RET_LN(read_cfg_int(root, "finished_keep_max", &settings.finished_keep_max, false, 10000));
-    ERR_RET_LN(read_cfg_str(root, "message_dir", message_dir, false, NULL));
-    ERR_RET_LN(read_cfg_int(root, "message_keep_days", &settings.message_keep_days, false, 3));
+    ERR_RET_LN(read_kafka(root));
     ERR_RET_LN(read_cfg_uint32(root, "message_queue", &settings.message_queue, false, 64 << 20));
     return 0;
 }
@@ -97,9 +163,9 @@ int init_config(const char *path)
     snprintf(dir, sizeof(dir), "%s", dirname(copy));
     free(copy);
 
-    char *assets = NULL, *markets = NULL, *fee = NULL, *data_dir = NULL, *message_dir = NULL;
+    char *assets = NULL, *markets = NULL, *fee = NULL, *data_dir = NULL;
     int ret = -1;
-    if (read_settings(root, &assets, &markets, &fee, &data_dir, &message_dir) < 0)
+    if (read_settings(root, &assets, &markets, &fee, &data_dir) < 0)
         goto out;
 
     if (settings.writer_num < 1 || settings.writer_num > ME_WRITER_MAX || settings.reader_num < 1 ||
@@ -145,10 +211,12 @@ int init_config(const char *path)
         fprintf(stderr, "config: message_queue is 64 KB to 1 GB\n");
         goto out;
     }
-    if (settings.snapshot_interval < 10 || settings.snapshot_keep < 1 || settings.update_keep_days < 1 ||
-            settings.message_keep_days < 1) {
-        fprintf(stderr, "config: snapshot_interval (>= 10), snapshot_keep, update_keep_days and "
-                "message_keep_days must be positive\n");
+    if (settings.snapshot_interval < 10 || settings.snapshot_keep < 1 || settings.update_keep_days < 1) {
+        fprintf(stderr, "config: snapshot_interval (>= 10), snapshot_keep and update_keep_days must be positive\n");
+        goto out;
+    }
+    if (settings.kafka.flush_timeout < 0 || settings.kafka.flush_timeout > 3600) {
+        fprintf(stderr, "config: kafka.flush_timeout is 0 to 3600 seconds\n");
         goto out;
     }
     if (settings.finished_keep_seconds < 1 || settings.finished_keep_seconds > 3600) {
@@ -170,14 +238,7 @@ int init_config(const char *path)
     settings.markets_path = resolve(dir, markets);
     settings.fee_path = resolve(dir, fee);
     settings.data_dir = resolve(dir, data_dir);
-    if (message_dir) {
-        settings.message_dir = resolve(dir, message_dir);
-    } else {
-        if (asprintf(&settings.message_dir, "%s/message", settings.data_dir) < 0)
-            settings.message_dir = NULL;
-    }
-    if (!settings.assets_path || !settings.markets_path || !settings.fee_path ||
-            !settings.data_dir || !settings.message_dir) {
+    if (!settings.assets_path || !settings.markets_path || !settings.fee_path || !settings.data_dir) {
         fprintf(stderr, "config: out of memory\n");
         goto out;
     }
@@ -188,7 +249,6 @@ out:
     free(markets);
     free(fee);
     free(data_dir);
-    free(message_dir);
     json_free(root);
     return ret;
 }

@@ -46,7 +46,7 @@ Three inputs:
 | Depth | Top N levels for each market and each merge precision | cachecenter broadcast (section 5) |
 | Balances | Available and frozen for each asset of online users | The ws service queries the matching engine every second (section 6) |
 
-The matching engine's output is currently local files (`orders`, `trades`, `balances`). First add Kafka output, or write a bridge program that forwards the files to Kafka.
+The matching engine sends its output to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`).
 
 ---
 
@@ -184,5 +184,4 @@ With permessage-deflate enabled, each message is compressed only once, by the pu
 - Where the user level comes from; whether `delay_time` has multiple tiers by level.
 - Whether latest trades and market status also go through cachecenter.
 - cachecenter is a single point of failure; whether to add a primary and a standby.
-- Matching engine output to Kafka: add Kafka output directly, or write a file bridge program.
 - Benchmark: the cost of each batch `nw_hub_post`, how many connections a single worker thread can push to, the memory limit for slow clients.

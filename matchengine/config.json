@@ -44,6 +44,18 @@
     "update_keep_days": 7,
     "finished_keep_seconds": 10,
     "finished_keep_max": 10000,
-    "message_keep_days": 3,
+    "kafka": {
+        "brokers": "127.0.0.1:9092",
+        "topics": {
+            "orders": "orders",
+            "trades": "trades",
+            "balances": "balances"
+        },
+        "flush_timeout": 10,
+        "config": {
+            "compression.type": "lz4",
+            "linger.ms": "5"
+        }
+    },
     "message_queue": 67108864
 }

@@ -1,7 +1,6 @@
 /*
- * The output in place of Kafka and a history database: orders, trades and
- * the balance history, one JSON object a line, in files of message_dir,
- * a file an hour, kept message_keep_days days. See
+ * The output, to Kafka: orders, trades and the balance history, a JSON
+ * object a message, in the topics of the kafka section of the config. See
  * doc/matchengine_design.md, 11.
  *
  * Only what has substance: an order once it ends, if it was filled at all; a
@@ -14,6 +13,8 @@
 # define _ME_MESSAGE_H_
 
 # include <stdint.h>
+# include <stddef.h>
+# include <stdbool.h>
 
 # include "me_order.h"
 
@@ -64,8 +65,22 @@ void message_discard(void);
  * the writer waits */
 uint64_t message_dropped(void);
 
-/* bytes of the queue of the output in use, of message_queue. Any thread */
+/* bytes of the output not with Kafka yet, of message_queue: the queue of
+ * the thread, and the messages the producer could not take. Any thread */
 size_t message_queue_used(void);
+
+/* Kafka refused a message, or the producer had a fatal error: a message is
+ * missing, and changes are refused until a restart. Any thread */
+bool message_broken(void);
+
+/* for the cli */
+typedef struct message_counts {
+    uint32_t pending;       /* with the producer, not written yet */
+    uint32_t held;          /* the producer could not take them yet */
+    size_t   held_bytes;
+    uint64_t lost;          /* not written, or not known to be */
+} message_counts;
+void message_stats(message_counts *counts);
 
 /* past this percent of message_queue in use, changes are refused */
 # define MESSAGE_QUEUE_REFUSE_PCT   80

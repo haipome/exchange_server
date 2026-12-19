@@ -4,7 +4,7 @@ A spot matching engine demo: limit orders and market orders, user balances (avai
 
 ## Build
 
-Depends on libev, zlib and jemalloc (`apt-get install libev-dev zlib1g-dev libjemalloc-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
+Depends on libev, zlib, jemalloc and librdkafka (`apt-get install libev-dev zlib1g-dev libjemalloc-dev librdkafka-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
 
 ```
 make            # builds ../asnw and ../utils first, then matchengine
@@ -20,18 +20,29 @@ Before you switch the build type, run `make clean`, and clean `../asnw` and `../
 ./matchengine config.json
 ```
 
+The output goes to Kafka (`kafka.brokers` in `config.json`, `127.0.0.1:9092` in the shipped one). For a try on one machine, a single Kafka node in KRaft mode (no ZooKeeper since Kafka 4.0; it needs Java 17 or later) is enough, from the directory of a Kafka release:
+
+```
+bin/kafka-storage.sh format --standalone -t $(bin/kafka-storage.sh random-uuid) -c config/server.properties
+bin/kafka-server-start.sh config/server.properties
+```
+
+Create the topics, or let the broker create them (`auto.create.topics.enable`, on by default).
+
 Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` / `LimitNOFILE=` for the core and file limits. `SIGTERM` stops it in order: it stops accepting requests, finishes the requests in the queues, writes the last round of binlog, then exits.
 
 | File | Content |
 |------|------|
-| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters. Every key, with its default and limits, is listed in section 3 of the design doc |
+| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: brokers, topics, librdkafka settings). Every key, with its default and limits, is listed in section 3 of the design doc |
 | `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
 | `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json` |
 | `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
 
 All fee rates are in [0, 1), with at most 8 decimal places. Write values with decimals as strings (`"0.001"`), not as JSON numbers, so they never turn into floating-point numbers along the way; integers can be written directly.
 
-Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots, named by the time they were taken in UTC, `YYYYMMDD-HHMMSS.snap`, each with a summary `<time>.summary.json`: the total of each asset over all users, a check of the frozen balances against the orders, and the book of each market in figures, for reconciliation and statistics; see the design, section 10.2), `message/` unless `message_dir` is set (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, a file an hour (`<kind>.YYYYMMDDHH.log`, UTC), kept for `message_keep_days` days; fields are described below).
+Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots, named by the time they were taken in UTC, `YYYYMMDD-HHMMSS.snap`, each with a summary `<time>.summary.json`: the total of each asset over all users, a check of the frozen balances against the orders, and the book of each market in figures, for reconciliation and statistics; see the design, section 10.2).
+
+Output: three Kafka topics, `orders`, `trades` and `balances` (names set in `kafka.topics`), one JSON object per message; fields are described below. Trades are keyed by market id, orders and balance history by user id (the id as decimal text), so Kafka keeps the order of a market's trades and of a user's orders and balances. A message is never written twice. If Kafka refuses a message for good, write requests get "service unavailable" (error code 3) until a restart; queries work as usual. Messages given to Kafka but not yet taken when the process is killed are lost (design, section 11).
 
 ## Logs
 
@@ -75,7 +86,7 @@ The command is the `command` number of the rpc header, so the request body holds
 - Size limits: `business` and `source` at most 31 bytes, `detail` at most 4096 bytes of JSON, `asset.query` at most 1024 asset ids; past them, error code 1.
 - The `user_id` of an order cannot be 0. User 0 is the system user that collects fees.
 - A market order fills level by level at the counterparty's prices, until it takes the whole counterparty side or spends all the money. It never rests in the order book, and the remaining frozen amount is returned. When the counterparty side is empty, the reply is error code 16. Price protection: the order fills only up to `market_order_protect` (default 5%, can be set per market) away from the counterparty's best price, upward for a bid and downward for an ask. Beyond that it stops and returns the rest, without an error. The order's `price` is this protection price.
-- When the binlog lags by more than `binlog_max_lag` records, or the output queue is over 80% of `message_queue`, write requests get "service busy" (error code 8) at once. Retry later. Queries are not affected.
+- When the binlog lags by more than `binlog_max_lag` records, or the output waiting (for the output thread, or for Kafka when it is slow or away) is over 80% of `message_queue`, write requests get "service busy" (error code 8) at once. Retry later. Queries are not affected.
 - The reply to a write request (place an order, cancel an order, `asset.update`) is sent only after the binlog has written that request. If you get a success reply, the result survives a process crash (and a power loss when `binlog_fsync` is on). The binlog is flushed every `binlog_flush_interval_ms` milliseconds (default 1), so a reply waits half an interval longer on average. If you get no reply, the result is unknown: you can retry `asset.update` with the same `business_id`, but retrying an order may place it twice. Queries do not wait for the binlog, and may see state that is not yet written.
 - Order of execution: orders and cancels in the same market run in arrival order. Orders in different markets, or a deposit and an order, may be handled by different writer threads, with no ordering guarantee. When a request depends on the result of an earlier one (for example, sell A, then buy B with the money; or deposit, then place an order), wait for the reply to the earlier one before you send the next.
 
@@ -91,11 +102,11 @@ The depth notification port (`depth_notify`, 7318 in the shipped config.json) us
 
 A **trade** is one match between a taker and a maker, and involves both a buyer and a seller. The **filled** of an order is the part of that order that has traded, seen from that order. All numeric fields are strings, written with all decimal places of the asset's or market's precision.
 
-Output files are large, so they use short field names. A short name means the same thing in all three kinds of files: `i` the record's own id, `t` time, `u` user, `m` / `mi` market name / id, `p` price, `q` amount. The tables below list both names.
+The output is large, so it uses short field names. A short name means the same thing in all three topics: `i` the record's own id, `t` time, `u` user, `m` / `mi` market name / id, `p` price, `q` amount. The tables below list both names.
 
-**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail`, and the output file `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
+**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail`, and the output `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
 
-| Reply | `orders` file | Meaning |
+| Reply | `orders` topic | Meaning |
 |------|------|------|
 | `id` | `i` | Order id |
 | `market_id`, `market` | `mi`, `m` | Market |
@@ -105,14 +116,14 @@ Output files are large, so they use short field names. A short name means the sa
 | `ctime`, `mtime` | `ct`, `mt` | Creation time, last update time (Unix seconds, with decimals) |
 | `price`, `amount` | `p`, `q` | Order price, order amount; for a market order, the price is the protection price (the worst price it fills at); for a market bid, the amount is the money to spend |
 | `left` | `l` | Amount not yet filled; for a market bid, the money not yet spent |
-| `frozen` | none | Assets still frozen: stock for an ask, money for a bid. Not in the `orders` file: when an order ends, all of its frozen assets have been returned |
+| `frozen` | none | Assets still frozen: stock for an ask, money for a bid. Not in the `orders` topic: when an order ends, all of its frozen assets have been returned |
 | `filled_stock`, `filled_money` | `fs`, `fm` | Total filled amount (stock) and total filled value (money) |
 | `money_fee`, `stock_fee` | `mf`, `sf` | Total fees paid, split by the asset paid in: the seller always pays in money; the buyer pays in money when its available money is enough, otherwise the fee is taken from the stock it receives |
 | `source` | `src` | Source given when the order was placed |
 
-The `orders` file records only orders that had trades. It records each one once, when it ends (fully filled, cancelled after a partial fill, or a market order that has finished).
+The `orders` topic records only orders that had trades. It records each one once, when it ends (fully filled, cancelled after a partial fill, or a market order that has finished).
 
-**Trades**: the output file `trades`, one line per trade.
+**Trades**: the output `trades`, one message per trade.
 
 | Field | Full name | Meaning |
 |------|------|------|
@@ -127,7 +138,7 @@ The `orders` file records only orders that had trades. It records each one once,
 | `af`, `afi`, `afa` | ask fee, ask fee asset id, ask fee asset | Fee of the seller for this trade, and the asset it is paid in |
 | `bo`, `bu`, `bf`, `bfi`, `bfa` | bid … | Same, for the buyer |
 
-**Balance history**: the output file `balances`. It records a change only when the total (available + frozen) of one asset of a user changes: deposits, withdrawals, amounts paid and received in trades, and fees. Freezing and unfreezing do not change the total, so they are not recorded.
+**Balance history**: the output `balances`. It records a change only when the total (available + frozen) of one asset of a user changes: deposits, withdrawals, amounts paid and received in trades, and fees. Freezing and unfreezing do not change the total, so they are not recorded.
 
 | Field | Full name | Meaning |
 |------|------|------|
@@ -159,13 +170,15 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 | Command | Purpose |
 |------|------|
-| `status` | Number of users, resting orders and business ids, the last order and trade ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, write requests refused because of these, output events dropped because the binlog broke, number of special fees |
+| `status` | Number of users, resting orders and business ids, the last order and trade ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, Kafka (messages with the producer, held, lost, broken), write requests refused because of these, output events dropped because the binlog broke, number of special fees |
 | `market` / `market suspend <id or name>` / `market resume <id or name>` | View, suspend, resume markets |
 | `fee reload` / `fee show <user_id>` | Reload fee.json, show the fee rates of a user |
 | `snapshot` | Take a snapshot now |
 | `log <levels>` | Change the log levels |
 
 ## Tests
+
+The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`) that creates topics, and `pip install confluent-kafka`. Each run writes to topics of its own, `me_test.<pid>.<n>.<kind>`, and deletes them when it passes.
 
 ```
 cd ../test
