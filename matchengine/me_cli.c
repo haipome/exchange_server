@@ -54,8 +54,8 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     nw_cli_printf(ses, "output queue: %zu of %u bytes used\n", message_queue_used(), settings.message_queue);
     message_counts counts;
     message_stats(&counts);
-    nw_cli_printf(ses, "kafka: %u with the producer, %u held (%zu bytes), %"PRIu64" lost%s\n", counts.pending,
-            counts.held, counts.held_bytes, counts.lost, message_broken() ? ", BROKEN: changes are refused, restart" : "");
+    nw_cli_printf(ses, "kafka: %u messages (%"PRIu64" bytes) with the producer, %"PRIu64" lost%s\n", counts.pending,
+            counts.pending_bytes, counts.lost, message_broken() ? ", BROKEN: changes are refused, restart" : "");
     nw_cli_printf(ses, "changes refused for the binlog or the output behind: %"PRIu64"\n", server_changes_refused());
     nw_cli_printf(ses, "messages dropped (the binlog broke before them): %"PRIu64"\n", message_dropped());
     nw_cli_printf(ses, "special fees: %zu\n", fee_special_count());

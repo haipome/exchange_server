@@ -712,10 +712,24 @@ def test_bad_writer_group(binary):
     shutil.rmtree(work)
 
 
+def test_kafka_queue_limit(binary):
+    """a limit of the queue of librdkafka in kafka.config: the engine sets
+    them, and refuses to start"""
+    work = tempfile.mkdtemp(prefix="me_test_bad_")
+    eng = Engine(binary, work)
+    eng.cfg["kafka"]["config"]["queue.buffering.max.messages"] = "1000"
+    eng.save()
+    r = subprocess.run([binary, os.path.join(work, "config.json")], stderr=subprocess.PIPE, text=True, timeout=30)
+    check(r.returncode != 0 and "kafka.config.queue.buffering.max.messages: set by the engine" in r.stderr,
+          f"a limit of the queue of Kafka: exit {r.returncode}, {r.stderr.strip()}")
+    shutil.rmtree(work)
+
+
 def main():
     binary = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="me_test_")
     test_bad_writer_group(binary)
+    test_kafka_queue_limit(binary)
     eng = Engine(binary, work)
     eng.start()
     c = Client("127.0.0.1", PORT)

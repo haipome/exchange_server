@@ -7,12 +7,18 @@
  *                  (message_order, message_trade, message_balance)
  *   the output's   makes their text, and gives it to the producer of Kafka
  *                  (asnw's as_kafka), which it owns: created when the thread
- *                  starts, released when it stops. A message the producer
- *                  can't take now (its queue is full: Kafka is slow or
- *                  away) waits in `held`, in order, with every one after
- *                  it, until the producer takes them
+ *                  starts, released when it stops. It stores how much the
+ *                  producer holds after each message given and each told
  *   any thread     how much waits (message_queue_used), whether the output
  *                  is broken (message_broken), the counts of the cli
+ *
+ * Room: the producer never refuses a message for a full queue, as the
+ * limits of librdkafka's queue are off (me_config.c sets them). What it
+ * holds counts in message_queue_used with the queue of the thread, and
+ * past MESSAGE_QUEUE_REFUSE_PCT of message_queue changes are refused at
+ * the entry (check_load in me_main.c): the bytes of the output are bounded
+ * there, before a request is taken, not by the producer. So a message is
+ * never refused for room; one refused all the same breaks the output.
  *
  * Order: Kafka keeps the order of a partition, and the key picks the
  * partition. Trades go by market (the K-line service counts the trades of
@@ -31,15 +37,14 @@
 # include <sched.h>
 # include <unistd.h>
 # include <inttypes.h>
+# include <errno.h>
 
 # include "me_message.h"
 # include "me_config.h"
 # include "nw_exe.h"
 # include "ut_json.h"
 # include "nw_log.h"
-# include "nw_timer.h"
 # include "as_kafka.h"
-# include "ut_list.h"
 # include "ut_misc.h"
 # include "ut_define.h"
 # include "me_writer.h"
@@ -59,22 +64,11 @@
  * waits (MESSAGE_QUEUE_REFUSE_PCT) */
 # define MESSAGE_KAFKA_TIMEOUT  2000000.0
 
-/* the held messages are given to the producer again this often */
-# define HELD_RETRY_SECONDS     0.01
-
 enum {
     EVENT_ORDER = 1,
     EVENT_TRADE,
     EVENT_BALANCE,
 };
-
-/* a message the producer could not take yet, waiting in its place */
-typedef struct held_msg {
-    const char *topic;
-    uint64_t    key;
-    size_t      size;
-    char        value[];
-} held_msg;
 
 /*
  * What a writer thread hands over: values only, the text is made by the
@@ -126,13 +120,10 @@ static uint64_t dropped;
 
 /* the thread of the output only */
 static as_kafka_producer *producer;
-static list_t            *held;         /* of held_msg, oldest first */
-static nw_timer           held_timer;
 
 /* shared, atomic: written by the thread of the output, read by any */
-static size_t   held_bytes;             /* of the held messages, counted in message_queue_used */
-static uint32_t held_count;
-static uint32_t kafka_pending;          /* given to the producer, not told yet (as of the last HELD_RETRY_SECONDS) */
+static uint32_t kafka_pending;          /* given to the producer, not told yet */
+static uint64_t kafka_bytes;            /* their keys and values, counted in message_queue_used */
 static uint64_t kafka_lost;             /* not written, or not known to be: an error, or the stop */
 static int      broken;                 /* Kafka refused a message, or the producer had a fatal error */
 
@@ -234,7 +225,7 @@ size_t message_queue_used(void)
         return 0;
     size_t size;
     nw_exe_pending(exe, NULL, &size);
-    return size + __atomic_load_n(&held_bytes, __ATOMIC_RELAXED);
+    return size + (size_t)__atomic_load_n(&kafka_bytes, __ATOMIC_RELAXED);
 }
 
 bool message_broken(void)
@@ -245,8 +236,7 @@ bool message_broken(void)
 void message_stats(message_counts *counts)
 {
     counts->pending = __atomic_load_n(&kafka_pending, __ATOMIC_RELAXED);
-    counts->held = __atomic_load_n(&held_count, __ATOMIC_RELAXED);
-    counts->held_bytes = __atomic_load_n(&held_bytes, __ATOMIC_RELAXED);
+    counts->pending_bytes = __atomic_load_n(&kafka_bytes, __ATOMIC_RELAXED);
     counts->lost = __atomic_load_n(&kafka_lost, __ATOMIC_RELAXED);
 }
 
@@ -267,9 +257,19 @@ static void set_broken(const char *why)
         log_fatal("message: the output to Kafka is broken, changes are refused until a restart: %s", why);
 }
 
+/* how much the producer holds, for the entry and the cli */
+static void store_stats(void)
+{
+    as_kafka_producer_stats stats;
+    as_kafka_producer_get_stats(producer, &stats);
+    __atomic_store_n(&kafka_pending, stats.pending, __ATOMIC_RELAXED);
+    __atomic_store_n(&kafka_bytes, stats.pending_bytes, __ATOMIC_RELAXED);
+}
+
 /* a message, once Kafka has it, or can't have it */
 static void on_delivered(as_kafka_reply *reply, void *privdata)
 {
+    store_stats();
     switch (reply->status) {
     case AS_KAFKA_OK:
         return;
@@ -296,8 +296,9 @@ static void on_kafka_fatal(const char *message)
     set_broken(message);
 }
 
-/* a message to the producer: 0, or -1 if it can't take it now */
-static int produce(const char *topic, uint64_t key, const char *value, size_t size)
+/* a message to the producer. One it refuses is missing in its place: not
+ * for room, which it always has (see the top), but too big, or no memory */
+static void send_message(const char *topic, uint64_t key, const char *value, size_t size)
 {
     char key_text[24];
     int key_size = snprintf(key_text, sizeof(key_text), "%"PRIu64, key);
@@ -309,81 +310,20 @@ static int produce(const char *topic, uint64_t key, const char *value, size_t si
     msg.key_size = (size_t)key_size;
     msg.value = value;
     msg.value_size = size;
-    return as_kafka_produce(producer, &msg, on_delivered, NULL);
-}
-
-/* a message that waits, after those that wait already */
-static void hold(const char *topic, uint64_t key, const char *value, size_t size)
-{
-    held_msg *msg = malloc(sizeof(held_msg) + size);
-    if (msg == NULL) {
+    if (as_kafka_produce(producer, &msg, on_delivered, NULL) < 0) {
+        char why[128];
+        snprintf(why, sizeof(why), "a message of %zu bytes to %s refused by the producer: %s", size, topic,
+                strerror(errno));
         __atomic_add_fetch(&kafka_lost, 1, __ATOMIC_RELAXED);
-        set_broken("out of memory for a message that waits");
+        set_broken(why);
         return;
     }
-    msg->topic = topic;
-    msg->key = key;
-    msg->size = size;
-    memcpy(msg->value, value, size);
-    if (list_add_tail(held, msg) == NULL) {
-        free(msg);
-        __atomic_add_fetch(&kafka_lost, 1, __ATOMIC_RELAXED);
-        set_broken("out of memory for a message that waits");
-        return;
-    }
-    __atomic_add_fetch(&held_bytes, sizeof(held_msg) + size, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&held_count, 1, __ATOMIC_RELAXED);
-}
-
-/* a message of an event: to the producer, or held while others are */
-static void send_message(const char *topic, uint64_t key, const char *value, size_t size)
-{
-    if (list_len(held) > 0) {
-        hold(topic, key, value, size);
-        return;
-    }
-    if (produce(topic, key, value, size) < 0)
-        hold(topic, key, value, size);
-}
-
-/* the held messages to the producer, oldest first, while it takes them */
-static void give_held(void)
-{
-    for (;;) {
-        list_node *node = list_head(held);
-        if (node == NULL)
-            break;
-        held_msg *msg = node->value;
-        if (produce(msg->topic, msg->key, msg->value, msg->size) < 0)
-            break;
-        __atomic_sub_fetch(&held_bytes, sizeof(held_msg) + msg->size, __ATOMIC_RELAXED);
-        __atomic_sub_fetch(&held_count, 1, __ATOMIC_RELAXED);
-        list_del(held, node);
-    }
-}
-
-static void on_held_timer(nw_timer *timer, void *privdata)
-{
-    give_held();
-    as_kafka_producer_stats stats;
-    as_kafka_producer_get_stats(producer, &stats);
-    __atomic_store_n(&kafka_pending, stats.pending, __ATOMIC_RELAXED);
-}
-
-static void held_free(void *value)
-{
-    free(value);
+    store_stats();
 }
 
 static int on_thread_start(nw_exe *e)
 {
     pthread_setname_np(pthread_self(), "me_message");
-    list_type type;
-    memset(&type, 0, sizeof(type));
-    type.free = held_free;
-    held = list_create(&type);
-    if (held == NULL)
-        return -1;
 
     as_kafka_producer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
@@ -396,29 +336,19 @@ static int on_thread_start(nw_exe *e)
     producer = as_kafka_producer_create(&cfg);
     if (producer == NULL) {
         log_error("message: can't make the producer of Kafka, brokers %s", settings.kafka.brokers);
-        list_release(held);
         return -1;
     }
-    nw_timer_set(&held_timer, HELD_RETRY_SECONDS, true, on_held_timer, NULL);
-    nw_timer_start(&held_timer);
     log_info("message: output thread started, to Kafka %s: topics %s, %s, %s", settings.kafka.brokers,
             settings.kafka.topic_orders, settings.kafka.topic_trades, settings.kafka.topic_balances);
     return 0;
 }
 
-/* the stop, after the last event: what waits to the producer, which is
- * given flush_timeout to write it all */
+/* the stop, after the last event: the producer is given flush_timeout to
+ * write what it holds; what it can't is told as lost (AS_KAFKA_SHUTDOWN) */
 static void on_thread_stop(nw_exe *e)
 {
-    nw_timer_stop(&held_timer);
-    give_held();
-    uint32_t left = (uint32_t)list_len(held);
     as_kafka_producer_release(producer);
     producer = NULL;
-    if (left > 0)
-        __atomic_add_fetch(&kafka_lost, left, __ATOMIC_RELAXED);
-    list_release(held);
-    held = NULL;
     uint64_t lost = __atomic_load_n(&kafka_lost, __ATOMIC_RELAXED);
     if (lost > 0)
         log_fatal("message: %"PRIu64" messages not written to Kafka, or not known to be", lost);

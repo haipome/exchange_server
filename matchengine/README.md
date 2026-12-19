@@ -33,7 +33,7 @@ Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` 
 
 | File | Content |
 |------|------|
-| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: brokers, topics, librdkafka settings). Every key, with its default and limits, is listed in section 3 of the design doc |
+| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: brokers, topics, librdkafka settings, except the limits of its queue, which the engine sets: the output is bounded by `message_queue`). Every key, with its default and limits, is listed in section 3 of the design doc |
 | `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
 | `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json` |
 | `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
@@ -170,7 +170,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 | Command | Purpose |
 |------|------|
-| `status` | Number of users, resting orders and business ids, the last order and trade ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, Kafka (messages with the producer, held, lost, broken), write requests refused because of these, output events dropped because the binlog broke, number of special fees |
+| `status` | Number of users, resting orders and business ids, the last order and trade ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, Kafka (messages and bytes with the producer, lost, broken), write requests refused because of these, output events dropped because the binlog broke, number of special fees |
 | `market` / `market suspend <id or name>` / `market resume <id or name>` | View, suspend, resume markets |
 | `fee reload` / `fee show <user_id>` | Reload fee.json, show the fee rates of a user |
 | `snapshot` | Take a snapshot now |

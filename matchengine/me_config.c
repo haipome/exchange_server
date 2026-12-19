@@ -13,6 +13,10 @@
 # include "me_depth.h"
 # include "ut_misc.h"
 
+/* how many properties of librdkafka the engine adds to those of the file:
+ * the limits of its queue, see read_kafka_config */
+# define KAFKA_QUEUE_LIMITS  2
+
 me_settings settings;
 
 /* a path given in the configuration: as it is if absolute, else relative
@@ -47,18 +51,29 @@ static int check_fee(const char *key, dec_t fee)
     return 0;
 }
 
-/* the properties of librdkafka of the kafka section: an object of strings,
- * to name, value, ... NULL. -1 if one is not a string, said on stderr */
+/* the properties of librdkafka of the kafka section (node may be NULL): an
+ * object of strings, to name, value, ... NULL, then the limits of the queue
+ * the engine sets. -1 if one is not a string, or is a limit of the queue,
+ * said on stderr */
 static int read_kafka_config(const json_val *node)
 {
-    size_t count = json_obj_size(node);
-    const char **config = calloc(count * 2 + 1, sizeof(char *));
+    size_t count = 0;
+    if (node != NULL)
+        count = json_obj_size(node);
+    /* those of the file, then the limits of the queue */
+    const char **config = calloc(count * 2 + KAFKA_QUEUE_LIMITS * 2 + 1, sizeof(char *));
     if (config == NULL)
         return -1;
     for (size_t i = 0; i < count; i++) {
         const json_val *val = json_obj_val(node, i);
         if (!json_is_str(val)) {
             fprintf(stderr, "config: kafka.config.%s: a string\n", json_obj_key(node, i));
+            free(config);
+            return -1;
+        }
+        if (strncmp(json_obj_key(node, i), "queue.buffering.max.", 20) == 0) {
+            fprintf(stderr, "config: kafka.config.%s: set by the engine, the output is bounded by message_queue\n",
+                    json_obj_key(node, i));
             free(config);
             return -1;
         }
@@ -69,6 +84,14 @@ static int read_kafka_config(const json_val *node)
             return -1;
         }
     }
+    /* the queue of librdkafka without limits: the producer never refuses a
+     * message for room, as the entry refuses changes once the output takes
+     * too much of message_queue, with what the producer holds (me_message.c).
+     * The most bytes librdkafka takes, and no limit of count */
+    config[count * 2] = "queue.buffering.max.kbytes";
+    config[count * 2 + 1] = "2147483647";
+    config[count * 2 + 2] = "queue.buffering.max.messages";
+    config[count * 2 + 3] = "0";
     settings.kafka.config = config;
     return 0;
 }
@@ -104,12 +127,6 @@ static int read_kafka(const json_val *root)
     if (config != NULL && !json_is_obj(config)) {
         fprintf(stderr, "config: kafka.config: an object\n");
         return -1;
-    }
-    if (config == NULL) {
-        settings.kafka.config = calloc(1, sizeof(char *));
-        if (settings.kafka.config == NULL)
-            return -1;
-        return 0;
     }
     ERR_RET_LN(read_kafka_config(config));
     return 0;

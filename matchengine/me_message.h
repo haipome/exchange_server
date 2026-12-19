@@ -66,7 +66,7 @@ void message_discard(void);
 uint64_t message_dropped(void);
 
 /* bytes of the output not with Kafka yet, of message_queue: the queue of
- * the thread, and the messages the producer could not take. Any thread */
+ * the thread, and the keys and values the producer holds. Any thread */
 size_t message_queue_used(void);
 
 /* Kafka refused a message, or the producer had a fatal error: a message is
@@ -76,8 +76,7 @@ bool message_broken(void);
 /* for the cli */
 typedef struct message_counts {
     uint32_t pending;       /* with the producer, not written yet */
-    uint32_t held;          /* the producer could not take them yet */
-    size_t   held_bytes;
+    uint64_t pending_bytes; /* their keys and values */
     uint64_t lost;          /* not written, or not known to be */
 } message_counts;
 void message_stats(message_counts *counts);
