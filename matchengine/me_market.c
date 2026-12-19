@@ -11,7 +11,7 @@
 # include "me_binlog.h"
 # include "me_config.h"
 # include "ut_config.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "ut_misc.h"
 # include "nw_loop.h"
 

@@ -253,18 +253,18 @@ int load_cfg_log(const json_val *root, const char *key, log_cfg *cfg)
     ERR_GOTO(read_cfg_int(node, "num", &cfg->num, false, 100), bad);
     ERR_GOTO(read_cfg_int(node, "keep", &cfg->keep, false, 7), bad);
 
-    cfg->flag = dlog_read_flag(flag);
+    cfg->flag = nw_log_parse_levels(flag);
     free(flag);
     flag = NULL;
 
     if (strcasecmp(shift, "size") == 0)
-        cfg->shift = DLOG_SHIFT_BY_SIZE;
+        cfg->shift = NW_LOG_ROTATE_BY_SIZE;
     else if (strcasecmp(shift, "min") == 0)
-        cfg->shift = DLOG_SHIFT_BY_MIN;
+        cfg->shift = NW_LOG_ROTATE_BY_MINUTE;
     else if (strcasecmp(shift, "hour") == 0)
-        cfg->shift = DLOG_SHIFT_BY_HOUR;
+        cfg->shift = NW_LOG_ROTATE_BY_HOUR;
     else if (strcasecmp(shift, "day") == 0)
-        cfg->shift = DLOG_SHIFT_BY_DAY;
+        cfg->shift = NW_LOG_ROTATE_BY_DAY;
     else {
         fail("shift: \"%s\" is none of size, min, hour, day", shift);
         goto bad;
@@ -280,11 +280,18 @@ bad:
 
 int init_log_cfg(const log_cfg *cfg)
 {
-    dlog_t *log = dlog_init(cfg->path, cfg->shift, (size_t)cfg->max, cfg->num, cfg->keep);
+    nw_log_cfg lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.path = cfg->path;
+    lc.rotate = cfg->shift;
+    lc.max_file_size = (size_t)cfg->max;
+    lc.max_file_count = cfg->num;
+    lc.keep = cfg->keep;
+    nw_log *log = nw_log_create(&lc);
     if (log == NULL)
         return fail("log: can't open %s: %s", cfg->path, strerror(errno));
-    dlog_default = log;
-    __atomic_store_n(&dlog_default_flag, cfg->flag, __ATOMIC_RELAXED);
+    nw_log_default = log;
+    __atomic_store_n(&nw_log_levels, cfg->flag, __ATOMIC_RELAXED);
     return 0;
 }
 

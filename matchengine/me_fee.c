@@ -13,7 +13,7 @@
 # include "me_config.h"
 # include "ut_config.h"
 # include "ut_dict.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "nw_timer.h"
 
 /* seconds a table stays after it was replaced: a reader holds it for a

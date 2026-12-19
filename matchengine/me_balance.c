@@ -7,7 +7,7 @@
 
 # include "me_balance.h"
 # include "me_binlog.h"
-# include "ut_log.h"
+# include "nw_log.h"
 
 /* a field of a balance, for move */
 typedef enum balance_field {

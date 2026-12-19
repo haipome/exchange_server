@@ -23,7 +23,7 @@
 # include "ut_rwlock.h"
 # include "me_reader.h"
 # include "nw_cli.h"
-# include "ut_log.h"
+# include "nw_log.h"
 
 static nw_cli *cli;
 
@@ -151,8 +151,8 @@ static void on_log(nw_ses *ses, int argc, char *argv[])
         }
         n += (size_t)w;
     }
-    int flag = dlog_read_flag(levels);
-    __atomic_store_n(&dlog_default_flag, flag, __ATOMIC_RELAXED);
+    int flag = nw_log_parse_levels(levels);
+    __atomic_store_n(&nw_log_levels, flag, __ATOMIC_RELAXED);
     nw_cli_printf(ses, "ok\n");
 }
 

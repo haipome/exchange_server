@@ -36,13 +36,12 @@
 # include "me_reader.h"
 # include "nw_loop.h"
 # include "nw_timer.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "ut_misc.h"
 # include "ut_signal.h"
 
 static nw_timer flush_timer;
 static nw_timer expire_timer;
-static nw_timer log_timer;
 
 /* refuse changes while the binlog or the output is behind, see me_server.h.
  * Every flush tick, idle or not */
@@ -82,11 +81,6 @@ static void on_expire(nw_timer *t, void *privdata)
     funds_expire(nw_loop_now() - settings.update_keep_days * 86400.0);
 }
 
-static void on_log(nw_timer *t, void *privdata)
-{
-    dlog_check_all();
-}
-
 static void on_signal(int signum, void *privdata)
 {
     log_info("signal %d: stopping", signum);
@@ -97,7 +91,7 @@ static void on_signal(int signum, void *privdata)
 static int fail(const char *what)
 {
     log_fatal("%s", what);
-    dlog_flush_all();
+    nw_log_flush();
     return EXIT_FAILURE;
 }
 
@@ -127,7 +121,7 @@ int main(int argc, char *argv[])
     if (init_log() < 0)
         return EXIT_FAILURE;
     /* a crash writes out the logs and its stack before the process ends */
-    if (signal_crash_init(dlog_default, NULL) < 0)
+    if (signal_crash_init(nw_log_default, NULL) < 0)
         return fail("the handlers of a crash can't be set");
     rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     /* before any thread sends: inside the network of the exchange TCP's own
@@ -177,8 +171,6 @@ int main(int argc, char *argv[])
     nw_timer_start(&flush_timer);
     nw_timer_set(&expire_timer, 3600, true, on_expire, NULL);
     nw_timer_start(&expire_timer);
-    nw_timer_set(&log_timer, 0.1, true, on_log, NULL);
-    nw_timer_start(&log_timer);
     nw_loop_signal(SIGTERM, on_signal, NULL);
     nw_loop_signal(SIGINT, on_signal, NULL);
     on_expire(NULL, NULL);
@@ -205,6 +197,6 @@ int main(int argc, char *argv[])
     while (waitpid(-1, NULL, 0) > 0)
         ;                       /* a snapshot being written */
     log_vip("matchengine stopped");
-    dlog_flush_all();
+    nw_log_release(nw_log_default);
     return EXIT_SUCCESS;
 }

@@ -2,7 +2,7 @@
  * Signals of the process that every service handles the same way.
  *
  * A crash (SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT) is caught: what the
- * logs hold in their buffers is written out (dlog_flush_all_signal), a line
+ * logs hold in their buffers is written out (nw_log_flush_all_signal), a line
  * saying which signal goes to stderr, the stack of the thread that crashed
  * to the log, and the signal is raised again with its default action, so
  * that the process ends as it would have: with a core dump if the system
@@ -18,7 +18,7 @@
 # ifndef _UT_SIGNAL_H_
 # define _UT_SIGNAL_H_
 
-# include "ut_log.h"
+# include "nw_log.h"
 
 /*
  * Catch the signals of a crash. log: where the stack goes, NULL for stderr.
@@ -28,7 +28,7 @@
  * at the start, after the logs are made. Returns 0, or -1 if a handler
  * could not be set.
  */
-int signal_crash_init(dlog_t *log, void (*on_crash)(int signum));
+int signal_crash_init(nw_log *log, void (*on_crash)(int signum));
 
 /* SIGPIPE ignored: a write to a peer that is gone fails with EPIPE in place
  * of ending the process */

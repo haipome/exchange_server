@@ -8,7 +8,7 @@
 
 # include "ut_signal.h"
 
-static dlog_t *crash_log;
+static nw_log *crash_log;
 static void (*crash_fn)(int signum);
 static int crashed;
 
@@ -64,9 +64,9 @@ static void on_crash_signal(int signum)
     if (__atomic_exchange_n(&crashed, 1, __ATOMIC_SEQ_CST) == 0) {
         if (crash_fn)
             crash_fn(signum);
-        dlog_flush_all_signal();
+        nw_log_flush_all_signal();
         say(signum);
-        dlog_backtrace_signal(crash_log);
+        nw_log_backtrace_signal(crash_log);
     }
     /* SA_RESETHAND has given the signal its default action back: raised
      * again, it ends the process once the handler returns */
@@ -74,7 +74,7 @@ static void on_crash_signal(int signum)
     raise(signum);
 }
 
-int signal_crash_init(dlog_t *log, void (*on_crash)(int signum))
+int signal_crash_init(nw_log *log, void (*on_crash)(int signum))
 {
     crash_log = log;
     crash_fn = on_crash;

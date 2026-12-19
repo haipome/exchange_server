@@ -48,7 +48,7 @@ exchange_server/
 │   ├── ut_skiplist.c/.h    skip list, used by the order book
 │   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
 │   ├── ut_rpc*.c/.h        rpc protocol, server, client (the rpc/ directory of haipome/asnw)
-│   ├── ...                 dict, list, JSON, log, config, pack, crc32, crash signal handling
+│   ├── ...                 dict, list, JSON, config, pack, crc32, crash signal handling (the log is nw_log, in asnw)
 │   └── test/               tests of utils
 ├── matchengine/
 │   ├── README.md           usage: build, run, rpc, fields, cli, tests
@@ -230,7 +230,8 @@ IO thread × thread_count (rpc_svr + nw_hub)
 writer thread × (writer groups + writer_num) (nw_exe)   market lock + balance lock; produce binlog records and output events
 reader thread × reader_num (nw_exe)   read locks; copy data inside the lock, encode JSON outside the lock, send replies itself
 binlog thread × 1 (nw_exe)            merge the records of all writers, write files
-output thread × 1 (nw_exe)            encode events as JSON, write local files
+output thread × 1 (nw_exe)            encode events as JSON, write local files (its own writes, not nw_log: section 11)
+log thread × 1 (nw_log)               write the lines of the log, every 10 ms; threads that log only copy a line into its buffer
 depth thread × 1 (nw_exe)             build depth snapshots periodically, run the depth notification service (section 13)
 main thread                           cli; timers: binlog flush, snapshot, business id expiry, freeing old fee tables
 ```
@@ -563,7 +564,7 @@ Replies to write requests (place, cancel, `asset.update`), and their output even
 ### 10.1 Snapshot
 
 1. The main thread posts a snapshot task to every writer thread and reader thread, and all threads meet at a barrier: all of them are between requests and hold no locks.
-2. Record the current global sequence number S, flush the text log buffers (so the child does not write them a second time), `fork()`.
+2. Record the current global sequence number S, `fork()`. The child writes no log: the thread of `nw_log` does not go on in a child.
 3. The parent releases the barrier. Before processing its next request, each writer hands its buffer to the binlog thread, with S as the watermark (`binlog_snapshot_flush`). The cut point of this round is exactly S: all writers stopped between requests, so no request crosses S. The binlog thread writes a segment that ends at S, and the next segment goes into a new file `<S+1>.bin`. The changes after the snapshot of S start from the first record of `<S+1>.bin`.
 4. The child writes balances, orders, market status, business ids and global counters to `data_dir/snapshot/<time>.snap.tmp`, and renames it to `<time>.snap` when done. `<time>` is when the snapshot was taken, in UTC, `YYYYMMDD-HHMMSS` (`20261219-061054.snap`), for people to read; S is in the head of the file, and the order of the snapshots and the binlog that follows each one are found from S, never from the name, as a clock can step back. A second snapshot within the same second is refused.
 5. Then the child writes the summary `<time>.summary.json` (section 10.2), from totals it adds up during the same walk over the balances and orders.
@@ -643,7 +644,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 
 - Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and writes the files.
 - Output is never lost: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
-- Three kinds of files, one JSON object per line, split by hour, kept for `message_keep_days` days:
+- Three kinds of files, one JSON object per line, a file an hour, `<kind>.YYYYMMDDHH.log` in UTC, kept for `message_keep_days` days. The output thread writes them itself, buffered and written every 10 ms or each 1 MB, not with `nw_log`: a log drops a line when its buffer is full, and writes a line of its own to say so, and the output may neither lose a line nor hold one that is not JSON. A write that fails is tried again until it goes; meanwhile the queue fills and changes are refused at the entry (section 4).
   - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded. Section 15 has an idea to record them for most users.
   - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
   - `balances`: balance history, each line with a balance id of its own (`i`, a unique key for a history database, see `doc/history_design.md`), recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded.
@@ -703,7 +704,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 **Crash**: `ut_signal` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT:
 
-- Write the log buffers to file, write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
+- Write the log buffers to file (`nw_log_flush_all_signal`), write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
 - asnw worker threads do not block these signals, so the handler runs on the crashing thread.
 - Records not yet written to the binlog are lost, but none of their requests has been replied to, and their output events have not been sent either: a reply that says success is never lost (section 9.5).
 

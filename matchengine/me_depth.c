@@ -28,7 +28,7 @@
 # include "nw_exe.h"
 # include "nw_loop.h"
 # include "nw_timer.h"
-# include "ut_log.h"
+# include "nw_log.h"
 
 /* the depth thread, and what lives on it */
 static nw_exe      *depth_exe;

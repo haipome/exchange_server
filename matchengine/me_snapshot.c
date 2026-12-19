@@ -56,7 +56,7 @@
 # include "nw_timer.h"
 # include "ut_pack.h"
 # include "ut_crc32.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "ut_misc.h"
 # include "ut_json.h"
 # include "nw_loop.h"
@@ -533,7 +533,7 @@ int snapshot_start(void)
      * clock itself, not the loop's: in one callback that one stands still */
     double start = current_timestamp();
     uint64_t index = __atomic_load_n(&binlog_index, __ATOMIC_SEQ_CST);
-    dlog_flush_all();
+    /* the child writes no log: the thread of nw_log does not go on in it */
     pid_t pid = fork();
     if (pid == 0)
         _exit(child_run(index, snap_time, name));

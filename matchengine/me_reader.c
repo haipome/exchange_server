@@ -19,7 +19,7 @@
 # include "me_depth.h"
 # include "me_snapshot.h"
 # include "nw_exe.h"
-# include "ut_log.h"
+# include "nw_log.h"
 
 /* the balances asset.query gives */
 typedef struct asset_balance {

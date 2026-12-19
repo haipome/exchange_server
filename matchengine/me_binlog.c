@@ -69,7 +69,7 @@
 # include "nw_exe.h"
 # include "ut_pack.h"
 # include "ut_crc32.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "ut_misc.h"
 
 # define RECORD_HEAD    4           /* the size field of a record, u32 */

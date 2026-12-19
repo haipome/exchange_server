@@ -31,11 +31,11 @@ Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` 
 
 All fee rates are in [0, 1), with at most 8 decimal places. Write values with decimals as strings (`"0.001"`), not as JSON numbers, so they never turn into floating-point numbers along the way; integers can be written directly.
 
-Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots, named by the time they were taken in UTC, `YYYYMMDD-HHMMSS.snap`, each with a summary `<time>.summary.json`: the total of each asset over all users, a check of the frozen balances against the orders, and the book of each market in figures, for reconciliation and statistics; see the design, section 10.2), `message/` unless `message_dir` is set (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, split by hour, kept for `message_keep_days` days; fields are described below).
+Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots, named by the time they were taken in UTC, `YYYYMMDD-HHMMSS.snap`, each with a summary `<time>.summary.json`: the total of each asset over all users, a check of the frozen balances against the orders, and the book of each market in figures, for reconciliation and statistics; see the design, section 10.2), `message/` unless `message_dir` is set (output: three kinds of files, `orders`, `trades` and `balances`, one JSON per line, a file an hour (`<kind>.YYYYMMDDHH.log`, UTC), kept for `message_keep_days` days; fields are described below).
 
 ## Logs
 
-`log.flag` in `config.json` sets the levels (default `fatal, error, warn, info`); cli `log <levels>` changes them while running. What each level has:
+The log is asnw's `nw_log`: a thread that logs copies the line into a buffer, and a thread of the log writes the files every 10 ms. `log.flag` in `config.json` sets the levels (default `fatal, error, warn, info`); cli `log <levels>` changes them while running. What each level has:
 
 | Level | What |
 |------|------|

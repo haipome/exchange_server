@@ -71,8 +71,8 @@ int main(void)
 
     log_cfg log; memset(&log, 0, sizeof log);
     CHECK(load_cfg_log(root, "log", &log) == 0);
-    CHECK(strcmp(log.path, logpath) == 0 && log.shift == DLOG_SHIFT_BY_HOUR && log.keep == 3 && log.num == 100);
-    CHECK(log.flag == (DLOG_FATAL | DLOG_ERROR | DLOG_INFO));
+    CHECK(strcmp(log.path, logpath) == 0 && log.shift == NW_LOG_ROTATE_BY_HOUR && log.keep == 3 && log.num == 100);
+    CHECK(log.flag == (NW_LOG_FATAL | NW_LOG_ERROR | NW_LOG_INFO));
 
     rpc_svr_cfg rs; memset(&rs, 0, sizeof rs);
     CHECK(load_cfg_rpc_svr(root, "svr", &rs) == 0);
@@ -142,8 +142,9 @@ int main(void)
     CHECK(create_dir(logdir) == 0 || 1);
     CHECK(init_log_cfg(&log) == 0);
     log_info("config read: fee %s", dec_str(fee, false));
-    dlog_flush_all();
-    free(log.path);         /* dlog_init keeps a copy */
+    nw_log_flush();
+    nw_log_release(nw_log_default);
+    free(log.path);         /* nw_log_create keeps a copy */
 
     json_free(bad);
     json_free(root);

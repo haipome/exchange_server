@@ -11,7 +11,7 @@
 # include "me_message.h"
 # include "ut_dict_mt.h"
 # include "ut_misc.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "nw_loop.h"
 
 static dict_mt_t *dict_funds;       /* funds_key -> double, the time it was done */

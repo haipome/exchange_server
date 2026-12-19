@@ -31,7 +31,7 @@
 # include "me_market.h"
 # include "me_message.h"
 # include "nw_exe.h"
-# include "ut_log.h"
+# include "nw_log.h"
 
 /* the wait_index of an entry whose request is still being done */
 # define DEFER_OPEN       UINT64_MAX

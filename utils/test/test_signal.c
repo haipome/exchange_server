@@ -17,7 +17,7 @@
 # include <sys/resource.h>
 
 # include "ut_signal.h"
-# include "ut_log.h"
+# include "nw_log.h"
 # include "nw_exe.h"
 
 static int fails;
@@ -62,10 +62,15 @@ static void on_crash(int signum)
 /* in a child: a log, the handlers, a line in the buffer, then the crash */
 static void child(int how, int on_exe, const char *base)
 {
-    dlog_t *log = dlog_init(base, DLOG_SHIFT_BY_DAY, 0, 0, 1);
+    nw_log_cfg log_cfg;
+    memset(&log_cfg, 0, sizeof(log_cfg));
+    log_cfg.path = base;
+    log_cfg.rotate = NW_LOG_ROTATE_BY_DAY;
+    log_cfg.keep = 1;
+    nw_log *log = nw_log_create(&log_cfg);
     if (log == NULL)
         _exit(100);
-    dlog_default = log;
+    nw_log_default = log;
     if (signal_crash_init(log, on_crash) < 0)
         _exit(101);
     log_error("the line before the crash");

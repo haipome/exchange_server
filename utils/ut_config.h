@@ -17,7 +17,7 @@
 # include "ut_rpc_clt.h"
 # include "ut_json.h"
 # include "ut_dec.h"
-# include "ut_log.h"
+# include "nw_log.h"
 
 /*
  * Every function returns 0, or -1 once it has said on stderr which key is
@@ -58,7 +58,7 @@ int read_cfg_real(const json_val *node, const char *key, double *val, bool requi
 int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, bool required, const char *def);
 
 /*
- * The log.
+ * The log, asnw's nw_log (nw_log.h).
  *
  *     "log": {
  *         "path": "/var/log/exchange/me",    file name without suffix, required
@@ -66,13 +66,13 @@ int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, b
  *         "shift": "day",                     size, min, hour or day (default)
  *         "max": 1000000000,                  bytes per file, default 1 G
  *         "num": 100,                         files kept by size, default 100
- *         "keep": 7                           days kept, default 7
+ *         "keep": 7                           files kept by time: minutes, hours or days, default 7
  *     }
  */
 typedef struct log_cfg {
     char *path;
-    int   flag;         /* DLOG_FATAL | ... */
-    int   shift;        /* DLOG_SHIFT_BY_xxx */
+    int   flag;         /* NW_LOG_FATAL | ... */
+    int   shift;        /* NW_LOG_ROTATE_BY_xxx */
     int   max;
     int   num;
     int   keep;
