@@ -149,7 +149,7 @@ For the interface, config and command line, see [`matchengine/README.md`](matche
 ## Layout
 
 ```
-asnw/          Network framework: multithreaded server, client, task queue, WebSocket, log, etc., based on libev; and a Kafka client (as_kafka, a library of its own)
+asnw/          Network framework: multithreaded server, client, task queue, WebSocket, log, etc., based on libev; and asynchronous clients of Kafka, MySQL and Redis (as_kafka, as_mysql, as_redis, each a library of its own)
 utils/         Common components: fixed-point numbers, dictionary, skip list, JSON, config, rpc protocol, read-write lock, crash signal handling (the log is asnw's nw_log)
 matchengine/   Matching engine
 test/          Functional test (me_test.py), crash test (me_crash_test.py), the benchmark tool (me_bench.c) and its prices (prices.json)
