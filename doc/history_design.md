@@ -174,7 +174,7 @@ No index on time is needed for this.
 
 ### 5.3 Readers
 
-- Threads of a `nw_job`, each with a connection to a replica.
+- Asynchronous, with asnw's `as_mysql` (the calls of MariaDB Connector/C that do not block): on each worker thread of the reader's `nw_hub`, a pool of a few connections to a replica. A query waits for MySQL without holding its thread (section 6.5).
 - They read the replicas: a row is there a moment later than on the primary, as the history is a moment behind the engine anyway.
 - A reply carries the cursor of the next page: the last id of the page.
 
@@ -184,7 +184,7 @@ No index on time is needed for this.
 
 ### 6.1 Batches
 
-- Events are read from Kafka, and put into one multi-row `INSERT IGNORE` for each table. A statement goes to a `nw_job` thread when it reaches 1 MB, or every 0.5 s.
+- Events are read from Kafka, and put into one multi-row `INSERT IGNORE` for each table. A statement goes to MySQL when it reaches 1 MB, or every 0.5 s, on a pool of a few connections of `as_mysql`, asynchronously (section 6.5): the main thread reads Kafka, makes the statements and keeps the offsets, and never waits for MySQL.
 - **`INSERT IGNORE`:** a row already there (same primary key) is passed over, and the other rows of the statement are written. So reading an event twice writes it once.
 - Trades also go, in batches, to the columnar database.
 
@@ -194,12 +194,20 @@ The writer saves the Kafka offset it has read to (in Redis, or in the database) 
 
 ### 6.3 Failures and back pressure
 
-- A statement that fails for a lost connection is sent again after reconnecting; one that fails otherwise is retried after a pause, and logged. It is never dropped: the offset can't move past it.
+- A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again, and `INSERT IGNORE` passes over the rows it wrote. One refused (an error of MySQL) is retried after a pause, and logged. It is never dropped: the offset can't move past it.
 - When the statements waiting pass a limit, the writer stops reading Kafka, and goes on once every queue is below the limit again.
 
 ### 6.4 Indexes and writing
 
 A row of `order_history` updates two B+ trees, the primary key and one index; of `deal_history` and `balance_history`, three. Rows go into the part of the primary key of their user, which a user who trades much keeps in the buffer pool (estimate, to be measured).
+
+### 6.5 Why asynchronous
+
+The reader and the writer both use `as_mysql`, asynchronously, rather than the blocking calls on the threads of a `nw_job`. Either way MySQL runs one statement at a time on a connection, so how many run at once is the number of connections; what changes is the program:
+
+- **Reader:** many small queries, each one statement, mostly waiting for MySQL. Blocking, a query in flight takes a thread, and a slow replica takes them all. Asynchronous, a thread has as many in flight as its connections take, each with a timeout, and with a limit on the queries that wait for a connection, so that a slow replica is answered with errors soon, not with a queue that grows. A query is one statement, so its callback is one step, not a chain.
+- **Writer:** few, big statements; a pool of blocking threads would do as well. Asynchronous keeps all its state on one thread: what was read from Kafka, the statements in flight and their offsets, the saved offset. And the cases of `as_mysql` are the ones of section 6.3: refused, or not known, which is sent again.
+- **The cost:** the statements are made on the main thread of the writer (rows escaped into the text: `as_mysql` has no prepared statements). At thousands of trades a second that is little (estimate); if it is not, they can be made on `nw_job` threads and only sent from the main thread. The calls of Connector/C that do not block switch between coroutines, which costs a little on each call; not measured.
 
 ---
 
