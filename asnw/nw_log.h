@@ -143,6 +143,20 @@ void nw_log_release(nw_log *log);
  * overflow is not caught: the handler would need a stack of its own
  * (sigaltstack) on every thread.
  *
+ * a thread that blocks the signals of a fault is not caught either: the
+ * kernel ends the process at once when such a thread faults, and nothing
+ * is written. the threads of the library keep them open, but librdkafka
+ * (as_kafka) blocks all signals in its threads.
+ *
+ * not under a sanitizer: the handler takes the place of the one of ASan,
+ * whose report of the fault is then lost.
+ *
+ * SIGPIPE is not blocked in the handler: with stderr a pipe whose reader is
+ * gone, the line to stderr raises it, and it ends the process there, before
+ * the stack is written and with SIGPIPE as its cause. a server whose stderr
+ * goes to a pipe ignores SIGPIPE (signal(SIGPIPE, SIG_IGN) at the start):
+ * the write then fails, and the handler goes on.
+ *
  * on_crash (NULL for none) is called first, by the first thread, in the
  * handler: only what is safe there (write, not printf nor malloc).
  * return 0, or -1 if a handler can't be set

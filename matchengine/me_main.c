@@ -122,9 +122,19 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     if (init_log() < 0)
         return EXIT_FAILURE;
-    /* a crash writes out the logs and its stack before the process ends */
+    /* a write to a stderr that is a pipe whose reader is gone fails
+     * (EPIPE), it does not end the process: the line of the crash handler
+     * included, which would end it there, before the stack is written.
+     * asnw and librdkafka send with MSG_NOSIGNAL on their sockets */
+    signal(SIGPIPE, SIG_IGN);
+    /* a crash writes out the logs and its stack before the process ends.
+     * Not under a sanitizer: the handler would take the place of its own,
+     * and its report of the fault would be lost. A crash on a thread of
+     * librdkafka, which blocks the signals of a fault, is not caught */
+# if !defined(ME_SANITIZER)
     if (nw_log_catch_crashes(nw_log_default, NULL) < 0)
         return fail("the handlers of a crash can't be set");
+# endif
     rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     /* before any thread sends: inside the network of the exchange TCP's own
      * check is enough, the crc32 of every packet costs both sides */
@@ -148,10 +158,6 @@ int main(int argc, char *argv[])
     if (init_funds() < 0)
         return fail("business ids: out of memory");
     nw_loop_init();
-    /* a write to a peer or a pipe that is gone fails (EPIPE), it does not
-     * end the process: the sockets of asnw send with MSG_NOSIGNAL, but not
-     * stderr, the pipe that wakes the producer of Kafka, nor librdkafka */
-    signal(SIGPIPE, SIG_IGN);
 
     if (restore_state() < 0)
         return fail("the state can't be restored");

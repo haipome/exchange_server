@@ -9,12 +9,13 @@ CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw 
 LDLIBS  := -lrdkafka -lev -lpthread -lz -lm
 
 ifeq ($(SAN),1)
-CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined
+# ME_SANITIZER: no crash handler of our own, the sanitizer has its (me_main.c)
+CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -DME_SANITIZER
 LDFLAGS += -fsanitize=address,undefined
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined -I../asnw"
 else ifeq ($(TSAN),1)
 # ME_TSAN_THRD: the threads of librdkafka made so that TSan sees them (me_tsan.c)
-CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DME_TSAN_THRD
+CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DME_TSAN_THRD -DME_SANITIZER
 LDFLAGS += -fsanitize=thread
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
 else

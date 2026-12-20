@@ -730,6 +730,8 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 - Write the log buffers to file (`nw_log_flush_all_signal`), write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
 - asnw worker threads do not block these signals, so the handler runs on the crashing thread.
 - When several threads crash at once (shared data gone bad), the first one writes and ends the process; the others wait in the handler for it, at most 5 seconds in case it is stuck, so that the first one's log and stack are written whole. A stack overflow is not caught: the handler would need a stack of its own on every thread.
+- Not caught: a crash on a thread of librdkafka, which blocks the signals of a fault in its threads (the kernel ends the process at once, the log buffers are not written); and the `SAN=1` and `TSAN=1` builds, which leave the faults to the sanitizer and its report.
+- SIGPIPE is ignored before the handler is set: the handler writes a line to standard error, which, as a pipe whose reader is gone, would otherwise end the process there, before the stack is written.
 - Records not yet written to the binlog are lost, but none of their requests has been replied to, and their output events have not been sent either: a reply that says success is never lost (section 9.5).
 
 ---
