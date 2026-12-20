@@ -11,7 +11,7 @@ INCS   := -I.. -I. -I../../asnw
 LIBS   := ../libutils.a ../../asnw/libasnw.a -lev -lpthread -lz -lm
 
 TESTS  := test_dec_unit test_dec test_dec_plain test_dec_str test_config test_dict test_list \
-          test_misc test_pack test_rwlock test_rwlock_tsan test_signal test_skiplist
+          test_misc test_pack test_rwlock test_rwlock_tsan test_skiplist
 
 .PHONY: test bench clean
 
@@ -28,7 +28,6 @@ test: $(TESTS)
 	./test_pack
 	./test_rwlock 2
 	./test_rwlock_tsan 1
-	./test_signal 2> /dev/null
 	./test_skiplist
 
 test_dec_unit: ../ut_dec.c ../ut_dec.h test_dec_unit.c
@@ -52,10 +51,6 @@ test_rwlock: test_rwlock.c ../ut_rwlock.c ../ut_rwlock.h
 
 test_rwlock_tsan: test_rwlock.c ../ut_rwlock.c ../ut_rwlock.h
 	$(CC) $(CFLAGS) -O1 -fsanitize=thread -I.. test_rwlock.c ../ut_rwlock.c -lpthread -o $@
-
-# crashes on purpose, in children: no sanitizer, which would catch them first
-test_signal: test_signal.c ../libutils.a ../ut_signal.c ../ut_signal.h
-	$(CC) $(CFLAGS) -O1 $(INCS) $< $(LIBS) -o $@
 
 test_%: test_%.c ../libutils.a
 	$(CC) $(CFLAGS) $(SAN) $(INCS) $< $(LIBS) -o $@

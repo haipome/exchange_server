@@ -48,7 +48,7 @@ exchange_server/
 │   ├── ut_skiplist.c/.h    skip list, used by the order book
 │   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
 │   ├── ut_rpc*.c/.h        rpc protocol, server, client (the rpc/ directory of haipome/asnw)
-│   ├── ...                 dict, list, JSON, config, pack, crc32, crash signal handling (the log is nw_log, in asnw)
+│   ├── ...                 dict, list, JSON, config, pack, crc32 (the log and the crash handler are nw_log, in asnw)
 │   └── test/               tests of utils
 ├── matchengine/
 │   ├── README.md           usage: build, run, rpc, fields, cli, tests
@@ -725,7 +725,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 **Shutdown**: `SIGTERM` or `SIGINT` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread gives Kafka what is left and waits up to `kafka.flush_timeout` for it → close connections, wait for a snapshot child still writing, exit.
 
-**Crash**: `ut_signal` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT:
+**Crash**: asnw's `nw_log_catch_crashes` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP and SIGSYS:
 
 - Write the log buffers to file (`nw_log_flush_all_signal`), write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
 - asnw worker threads do not block these signals, so the handler runs on the crashing thread.

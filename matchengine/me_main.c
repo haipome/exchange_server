@@ -38,7 +38,6 @@
 # include "nw_timer.h"
 # include "nw_log.h"
 # include "ut_misc.h"
-# include "ut_signal.h"
 
 static nw_timer tick_timer;            /* every binlog_flush_interval_ms: on_tick */
 static nw_timer expire_timer;
@@ -124,7 +123,7 @@ int main(int argc, char *argv[])
     if (init_log() < 0)
         return EXIT_FAILURE;
     /* a crash writes out the logs and its stack before the process ends */
-    if (signal_crash_init(nw_log_default, NULL) < 0)
+    if (nw_log_catch_crashes(nw_log_default, NULL) < 0)
         return fail("the handlers of a crash can't be set");
     rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     /* before any thread sends: inside the network of the exchange TCP's own
@@ -149,7 +148,10 @@ int main(int argc, char *argv[])
     if (init_funds() < 0)
         return fail("business ids: out of memory");
     nw_loop_init();
-    signal_ignore_pipe();
+    /* a write to a peer or a pipe that is gone fails (EPIPE), it does not
+     * end the process: the sockets of asnw send with MSG_NOSIGNAL, but not
+     * stderr, the pipe that wakes the producer of Kafka, nor librdkafka */
+    signal(SIGPIPE, SIG_IGN);
 
     if (restore_state() < 0)
         return fail("the state can't be restored");
