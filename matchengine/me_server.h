@@ -130,7 +130,7 @@ void fini_server(void);
 
 /* whether the requests that change the state are refused, as busy, for the
  * binlog or the output is behind (why: for the log). The main thread looks
- * every flush tick; the IO threads read the answer, one flag */
+ * every tick (on_tick in me_main.c); the IO threads read the answer, one flag */
 void server_refuse_changes(bool refuse, const char *why);
 /* how many changes were refused so, since the start */
 uint64_t server_changes_refused(void);

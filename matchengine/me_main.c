@@ -40,11 +40,11 @@
 # include "ut_misc.h"
 # include "ut_signal.h"
 
-static nw_timer flush_timer;
+static nw_timer tick_timer;            /* every binlog_flush_interval_ms: on_tick */
 static nw_timer expire_timer;
 
 /* refuse changes while the binlog or the output is behind, see me_server.h.
- * Every flush tick, idle or not. The output: step 3 of the four at the top
+ * Every tick (on_tick), idle or not. The output: step 3 of the four at the top
  * of me_message.c */
 static void check_load(void)
 {
@@ -66,7 +66,9 @@ static void check_load(void)
     server_refuse_changes(refuse, why);
 }
 
-static void on_flush(nw_timer *t, void *privdata)
+/* the tick of the main thread, every binlog_flush_interval_ms: first the
+ * load (check_load), then a round of the binlog if a record waits for it */
+static void on_tick(nw_timer *t, void *privdata)
 {
     check_load();
     /* every number given is written: no record to hand over, and no reply
@@ -168,8 +170,8 @@ int main(int argc, char *argv[])
     if (init_cli() < 0)
         return fail("cli can't listen");
 
-    nw_timer_set(&flush_timer, settings.binlog_flush_interval_ms / 1000.0, true, on_flush, NULL);
-    nw_timer_start(&flush_timer);
+    nw_timer_set(&tick_timer, settings.binlog_flush_interval_ms / 1000.0, true, on_tick, NULL);
+    nw_timer_start(&tick_timer);
     nw_timer_set(&expire_timer, 3600, true, on_expire, NULL);
     nw_timer_start(&expire_timer);
     nw_loop_signal(SIGTERM, on_signal, NULL);
