@@ -9,7 +9,15 @@
  * makes one, and the signal as its cause for systemd.
  *
  * The handler runs on the thread that crashed. The threads of asnw leave
- * these signals open for that (nw_loop_block_signals).
+ * these signals open for that (nw_loop_block_signals). When several crash
+ * at once (shared data gone bad), the first one writes and ends the
+ * process; the others wait in the handler, so as not to end it before the
+ * first has written, but no longer than CRASH_WAIT_SECONDS (ut_signal.c),
+ * in case the first is stuck.
+ *
+ * A stack overflow is not caught: the handler would run on the stack that
+ * is full, and the process ends as by default. It would take a stack of
+ * its own for the handler (sigaltstack) on every thread.
  *
  * SIGTERM and the like are not here: they are told on a loop with
  * nw_loop_signal, where anything may be done.

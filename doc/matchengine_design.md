@@ -729,6 +729,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 - Write the log buffers to file (`nw_log_flush_all_signal`), write one line with the signal name to standard error, write the stack of the crashing thread to the log, then end the process with the original signal (a core dump is produced as usual if the system has core dumps enabled).
 - asnw worker threads do not block these signals, so the handler runs on the crashing thread.
+- When several threads crash at once (shared data gone bad), the first one writes and ends the process; the others wait in the handler for it, at most 5 seconds in case it is stuck, so that the first one's log and stack are written whole. A stack overflow is not caught: the handler would need a stack of its own on every thread.
 - Records not yet written to the binlog are lost, but none of their requests has been replied to, and their output events have not been sent either: a reply that says success is never lost (section 9.5).
 
 ---
