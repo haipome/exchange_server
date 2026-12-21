@@ -32,11 +32,11 @@ static long bad = 0, n = 0;
  * pad it to `scale`, which is the DOWN result; then step one unit away
  * from zero if the dropped digits ask for it.
  */
-static int ref_from_scale(ref_dec_t *r, const char *s, size_t len, int scale, int round)
+static int ref_from_scale_plain(ref_dec_t *r, const char *s, size_t len, int scale, int round)
 {
   if (scale < 0 || scale > 18 || round < 0 || round > 3) return REF_DEC_EINVAL;
-  char u[128]; size_t m = 0, i = 0;
-  char drop[128]; size_t nd = 0;
+  char u[512]; size_t m = 0, i = 0;
+  char drop[512]; size_t nd = 0;
   int intdigits = 0;
   while (i < len && s[i] != '.') { intdigits += s[i] >= '0' && s[i] <= '9'; u[m++] = s[i++]; }
   if (i < len) {
@@ -94,12 +94,12 @@ static size_t cut(char *u, const char *s, size_t len, size_t keep)
  * from the string. A nonzero decimal past the 18th is DEC_EPRECISION,
  * after a bad string or a too large integer part.
  */
-static int ref_auto(ref_dec_t *r, const char *s, size_t len)
+static int ref_auto_plain(ref_dec_t *r, const char *s, size_t len)
 {
   size_t i = 0, w = 0, k = 0;
   while (i < len && s[i] != '.') i++;
   for (size_t j = i + 1; j < len && s[j] >= '0' && s[j] <= '9'; j++) { w++; if (s[j] != '0') k = w; }
-  char u[160];
+  char u[512];
   ref_dec_t x = {111,7};
   if (k > 18) {
     int e = ref_dec_from_strn(&x, u, cut(u, s, len, 0));
@@ -114,6 +114,82 @@ static int ref_auto(ref_dec_t *r, const char *s, size_t len)
   }
   if (e == 0) *r = x;
   return e;
+}
+
+/*
+ * A string with an exponent, written out without it, as text: the digits
+ * with the dot moved by the exponent ("1.234e2" -> "123.4", "15e-3" ->
+ * "0.015"), so that the plain reference reads it. 0: not a valid string
+ * with an exponent; 1: written in u; 2 or 3: an exponent past +-100,
+ * with *zero telling a zero mantissa.
+ */
+static int unexp(const char *s, size_t len, char *u, size_t *ulen, int *zero)
+{
+  size_t i = 0, m = 0; char d[256]; size_t nd = 0, nint = 0;
+  if (i < len && (s[i] == '-' || s[i] == '+')) { if (s[i] == '-') u[m++] = '-'; i++; }
+  while (i < len && s[i] >= '0' && s[i] <= '9' && nd < 200) { d[nd++] = s[i++]; nint++; }
+  if (i < len && s[i] == '.') { i++; while (i < len && s[i] >= '0' && s[i] <= '9' && nd < 200) d[nd++] = s[i++]; }
+  if (nd == 0 || i >= len || (s[i] != 'e' && s[i] != 'E')) return 0;
+  i++;
+  int eneg = 0;
+  if (i < len && (s[i] == '-' || s[i] == '+')) eneg = s[i++] == '-';
+  size_t e0 = i; long ex = 0;
+  while (i < len && s[i] >= '0' && s[i] <= '9') { if (ex < 100000) ex = ex * 10 + (s[i] - '0'); i++; }
+  if (i == e0 || i != len) return 0;
+  if (eneg) ex = -ex;
+  *zero = 1;
+  for (size_t q = 0; q < nd; q++) if (d[q] != '0') *zero = 0;
+  if (ex > 100) return 2;
+  if (ex < -100) return 3;
+  long P = (long)nint + ex;                       /* the dot after P digits */
+  if (P <= 0) {
+    u[m++] = '0'; u[m++] = '.';
+    for (long q = 0; q < -P; q++) u[m++] = '0';
+    for (size_t q = 0; q < nd; q++) u[m++] = d[q];
+  } else if ((size_t)P >= nd) {
+    for (size_t q = 0; q < nd; q++) u[m++] = d[q];
+    for (long q = 0; q < P - (long)nd; q++) u[m++] = '0';
+  } else {
+    for (long q = 0; q < P; q++) u[m++] = d[q];
+    u[m++] = '.';
+    for (size_t q = (size_t)P; q < nd; q++) u[m++] = d[q];
+  }
+  *ulen = m;
+  return 1;
+}
+
+static int has_e(const char *s, size_t len)
+{
+  for (size_t i = 0; i < len; i++) if (s[i] == 'e' || s[i] == 'E') return 1;
+  return 0;
+}
+
+static int ref_from_scale(ref_dec_t *r, const char *s, size_t len, int scale, int round)
+{
+  if (scale < 0 || scale > 18 || round < 0 || round > 3) return REF_DEC_EINVAL;
+  if (!has_e(s, len)) return ref_from_scale_plain(r, s, len, scale, round);
+  char u[512]; size_t ulen; int zero;
+  switch (unexp(s, len, u, &ulen, &zero)) {
+  case 0: return REF_DEC_EINVAL;
+  case 1: return ref_from_scale_plain(r, u, ulen, scale, round);
+  case 2: if (!zero) return REF_DEC_EOVERFLOW; *r = (ref_dec_t){ 0, scale }; return 0;
+  default:                                      /* far below 10^-18: all rounded off */
+    if (zero) { *r = (ref_dec_t){ 0, scale }; return 0; }
+    *r = (ref_dec_t){ round == 1 ? (s[0] == '-' ? -1 : 1) : 0, scale };
+    return 1;
+  }
+}
+
+static int ref_auto(ref_dec_t *r, const char *s, size_t len)
+{
+  if (!has_e(s, len)) return ref_auto_plain(r, s, len);
+  char u[512]; size_t ulen; int zero;
+  switch (unexp(s, len, u, &ulen, &zero)) {
+  case 0: return REF_DEC_EINVAL;
+  case 1: return ref_auto_plain(r, u, ulen);
+  case 2: if (!zero) return REF_DEC_EOVERFLOW; *r = (ref_dec_t){ 0, 0 }; return 0;
+  default: if (!zero) return DEC_EPRECISION; *r = (ref_dec_t){ 0, 18 }; return 0;
+  }
 }
 
 int main(int argc, char **argv) {
@@ -155,9 +231,14 @@ int main(int argc, char **argv) {
       char t[64];
       ref_dec_to_str(t, sizeof t, A);
       size_t len = strlen(t);
-      int m = rnd() % 4;
+      int m = rnd() % 6;
       if (m == 1) { t[rnd()%(len+1)] = "0123456789.+-x \0e"[rnd()%17]; len = strlen(t) + (rnd()%2); if (len > strlen(t)) len = strlen(t); }
       else if (m == 2 && len < 40) { size_t z = rnd()%25; memmove(t + 1 + z, t + 1, len); for (size_t q=0;q<z;q++) t[1+q] = (rnd()%3)?'0':"123456789."[rnd()%10]; len += z; t[len] = 0; }
+      else if (m >= 4 && len < 40) {    /* an exponent, often near the digits */
+        long ex = rnd() % 8 ? (long)(rnd() % 61) - 30 : (long)(rnd() % 400) - 200;
+        len += (size_t)sprintf(t + len, "%s%s%0*ld", rnd() % 4 ? "e" : "E", ex >= 0 && rnd() % 3 == 0 ? "+" : "", (int)(rnd() % 3) + 1, ex);
+        if (rnd() % 8 == 0) t[rnd() % len] = "0123456789.+-eE"[rnd() % 15];
+      }
       else if (m == 3 && len < 40) { size_t z = rnd()%25; for (size_t q=0;q<z;q++) t[len+q] = (rnd()%4)?'0':"123456789."[rnd()%10]; len += z; t[len] = 0; }
       dec_t p1 = {111,7}; ref_dec_t p2 = {111,7};
       int fs = rnd()%4 ? (int)A.scale + (int)(rnd()%5) - 2 : (int)(rnd()%23) - 2;   /* near the written scale, now and then bad */

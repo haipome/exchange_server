@@ -1,6 +1,6 @@
 /*
  * hijson - a small, clean JSON library for C.
- * See ut_json.h for the API. Copied from github.com/haipome/hijson at 17967e5.
+ * See ut_json.h for the API. Copied from github.com/haipome/hijson at 5901df7.
  */
 
 #include "ut_json.h"
@@ -35,30 +35,51 @@
  *
  * COUNT_ZEROS says that the compiler can count the zero bits at either end
  * of a number, and WIDE_MUL that it multiplies two numbers of 64 bits into
- * one of 128. SSE2, which every x86-64 has, looks at sixteen bytes at
- * once. LOW_BYTE_FIRST says that the bytes of a number are in memory lowest
- * first: several bytes of text loaded as one number can then be taken apart
- * with arithmetic, which is done for digits and for UTF-8.
+ * one of 128. SSE2, which every x86-64 has, and NEON, which every 64-bit
+ * ARM has, look at sixteen bytes at once: SIMD says that one of them is
+ * there. SSSE3 adds a lookup of sixteen bytes in a table, which checks
+ * UTF-8 sixteen bytes at a time; nearly every x86-64 has it, and the
+ * library asks the processor before it uses it. LOW_BYTE_FIRST says that
+ * the bytes of a number are in memory lowest first: several bytes of text
+ * loaded as one number can then be taken apart with arithmetic, which is
+ * done for digits and for UTF-8.
  */
 #if defined(__GNUC__) && !defined(JSON_PLAIN_C)
 #define JSON_NOINLINE __attribute__((noinline))
 #define JSON_INLINE   static inline __attribute__((always_inline))
+#define JSON_UNUSED   __attribute__((unused))
 #define LIKELY(x)     __builtin_expect(!!(x), 1)
 #define UNLIKELY(x)   __builtin_expect(!!(x), 0)
 #define COUNT_ZEROS   1
 #ifdef __SIZEOF_INT128__
 #define WIDE_MUL      1
 #endif
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define LOW_BYTE_FIRST 1
+#endif
 #if defined(__SSE2__)
 #include <emmintrin.h>
 #define SSE2          1
+#define SIMD          1
+#if defined(__SSSE3__)
+#include <tmmintrin.h>
+#define UTF8_SIMD     1
+#elif defined(__has_include)
+#if __has_include(<tmmintrin.h>)
+#include <tmmintrin.h>
+#define UTF8_SIMD     1     /* used only once the processor says it has SSSE3 */
 #endif
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#define LOW_BYTE_FIRST 1
+#endif
+#elif defined(__aarch64__) && defined(__ARM_NEON) && defined(LOW_BYTE_FIRST)
+#include <arm_neon.h>
+#define NEON          1
+#define SIMD          1
+#define UTF8_SIMD     1
 #endif
 #else
 #define JSON_NOINLINE
 #define JSON_INLINE   static inline
+#define JSON_UNUSED
 #define LIKELY(x)     (x)
 #define UNLIKELY(x)   (x)
 #endif
@@ -182,6 +203,7 @@ static const unsigned char special[256] = {
  * ASCII, below 0x20, a '"' or a '\\'. A borrow may also set it in the byte
  * above such a one, which does not change the answer.
  */
+JSON_UNUSED  /* where SIMD takes sixteen bytes instead */
 JSON_INLINE bool word_has_special(uint64_t w)
 {
     const uint64_t ones = 0x0101010101010101ull, high = 0x8080808080808080ull;
@@ -195,6 +217,99 @@ JSON_INLINE bool word_has_special(uint64_t w)
 JSON_INLINE bool is_digit(char c)
 {
     return c >= '0' && c <= '9';
+}
+
+#ifdef SIMD
+/*
+ * Sixteen bytes at a time. Each function returns a mask with a mark for
+ * every byte that it looks for, the lowest for the first byte: one bit a
+ * byte with SSE2, four with NEON, which has no instruction that gathers one
+ * bit of each byte. The type `marks` is as wide as that needs: 32 bits with
+ * SSE2, where a wider one costs an instruction in every loop, 64 with NEON.
+ * first_marked() turns the lowest mark into the place of its byte, 0 to 15.
+ */
+#ifdef SSE2
+#define MARK_BITS 0     /* log2 of the bits for a byte */
+typedef unsigned marks;     /* sixteen bits: a wider type costs an instruction */
+
+/* The bytes that special[] marks: '"', '\\' and those below 0x20 or
+ * outside ASCII, which as signed bytes are all below a space. */
+JSON_INLINE marks special_marks(const char *p)
+{
+    __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
+    __m128i m = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('"')),
+                                          _mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))),
+                             _mm_cmplt_epi8(v, _mm_set1_epi8(' ')));
+
+    return (unsigned)_mm_movemask_epi8(m);
+}
+
+/* The bytes that are not spaces. Only skip_ws_slow() needs it, with SSE2. */
+JSON_INLINE marks other_than_space(const char *p)
+{
+    __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
+
+    return (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8(' '))) ^ 0xffff;
+}
+
+JSON_INLINE unsigned first_marked(marks m)
+{
+    return (unsigned)__builtin_ctz(m);
+}
+#else
+#define MARK_BITS 2
+typedef uint64_t marks;     /* four bits a byte */
+
+/* A byte of all ones or all zeros for each byte, to four bits each: the
+ * narrowing shift takes the high half of one byte and the low half of the
+ * next. */
+JSON_INLINE uint64_t neon_marks(uint8x16_t m)
+{
+    return vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+}
+
+JSON_INLINE marks special_marks(const char *p)
+{
+    uint8x16_t v = vld1q_u8((const uint8_t *)(const void *)p);
+    uint8x16_t m = vorrq_u8(vorrq_u8(vceqq_u8(v, vdupq_n_u8('"')), vceqq_u8(v, vdupq_n_u8('\\'))),
+                            vcltq_s8(vreinterpretq_s8_u8(v), vdupq_n_s8(' ')));
+
+    return neon_marks(m);
+}
+
+JSON_INLINE unsigned first_marked(marks m)
+{
+    return (unsigned)__builtin_ctzll(m) >> MARK_BITS;
+}
+#endif
+#endif
+
+/* The first byte from `p` on that special[] marks, or `end`. Unlike
+ * scan_plain() this stops at `end`, for text that need not end with a NUL.
+ * Escapes often come close together: the first few bytes are looked at one
+ * by one, which costs less than a look at sixteen when one of them is it. */
+#ifndef FIND_SPECIAL_FIRST
+#define FIND_SPECIAL_FIRST 2
+#endif
+JSON_INLINE const char *find_special(const char *p, const char *end)
+{
+    const char *first = end - p > FIND_SPECIAL_FIRST ? p + FIND_SPECIAL_FIRST : end;
+
+    for (; p < first; p++) {
+        if (special[(unsigned char)*p])
+            return p;
+    }
+#ifdef SIMD
+    for (; end - p >= 16; p += 16) {
+        marks found = special_marks(p);
+
+        if (found != 0)
+            return p + first_marked(found);
+    }
+#endif
+    while (p < end && !special[(unsigned char)*p])
+        p++;
+    return p;
 }
 
 /* The powers of ten that a double represents exactly. */
@@ -488,6 +603,202 @@ JSON_INLINE int utf8_len(const char *s, const char *end)
     return utf8_decode(s, end, NULL);
 }
 
+#ifdef UTF8_SIMD
+/*
+ * UTF-8 sixteen bytes at a time, by the method of Keiser and Lemire
+ * ("Validating UTF-8 in less than one instruction per byte", 2021), as
+ * simdjson does it. Each byte is looked at with the one before it: three
+ * tables, looked up by the high and low four bits of the byte before and by
+ * the high four bits of the byte itself, each give the errors that their
+ * part allows, and an error is one that all three allow. A byte two or
+ * three places after the first of a character of three or four bytes must
+ * be a continuation, which the tables cannot see: that is checked apart.
+ */
+enum {
+    TOO_SHORT = 1 << 0,     /* 11______ 0_______ or 11______ 11______ */
+    TOO_LONG = 1 << 1,      /* 0_______ 10______ */
+    OVERLONG_3 = 1 << 2,    /* 11100000 100_____ */
+    TOO_LARGE = 1 << 3,     /* 11110100 1001____ and above */
+    SURROGATE = 1 << 4,     /* 11101101 101_____ */
+    OVERLONG_2 = 1 << 5,    /* 1100000_ 10______ */
+    TOO_LARGE_1000 = 1 << 6,    /* 11110101 1000____ and above */
+    OVERLONG_4 = 1 << 6,    /* 11110000 1000____ */
+    TWO_CONTS = 1 << 7,     /* 10______ 10______ */
+    CARRY = TOO_SHORT | TOO_LONG | TWO_CONTS
+};
+
+static const uint8_t utf8_byte_1_high[16] = {
+    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
+    TWO_CONTS, TWO_CONTS, TWO_CONTS, TWO_CONTS,
+    TOO_SHORT | OVERLONG_2,
+    TOO_SHORT,
+    TOO_SHORT | OVERLONG_3 | SURROGATE,
+    TOO_SHORT | TOO_LARGE | TOO_LARGE_1000 | OVERLONG_4
+};
+
+static const uint8_t utf8_byte_1_low[16] = {
+    CARRY | OVERLONG_3 | OVERLONG_2 | OVERLONG_4,
+    CARRY | OVERLONG_2,
+    CARRY,
+    CARRY,
+    CARRY | TOO_LARGE,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000 | SURROGATE,
+    CARRY | TOO_LARGE | TOO_LARGE_1000,
+    CARRY | TOO_LARGE | TOO_LARGE_1000
+};
+
+static const uint8_t utf8_byte_2_high[16] = {
+    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE_1000 | OVERLONG_4,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
+    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
+    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT
+};
+
+/* The operations, for SSSE3 and NEON alike. V_BEFORE(cur, prev, n) is the
+ * sixteen bytes that begin n bytes before `cur`. */
+#ifdef SSE2
+typedef __m128i u8x16;
+#define V_LOAD(p)              _mm_loadu_si128((const __m128i *)(const void *)(p))
+#define V_SET(c)               _mm_set1_epi8((char)(c))
+#define V_OR(a, b)             _mm_or_si128(a, b)
+#define V_AND(a, b)            _mm_and_si128(a, b)
+#define V_XOR(a, b)            _mm_xor_si128(a, b)
+#define V_EQ(a, b)             _mm_cmpeq_epi8(a, b)
+#define V_SUBS(a, b)           _mm_subs_epu8(a, b)
+#define V_HIGH4(a)             _mm_and_si128(_mm_srli_epi16(a, 4), V_SET(0x0f))
+#define V_LOOKUP(table, i)     _mm_shuffle_epi8(table, i)
+#define V_BEFORE(cur, prev, n) _mm_alignr_epi8(cur, prev, 16 - (n))
+#define V_ANY(a)               (_mm_movemask_epi8(_mm_cmpeq_epi8(a, _mm_setzero_si128())) != 0xffff)
+#define UTF8_TARGET            __attribute__((target("ssse3")))
+#else
+typedef uint8x16_t u8x16;
+#define V_LOAD(p)              vld1q_u8((const uint8_t *)(const void *)(p))
+#define V_SET(c)               vdupq_n_u8((uint8_t)(c))
+#define V_OR(a, b)             vorrq_u8(a, b)
+#define V_AND(a, b)            vandq_u8(a, b)
+#define V_XOR(a, b)            veorq_u8(a, b)
+#define V_EQ(a, b)             vceqq_u8(a, b)
+#define V_SUBS(a, b)           vqsubq_u8(a, b)
+#define V_HIGH4(a)             vshrq_n_u8(a, 4)
+#define V_LOOKUP(table, i)     vqtbl1q_u8(table, i)
+#define V_BEFORE(cur, prev, n) vextq_u8(prev, cur, 16 - (n))
+#define V_ANY(a)               (vmaxvq_u8(a) != 0)
+#define UTF8_TARGET
+#endif
+
+/*
+ * From `p`, where a character begins, how far the text is valid UTF-8 and
+ * free of '"', '\\' and control characters, in steps of sixteen bytes, up
+ * to the end of a whole character. Where it stops, the caller goes on byte
+ * by byte, and finds there whatever made it stop, an error included.
+ */
+UTF8_TARGET
+static const char *utf8_run_simd(const char *p, const char *end)
+{
+    const u8x16 byte_1_high = V_LOAD(utf8_byte_1_high), byte_1_low = V_LOAD(utf8_byte_1_low);
+    const u8x16 byte_2_high = V_LOAD(utf8_byte_2_high);
+    u8x16 prev = V_SET(0);      /* as if ASCII came before */
+    const char *start = p;
+
+    for (; end - p >= 16; p += 16) {
+        u8x16 in = V_LOAD(p);
+        u8x16 prev1 = V_BEFORE(in, prev, 1);
+        u8x16 stop = V_OR(V_OR(V_EQ(in, V_SET('"')), V_EQ(in, V_SET('\\'))),
+                          V_EQ(V_SUBS(in, V_SET(0x1f)), V_SET(0)));
+        u8x16 error = V_AND(V_AND(V_LOOKUP(byte_1_high, V_HIGH4(prev1)),
+                                  V_LOOKUP(byte_1_low, V_AND(prev1, V_SET(0x0f)))),
+                            V_LOOKUP(byte_2_high, V_HIGH4(in)));
+        /* 0xe0 and above two bytes back, 0xf0 and above three bytes back */
+        u8x16 must_continue = V_AND(V_OR(V_SUBS(V_BEFORE(in, prev, 2), V_SET(0xe0 - 0x80)),
+                                         V_SUBS(V_BEFORE(in, prev, 3), V_SET(0xf0 - 0x80))),
+                                    V_SET(0x80));
+
+        if (V_ANY(V_OR(stop, V_XOR(error, must_continue))))
+            break;
+        prev = in;
+    }
+    /* The bytes before `p` passed. A character that begins in the last
+     * three of them goes on after them, and is left to the caller. */
+    if (p != start) {
+        if ((unsigned char)p[-1] >= 0xc0)
+            return p - 1;
+        if ((unsigned char)p[-2] >= 0xe0)
+            return p - 2;
+        if ((unsigned char)p[-3] >= 0xf0)
+            return p - 3;
+    }
+    return p;
+}
+
+/* Whether utf8_run_simd() can run here: on x86 the processor is asked. */
+JSON_INLINE bool utf8_simd_ok(void)
+{
+#if defined(NEON) || defined(__SSSE3__)
+    return true;
+#else
+    return __builtin_cpu_supports("ssse3");
+#endif
+}
+#endif
+
+/* Whole valid characters from `p` on, sixteen bytes at a time where the
+ * processor can, for the byte-by-byte check after it to take over. */
+JSON_INLINE const char *utf8_run(const char *p, const char *end)
+{
+#ifdef UTF8_SIMD
+    if (end - p >= 32 && utf8_simd_ok())
+        return utf8_run_simd(p, end);
+#endif
+    (void)end;
+    return p;
+}
+
+/*
+ * When to try utf8_run() in a string. A look at sixteen bytes pays only
+ * where the string goes on: most strings outside ASCII are a few words, and
+ * in some text a quote, an escape or a control character comes every few
+ * characters, which stops the look at once. So it is tried only once a
+ * string has gone on for sixteen bytes, and then again sixteen bytes after
+ * the last try; each try that gets nowhere doubles the wait, up to 512
+ * bytes, and one that gets on brings it back to sixteen.
+ */
+typedef struct utf8_pace {
+    const char *next;   /* where the next try may be made */
+    size_t      wait;
+} utf8_pace;
+
+JSON_INLINE void utf8_pace_init(utf8_pace *pace, const char *start)
+{
+    pace->next = start + 16;
+    pace->wait = 16;
+}
+
+/* utf8_run() from `p` if it is time to try, or `p`. */
+JSON_INLINE const char *utf8_run_paced(utf8_pace *pace, const char *p, const char *end)
+{
+    const char *q;
+
+    if (p < pace->next)
+        return p;
+    q = utf8_run(p, end);
+    if (q != p)
+        pace->wait = 16;
+    else if (pace->wait < 512)
+        pace->wait *= 2;
+    pace->next = q + pace->wait;
+    return q;
+}
+
 /* Encode `cp` as UTF-8 at `d`. Returns the number of bytes written. */
 static int utf8_encode(char *d, uint32_t cp)
 {
@@ -572,13 +883,14 @@ static char *skip_ws_slow(parser *ps, char *p)
 {
     for (;;) {
 #ifdef SSE2
-        /* indentation: the spaces among the next sixteen bytes, at once */
+        /* indentation: the spaces among the next sixteen bytes, at once. Not
+         * with NEON: a mask takes longer to reach a register there, and with
+         * the short runs of most texts the loop below is faster. */
         while (ps->end - p >= 16) {
-            unsigned other = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(
-                _mm_loadu_si128((const __m128i *)(const void *)p), _mm_set1_epi8(' '))) ^ 0xffff;
+            marks other = other_than_space(p);
 
             if (other != 0) {
-                p += __builtin_ctz(other);
+                p += first_marked(other);
                 break;
             }
             p += 16;
@@ -682,8 +994,8 @@ static void terminate_raw(parser *ps)
  * The first special byte from `p` on. Sixteen bytes are looked at one after
  * the other, without the bookkeeping of a loop: most keys and many strings
  * end there, and nothing is faster for those. A string that goes on is
- * taken sixteen bytes at a time where the processor has an instruction for
- * it (SSE2, which every x86-64 has), and eight at a time elsewhere.
+ * taken sixteen bytes at a time where the processor has instructions for
+ * it (SSE2 or NEON), and eight at a time elsewhere.
  * Nothing is read past the NUL that ends the text, which is special: one
  * byte is read only after those before it, and more only where `end` allows.
  */
@@ -694,20 +1006,12 @@ JSON_INLINE char *scan_plain(char *p, const char *end)
     AT(8) AT(9) AT(10) AT(11) AT(12) AT(13) AT(14) AT(15)
 #undef AT
     p += 16;
-#ifdef SSE2
-    {
-        const __m128i quote = _mm_set1_epi8('"'), slash = _mm_set1_epi8('\\'), space = _mm_set1_epi8(' ');
+#ifdef SIMD
+    for (; end - p >= 16; p += 16) {
+        marks found = special_marks(p);
 
-        for (; end - p >= 16; p += 16) {
-            /* as signed bytes, those below a space are the control characters
-             * and everything outside ASCII */
-            __m128i v = _mm_loadu_si128((const __m128i *)(const void *)p);
-            __m128i bad = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, quote), _mm_cmpeq_epi8(v, slash)),
-                                       _mm_cmplt_epi8(v, space));
-
-            if (_mm_movemask_epi8(bad) != 0)
-                break;
-        }
+        if (found != 0)
+            return p + first_marked(found);
     }
 #else
     for (; end - p >= 8; p += 8) {
@@ -799,6 +1103,9 @@ JSON_NOINLINE
 static char *parse_string_slow(parser *ps, char *start, char *p, json_val *out)
 {
     char *d = NULL;     /* write position, set by the first escape */
+    utf8_pace pace;
+
+    utf8_pace_init(&pace, start);
 
     for (;;) {
         char *run = p;  /* a stretch of text that is kept as it is */
@@ -810,14 +1117,17 @@ static char *parse_string_slow(parser *ps, char *start, char *p, json_val *out)
             p = scan_plain(p, ps->end);
             if ((unsigned char)*p < 0x80)
                 break;
-            do {
+            while ((unsigned char)*p >= 0x80) {
+                p = (char *)utf8_run_paced(&pace, p, ps->end);
+                if ((unsigned char)*p < 0x80)
+                    break;
                 n = utf8_len(p, ps->end);
                 if (n == 0) {
                     fail_at(ps, p, JSON_ERR_UTF8, "invalid UTF-8");
                     return NULL;
                 }
                 p += n;
-            } while ((unsigned char)*p >= 0x80);
+            }
         }
         if (d != NULL) {
             /* The stretch moves down to where the last escape left room.
@@ -1767,27 +2077,35 @@ static void w_string_slow(json_writer *w, const char *s, size_t n, size_t plain)
     const char *end = s + n;
     const char *p = s + plain;
     const char *run = s;    /* start of the bytes that can be copied as they are */
+    utf8_pace pace;
 
+    utf8_pace_init(&pace, s);
     w_putc(w, '"');
     for (;;) {
         unsigned char c;
         uint32_t cp;
         int k;
 
-        while (p < end && !special[(unsigned char)*p])
-            p++;
+        p = find_special(p, end);
         if (p == end)
             break;
 
         c = (unsigned char)*p;
         if (c >= 0x80) {
             if (!(w->flags & JSON_WRITE_ESCAPE_UNICODE)) {
-                k = utf8_len(p, end);
-                if (k == 0) {
-                    w_fail(w, JSON_ERR_UTF8);
-                    return;
-                }
-                p += k;     /* stays part of the run */
+                /* the characters outside ASCII that follow stay part of
+                 * the run: checked one by one, or sixteen bytes at a time */
+                do {
+                    p = utf8_run_paced(&pace, p, end);
+                    if (p == end || (unsigned char)*p < 0x80)
+                        break;
+                    k = utf8_len(p, end);
+                    if (k == 0) {
+                        w_fail(w, JSON_ERR_UTF8);
+                        return;
+                    }
+                    p += k;
+                } while (p < end && (unsigned char)*p >= 0x80);
                 continue;
             }
             k = utf8_decode(p, end, &cp);
@@ -1818,6 +2136,28 @@ static void w_string_slow(json_writer *w, const char *s, size_t n, size_t plain)
     w_putc(w, '"');
 }
 
+#ifdef SIMD
+/* For w_string(): copy the `n` bytes at `s` to `d` up to the first that
+ * needs escaping, sixteen at a time, and return how many were plain. Kept
+ * out of the callers of w_string(), where strings are mostly short. */
+JSON_NOINLINE
+static size_t copy_plain_long(char *d, const char *s, size_t n)
+{
+    size_t i;
+
+    for (i = 0; n - i >= 16; i += 16) {
+        marks found = special_marks(s + i);
+
+        if (found != 0)
+            return i + first_marked(found);
+        memcpy(d + i, s + i, 16);
+    }
+    for (; i < n && !special[(unsigned char)s[i]]; i++)
+        d[i] = s[i];
+    return i;
+}
+#endif
+
 /* Write `n` bytes at `s` as a quoted, escaped string. */
 static void w_string(json_writer *w, const char *s, size_t n)
 {
@@ -1834,6 +2174,9 @@ static void w_string(json_writer *w, const char *s, size_t n)
         for (; i < n && !special[(unsigned char)s[i]]; i++)
             d[i] = s[i];
     } else {
+#ifdef SIMD
+        i = copy_plain_long(d, s, n);
+#else
         /* long: checked eight bytes at a time, then copied at once */
         uint64_t word;
 
@@ -1846,6 +2189,7 @@ static void w_string(json_writer *w, const char *s, size_t n)
             i++;
         if (i == n)
             memcpy(d, s, n);
+#endif
     }
     if (i < n) {
         w_string_slow(w, s, n, i);      /* starts again, nothing is kept */

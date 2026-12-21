@@ -4,6 +4,7 @@
  * error.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 #include "ut_dec.h"
@@ -316,7 +317,7 @@ static void test_from_str(void)
     CHECK(dec_from_str(&r, "-", 0, DEC_ROUND_DOWN) == DEC_EINVAL);
     CHECK(dec_from_str(&r, ".", 0, DEC_ROUND_DOWN) == DEC_EINVAL);
     CHECK(dec_from_str(&r, "1..2", 2, DEC_ROUND_DOWN) == DEC_EINVAL);
-    CHECK(dec_from_str(&r, "1e5", 0, DEC_ROUND_DOWN) == DEC_EINVAL);
+    CHECK(dec_from_str(&r, "1f5", 0, DEC_ROUND_DOWN) == DEC_EINVAL);
     CHECK(dec_from_str(&r, " 1", 0, DEC_ROUND_DOWN) == DEC_EINVAL);
     CHECK(dec_from_str(&r, "abc", 0, DEC_ROUND_DOWN) == DEC_EINVAL);
     CHECK(dec_from_str(&r, "1.23x", 1, DEC_ROUND_DOWN) == DEC_EINVAL);     /* dropped decimals are still checked */
@@ -330,6 +331,123 @@ static void test_from_str(void)
     CHECK(dec_from_str(&r, "9223372036854775807.5", 0, DEC_ROUND_HALF_UP) == DEC_EOVERFLOW); /* by the rounding */
     CHECK(dec_from_str(&r, "-9.223372036854775809", 18, DEC_ROUND_DOWN) == DEC_EOVERFLOW);
     CHECK(is_untouched(r));
+}
+
+static void test_from_str_exp(void)
+{
+    dec_t r;
+    const struct { const char *s; int scale, round, rc; const char *want; } ok[] = {
+        { "1e-7",               8, DEC_ROUND_DOWN,      0, "0.00000010" },
+        { "1.5E+3",             2, DEC_ROUND_DOWN,      0, "1500.00" },
+        { "-1.239e1",           1, DEC_ROUND_HALF_UP,   1, "-12.4" },
+        { "1.25e-1",            2, DEC_ROUND_HALF_EVEN, 1, "0.12" },
+        { "1.35e-1",            2, DEC_ROUND_HALF_EVEN, 1, "0.14" },
+        { ".5e1",               0, DEC_ROUND_DOWN,      0, "5" },
+        { "5.e1",               0, DEC_ROUND_DOWN,      0, "50" },
+        { "1E05",               0, DEC_ROUND_DOWN,      0, "100000" },
+        { "+12345e-5",          4, DEC_ROUND_UP,        1, "0.1235" },
+        { "123456789012345678901234e-20", 4, DEC_ROUND_DOWN, 1, "1234.5678" },  /* digits past int64, dropped */
+        { "9.223372036854775807e18", 0, DEC_ROUND_DOWN, 0, "9223372036854775807" },
+        { "-9223372036854775808e-18", 18, DEC_ROUND_DOWN, 0, "-9.223372036854775808" },
+        { "0e999999999999",     2, DEC_ROUND_DOWN,      0, "0.00" },
+        { "1e-999999999999",    2, DEC_ROUND_DOWN,      1, "0.00" },
+        { "1e-999999999999",    2, DEC_ROUND_UP,        1, "0.01" },
+        { "-1e-30",             18, DEC_ROUND_UP,       1, "-0.000000000000000001" },
+        { "5e-3",               2, DEC_ROUND_HALF_UP,   1, "0.01" },     /* 0.005: a tie */
+        { "5e-4",               2, DEC_ROUND_HALF_UP,   1, "0.00" },     /* 0.0005: a zero is dropped first */
+        { "9e-4",               2, DEC_ROUND_HALF_EVEN, 1, "0.00" },
+    };
+    for (size_t i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
+        CHECK(dec_from_str(&r, ok[i].s, ok[i].scale, ok[i].round) == ok[i].rc);
+        CHECK(r.scale == ok[i].scale);
+        CHECK(is(r, ok[i].want));
+    }
+    CHECK(dec_from_strn(&r, "2.5e3xyz", 5, 0, DEC_ROUND_DOWN) == DEC_OK);
+    CHECK(is(r, "2500"));
+
+    r = untouched;
+    const char *bad[] = { "e5", "1e", "1e+", "1e-", "1e2.5", "1ee2", "1e2e3", "1.2.3e1", " 1e2", "1e 2", ".e1", "-e1", "1e+-2", "0x1e2" };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        CHECK(dec_from_str(&r, bad[i], 2, DEC_ROUND_DOWN) == DEC_EINVAL);
+    CHECK(dec_from_str(&r, "1e19", 0, DEC_ROUND_DOWN) == DEC_EOVERFLOW);
+    CHECK(dec_from_str(&r, "9.2233720368547758075e18", 0, DEC_ROUND_HALF_UP) == DEC_EOVERFLOW);
+    CHECK(dec_from_str(&r, "1e999999999999", 0, DEC_ROUND_DOWN) == DEC_EOVERFLOW);
+    CHECK(dec_from_str(&r, "1e2", 19, DEC_ROUND_DOWN) == DEC_EINVAL);
+    CHECK(is_untouched(r));
+
+    /* auto: the decimals written, less the exponent */
+    const struct { const char *s; int64_t coef, scale; } aok[] = {
+        { "1e-7", 1, 7 }, { "1.5E+3", 1500, 0 }, { "1.50e1", 150, 1 }, { "150e-2", 150, 2 },
+        { "0.000e-3", 0, 6 }, { "12.3400e-15", 12340, 18 }, { "1e-999999999999", 0, 0 },
+    };
+    for (size_t i = 0; i < sizeof(aok) / sizeof(aok[0]) - 1; i++) {
+        r = untouched;
+        CHECK(dec_from_str_auto(&r, aok[i].s) == DEC_OK);
+        CHECK(r.coef == aok[i].coef && r.scale == aok[i].scale);
+    }
+    r = untouched;
+    CHECK(dec_from_str_auto(&r, "12.3400e-30") == DEC_EPRECISION);
+    CHECK(dec_from_str_auto(&r, "1e-999999999999") == DEC_EPRECISION);
+    CHECK(dec_from_str_auto(&r, "1e19") == DEC_EOVERFLOW);
+    CHECK(dec_from_str_auto(&r, "1e") == DEC_EINVAL);
+    CHECK(is_untouched(r));
+}
+
+/* a string of n digits: "0." and n zeros and "1", or "1" and n zeros, then tail */
+static char *long_str(int frac, size_t n, const char *tail)
+{
+    char *s = malloc(n + strlen(tail) + 4), *p = s;
+    if (frac) {
+        memcpy(p, "0.", 2);
+        p += 2;
+        memset(p, '0', n);
+        p += n;
+        *p++ = '1';
+    } else {
+        *p++ = '1';
+        memset(p, '0', n);
+        p += n;
+    }
+    strcpy(p, tail);
+    return s;
+}
+
+static void test_edges(void)
+{
+    dec_t r = untouched;
+
+    /* NULL with no bytes is an empty string */
+    CHECK(dec_from_strn(&r, NULL, 0, 2, DEC_ROUND_DOWN) == DEC_EINVAL);
+    CHECK(dec_from_strn_auto(&r, NULL, 0) == DEC_EINVAL);
+
+    /* rounding up past 2^64 - 1 must not wrap to 0 */
+    CHECK(dec_from_str(&r, "18446744073709551615.5", 0, DEC_ROUND_UP) == DEC_EOVERFLOW);
+
+    /* the slow path of add checks the scales */
+    dec_t bad = DEC_INIT(1, 40);
+    CHECK(dec_add(&r, d("1.00"), bad) == DEC_EINVAL);
+    CHECK(dec_sub(&r, bad, d("1.00")) == DEC_EINVAL);
+    CHECK(is_untouched(r));
+
+    /* exponents far past the digits of a long string: no cap may change the result */
+    char *s = long_str(1, 5000000, "e30000000");        /* about 10^24999999 */
+    CHECK(dec_from_str(&r, s, 2, DEC_ROUND_DOWN) == DEC_EOVERFLOW);
+    CHECK(dec_from_str_auto(&r, s) == DEC_EOVERFLOW);
+    CHECK(is_untouched(r));
+    free(s);
+    s = long_str(0, 2000000, "e-1000000000");           /* about 10^-999998000 */
+    CHECK(dec_from_str(&r, s, 2, DEC_ROUND_DOWN) == 1);
+    CHECK(is(r, "0.00"));
+    CHECK(dec_from_str(&r, s, 2, DEC_ROUND_UP) == 1);
+    CHECK(is(r, "0.01"));
+    CHECK(dec_from_str_auto(&r, s) == DEC_EPRECISION);
+    free(s);
+    s = long_str(1, 3000000, "e3000005");               /* 1 * 10^4: exactly 10000 */
+    CHECK(dec_from_str(&r, s, 2, DEC_ROUND_DOWN) == DEC_OK);
+    CHECK(is(r, "10000.00"));
+    CHECK(dec_from_str_auto(&r, s) == DEC_OK);
+    CHECK(is(r, "10000"));
+    free(s);
 }
 
 static void test_from_str_auto(void)
@@ -460,6 +578,8 @@ int main(void)
     test_normalize();
     test_from_str();
     test_from_str_auto();
+    test_from_str_exp();
+    test_edges();
     test_to_str();
     test_str();
     if (fails) {

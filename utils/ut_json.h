@@ -19,7 +19,8 @@
  *                                           for hijson.c only.
  *   JSON_PLAIN_C                            nothing but C99: without it the
  *                                           library uses builtins of gcc and
- *                                           clang, and SSE2 on x86, where it
+ *                                           clang, SSE2 and SSSE3 on x86 and
+ *                                           NEON on 64-bit ARM, where it
  *                                           finds them. The results are the
  *                                           same. Also for hijson.c only.
  */
