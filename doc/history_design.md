@@ -36,7 +36,7 @@ matching engine ── orders, trades, balances ──▶ Kafka ──▶ histor
                                                                └── trades ──▶ columnar database (statistics, archive)
 
 clients ◀── gateway ◀── history readers (no state) ◀── MySQL (replicas)
-                        history cleaner ──────────────▶ MySQL (primaries)
+                        history cleaner ──────────────▶ MySQL (primary)
 ```
 
 The engine sends its events to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`): orders and balance history keyed by user, trades by market. A message is never written twice by the engine; the writer may still read one twice (after a restart, from the offset it saved: section 6.2), and `INSERT IGNORE` writes it once (section 6.1).
@@ -56,7 +56,7 @@ The engine sends its events to Kafka, in the topics `orders`, `trades` and `bala
 
 ## 4. Tables
 
-**One database.** All the history is in one MySQL primary, with replicas for the readers. One primary takes the history of thousands of trades a second: a trade is two rows of `deal_history`, a few of `balance_history` and, when an order ends, one of `order_history`, in batches of many rows a statement (estimate). Several databases are left for when one is not enough (section 10).
+**One database.** All the history is in one MySQL primary, with replicas for the readers. One primary takes the history of thousands of trades a second: a trade is two rows of `trade_history`, a few of `balance_history` and, when an order ends, one of `order_history`, in batches of many rows a statement (estimate). Several databases are left for when one is not enough (section 10).
 
 **Partitions.** Each table is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
 
@@ -69,7 +69,7 @@ CREATE TABLE order_history (
     market_id     INT UNSIGNED     NOT NULL,
     type          TINYINT UNSIGNED NOT NULL,   -- 1 limit, 2 market
     side          TINYINT UNSIGNED NOT NULL,   -- 1 ask, 2 bid
-    finish        TINYINT UNSIGNED NOT NULL,   -- how it ended: filled, cancelled, the rest returned
+    finish        TINYINT UNSIGNED NOT NULL,   -- 1 filled, 2 cancelled, 3 a market order's rest returned
     create_time   BIGINT UNSIGNED  NOT NULL,   -- microseconds, UTC
     finish_time   BIGINT UNSIGNED  NOT NULL,
     price         DECIMAL(38,18)   NOT NULL,
@@ -78,21 +78,23 @@ CREATE TABLE order_history (
     filled_money  DECIMAL(38,18)   NOT NULL,
     money_fee     DECIMAL(38,18)   NOT NULL,
     stock_fee     DECIMAL(38,18)   NOT NULL,
-    source        VARCHAR(30) CHARACTER SET ascii NOT NULL,
+    source        VARCHAR(31) CHARACTER SET ascii NOT NULL,   -- SOURCE_MAX_LEN of the engine
     PRIMARY KEY (user_id, order_id),
     KEY idx_user_market (user_id, market_id, order_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
+The engine writes an order to the output once, when it ends, and only if it had a fill (`doc/matchengine_design.md`, section 11): an order cancelled with no fill is not here (section 10). `finish` is not in the output: it is 1 if nothing is `left`, else 2 for a limit order and 3 for a market order. `finish_time` is the order's `mt`.
+
 ### 4.2 Trades
 
-A trade is two rows, one for each of its users.
+A trade is two rows, one for each of its users, from one message of the output: the ask side from `ao`, `au`, `af`, `afi`, the bid side from `bo`, `bu`, `bf`, `bfi`, and `role` from `ts` (the side of the taker).
 
 ```sql
-CREATE TABLE deal_history (
+CREATE TABLE trade_history (
     user_id        INT UNSIGNED     NOT NULL,
-    deal_id        BIGINT UNSIGNED  NOT NULL,
+    trade_id       BIGINT UNSIGNED  NOT NULL,
     side           TINYINT UNSIGNED NOT NULL,  -- 1 ask, 2 bid: the two rows of a user trading with itself
     market_id      INT UNSIGNED     NOT NULL,
     order_id       BIGINT UNSIGNED  NOT NULL,
@@ -103,11 +105,11 @@ CREATE TABLE deal_history (
     money          DECIMAL(38,18)   NOT NULL,
     fee            DECIMAL(38,18)   NOT NULL,
     fee_asset_id   INT UNSIGNED     NOT NULL,
-    deal_user_id   INT UNSIGNED     NOT NULL,  -- the other side, not shown to users
-    deal_order_id  BIGINT UNSIGNED  NOT NULL,
-    PRIMARY KEY (user_id, deal_id, side),
-    KEY idx_user_market (user_id, market_id, deal_id),
-    KEY idx_user_order  (user_id, order_id, deal_id)
+    other_user_id  INT UNSIGNED     NOT NULL,  -- the other side, not shown to users
+    other_order_id BIGINT UNSIGNED  NOT NULL,
+    PRIMARY KEY (user_id, trade_id, side),
+    KEY idx_user_market (user_id, market_id, trade_id),
+    KEY idx_user_order  (user_id, order_id, trade_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
@@ -119,11 +121,11 @@ CREATE TABLE balance_history (
     user_id    INT UNSIGNED     NOT NULL,
     balance_id BIGINT UNSIGNED  NOT NULL,   -- from the engine
     asset_id   INT UNSIGNED     NOT NULL,
-    business   VARCHAR(30) CHARACTER SET ascii NOT NULL,
+    business   VARCHAR(31) CHARACTER SET ascii NOT NULL,   -- BUSINESS_NAME_MAX_LEN of the engine
     time       BIGINT UNSIGNED  NOT NULL,
     `change`   DECIMAL(38,18)   NOT NULL,
-    balance    DECIMAL(38,18)   NOT NULL,
-    detail     VARCHAR(1024)    NOT NULL,
+    balance    DECIMAL(38,18)   NOT NULL,   -- available after the change (`bl`)
+    detail     VARCHAR(4096)    NOT NULL DEFAULT '',   -- JSON, at most 4096 bytes in the engine
     PRIMARY KEY (user_id, balance_id),
     KEY idx_user_asset    (user_id, asset_id, balance_id),
     KEY idx_user_business (user_id, business, balance_id)
@@ -131,7 +133,9 @@ CREATE TABLE balance_history (
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
-`balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The id comes from the engine, not from the writer (a Kafka offset) or from the bridge (a line of a file): an offset changes when a part is sent again, and the same event would then come with another key.
+`balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The id comes from the engine, not from the writer: a Kafka offset is no key, as the same event read again, or sent again, may come at another offset.
+
+`detail` is the `detail` of `asset.update`, as the request gave it, or for a trade or a fee `{"mi", "m", "o", "tr"}`: the market, the order and the trade.
 
 ### 4.4 Time to id
 
@@ -190,16 +194,18 @@ No index on time is needed for this.
 
 ### 6.2 The place of reading
 
-The writer saves the Kafka offset it has read to (in Redis, or in the database) **only once every statement with an event before it has been written**: each statement carries the largest offset among its events, and the saved offset is the largest one below which no statement is still waiting or failing. After a crash the writer reads again from there; what was written already is passed over by `INSERT IGNORE`.
+The writer is a consumer of a group of Kafka (asnw's `as_kafka`, without `auto_ack`), on the three topics. Kafka keeps where a group is in each partition: what was acked is committed every few seconds. A message is acked (`as_kafka_ack`) **only once every statement with a row of it has been written, and every message before it in its partition**: for each partition, the writer keeps the offsets of its statements in flight, and acks the highest one below which none is still waiting or failing. After a crash, or when a rebalance gives a partition to another writer, it is read again from the last commit; what was written already is passed over by `INSERT IGNORE`.
+
+The order of the messages does not matter here: each row has its own key, from the engine, and the tables are not changed but by inserts. The topics are split by user (orders, balances) and by market (trades) for the other services.
 
 ### 6.3 Failures and back pressure
 
 - A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again, and `INSERT IGNORE` passes over the rows it wrote. One refused (an error of MySQL) is retried after a pause, and logged. It is never dropped: the offset can't move past it.
-- When the statements waiting pass a limit, the writer stops reading Kafka, and goes on once every queue is below the limit again.
+- When the statements waiting pass a limit, the writer stops reading Kafka (`as_kafka_consumer_pause`), and goes on (`as_kafka_consumer_resume`) once every queue is below the limit again; it stays in its group meanwhile.
 
 ### 6.4 Indexes and writing
 
-A row of `order_history` updates two B+ trees, the primary key and one index; of `deal_history` and `balance_history`, three. Rows go into the part of the primary key of their user, which a user who trades much keeps in the buffer pool (estimate, to be measured).
+A row of `order_history` updates two B+ trees, the primary key and one index; of `trade_history` and `balance_history`, three. Rows go into the part of the primary key of their user, which a user who trades much keeps in the buffer pool (estimate, to be measured).
 
 ### 6.5 Why asynchronous
 
@@ -239,7 +245,7 @@ The cleaner runs on the primaries, slowly, all the time, a user after the other.
 
 ## 8. What the engine gives
 
-Nothing more: order, trade and balance events carry their ids (`i`), which are the keys of their rows, and markets and assets are in the output by id.
+Nothing more: order, trade and balance events carry their ids (`i`), which are the keys of their rows, and markets and assets are in the output by id (their names too, which are not stored). Times are Unix seconds with decimals in the output (a double), stored rounded to microseconds. Amounts are strings with all the decimals of their precision, which `DECIMAL(38,18)` takes as they are.
 
 ---
 

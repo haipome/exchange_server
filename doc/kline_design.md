@@ -119,7 +119,7 @@ k:{<market id>}:last_id          the id of the last trade counted
 k:{<market id>}:1m               hash: start of the bar -> the bar
 k:{<market id>}:15m ...
 k:{<market id>}:ticker           the ticker (section 4.6)
-k:{<market id>}:deals            list: the recent trades, newest first (section 4.7)
+k:{<market id>}:trades           list: the recent trades, newest first (section 4.7)
 ```
 
 The script writes the bars, the ticker, the new recent trades and `last_id` only if the new `last_id` is greater than the stored one, and changes nothing otherwise. So all of a market is written together: a reader never sees bars, a ticker or recent trades that count a trade beyond `last_id`, nor the other way round. And a writer that is behind can't overwrite one that is ahead: a standby writer, or two writers, can run at the same time (section 4.8).
@@ -165,7 +165,7 @@ For each market, over the last 24 hours, rolling:
 
 ### 4.7 Recent trades
 
-For each market, the last 100 trades, newest first: id, time, price, amount, side of the taker. A new trade goes to the head of `k:{<market id>}:deals` in the script of the flush, and the list is cut to 100 (`LPUSH`, `LTRIM`). The trades skipped by step 1 of section 4.2 are skipped here too, so a trade is never in the list twice.
+For each market, the last 100 trades, newest first: id, time, price, amount, side of the taker. A new trade goes to the head of `k:{<market id>}:trades` in the script of the flush, and the list is cut to 100 (`LPUSH`, `LTRIM`). The trades skipped by step 1 of section 4.2 are skipped here too, so a trade is never in the list twice.
 
 ### 4.8 Failures
 
@@ -204,7 +204,7 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 ### 6.2 Tickers and recent trades
 
 - `ticker.query(market)`: the ticker of a market. `ticker.all()`: of every market; a reader reads them all once a second, in a pipeline, keeps them, and answers this one from memory, rather than reading a thousand keys for each query.
-- `deals.query(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
+- `trades.query(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
 - The ticker moves without trades (section 4.6): a client that shows it asks again every few seconds, or the WebSocket service polls the tickers once a second and pushes those that changed.
 
 ### 6.3 Caching
