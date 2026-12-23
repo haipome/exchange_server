@@ -125,6 +125,22 @@ class Engine:
         if sig == signal.SIGTERM:
             check(code == 0, f"exit code {code} after SIGTERM")
 
+    def wait_output(self, timeout=20):
+        """until the output is with Kafka: before a kill, which loses what is
+        not (doc/matchengine_design.md, section 11), and the lines of the
+        balances would not add up"""
+        if KAFKA == "off":
+            return
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            status = self.cli("status")
+            queue = re.search(r"output queue: (\d+) of", status)
+            held = re.search(r"kafka: (\d+) messages", status)
+            if queue and held and queue.group(1) == "0" and held.group(1) == "0":
+                return
+            time.sleep(0.05)
+        check(False, "the output is not with Kafka in time")
+
     def messages(self):
         """the output of this engine in Kafka: {kind: [(key, JSON object), ...]}"""
         kinds = {topic: kind for kind, topic in self.topics.items()}
@@ -721,6 +737,16 @@ def check_messages(eng):
     trade_detail = [b["d"] for b in lines["balances"] if b["b"] in ("trade", "fee")]
     check(trade_detail and all(set(d) == {"mi", "m", "o"} for d in trade_detail), "detail of a trade")
     # the business id: of asset.update, the caller's id; of a trade or its fee, the trade id
+    # the lines of a user and an asset add up, in the order of their ids,
+    # from 0: each bl is the one before plus its c (bl is the total)
+    chains = {}
+    for b in sorted(lines["balances"], key=lambda b: b["i"]):
+        key = (b["u"], b["ai"])
+        before = chains.get(key, D(0))
+        if before + D(b["c"]) != D(b["bl"]):
+            check(False, f"the lines of user {b['u']}, {b['a']} do not add up at {b['i']}: {before} + {b['c']} != {b['bl']}")
+            break
+        chains[key] = D(b["bl"])
     # a line of a trade or its fee: bi is a trade of its market, its user and order on one side
     trades = {t["i"]: t for t in lines["trades"]}
     for b in lines["balances"]:
@@ -807,6 +833,7 @@ def main():
     all_users += list(range(200, 205))
     before = state(c, all_users, ["BTC", "USDT", "SHIB"], markets)
     c.close()
+    eng.wait_output()
     eng.stop(signal.SIGKILL)
     eng.start()
     c = Client("127.0.0.1", PORT)
@@ -819,6 +846,7 @@ def main():
 
     # 3. killed in a write: a record cut short at the end of the last file
     # is cut off, and the state comes back
+    eng.wait_output()
     eng.stop(signal.SIGKILL)
     binlog = os.path.join(work, "data", "binlog")
     last = os.path.join(binlog, sorted(os.listdir(binlog))[-1])

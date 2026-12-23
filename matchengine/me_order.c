@@ -566,7 +566,7 @@ static void settle(balance_user *user, const trade_info *trade, const order_t *o
     line.business = business;
     line.business_id = trade->id;
     line.change = change;
-    line.balance = after.available;
+    line.balance = balance_total(&after);
     line.detail = NULL;
     line.market = trade->market;
     line.order_id = order->id;

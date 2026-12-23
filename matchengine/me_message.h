@@ -46,7 +46,8 @@ typedef struct balance_line {
                                   * caller's record, a deposit of the wallet, say); a trade or its
                                   * fee, the trade id */
     dec_t           change;     /* < 0 for what went out */
-    dec_t           balance;    /* the available one after it */
+    dec_t           balance;    /* the total after it, available + frozen: the lines of a user and
+                                 * an asset add up, as only what changes the total is a line */
     const char     *detail;     /* asset.update: the detail it was given, JSON text; NULL for none */
     const market_t *market;     /* a trade: its market and order (the trade is business_id); NULL for none */
     uint64_t        order_id;

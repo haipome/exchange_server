@@ -98,10 +98,27 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
         dec_t out = { -change.coef, change.scale };    /* checked at the entry: far from INT64_MIN */
         ret = balance_sub(&user, asset, out);
     }
-    balance_t after;
-    balance_get(&user, asset, &after);
-    if (ret == 0)
+    if (ret == 0) {
         binlog_funds(&key, now);
+        /* its line under the lock of the balance, as the lines of a trade
+         * are: the balance ids of a user and an asset then follow the order
+         * of the changes, also against a trade of the user on another
+         * writer, so that the lines add up (each bl the one before plus c) */
+        balance_t after;
+        balance_get(&user, asset, &after);
+        balance_line line;
+        line.time = now;
+        line.user_id = user_id;
+        line.asset = asset;
+        line.business = business;
+        line.business_id = business_id;
+        line.change = change;
+        line.balance = balance_total(&after);
+        line.detail = detail;
+        line.market = NULL;
+        line.order_id = 0;
+        message_balance(&line);
+    }
     balance_unlock(&user);
 
     if (ret < 0) {
@@ -110,18 +127,6 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
         return ret == -1 ? ERR_BALANCE_NOT_ENOUGH : ERR_INTERNAL;
     }
     dict_mt_restore(dict_funds, entry);
-    balance_line line;
-    line.time = now;
-    line.user_id = user_id;
-    line.asset = asset;
-    line.business = business;
-    line.business_id = business_id;
-    line.change = change;
-    line.balance = after.available;
-    line.detail = detail;
-    line.market = NULL;
-    line.order_id = 0;
-    message_balance(&line);
     return 0;
 }
 

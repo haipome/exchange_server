@@ -126,7 +126,7 @@ CREATE TABLE balance_history (
     business_id BIGINT UNSIGNED NOT NULL,   -- `bi`: of asset.update, or the trade id
     time       BIGINT UNSIGNED  NOT NULL,
     `change`   DECIMAL(38,18)   NOT NULL,
-    balance    DECIMAL(38,18)   NOT NULL,   -- available after the change (`bl`)
+    balance    DECIMAL(38,18)   NOT NULL,   -- the total after the change, available + frozen (`bl`)
     detail     VARCHAR(4096)    NOT NULL DEFAULT '',   -- JSON, at most 4096 bytes in the engine
     PRIMARY KEY (user_id, balance_id),
     KEY idx_user_asset    (user_id, asset_id, balance_id),
@@ -135,7 +135,7 @@ CREATE TABLE balance_history (
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
-`balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The id comes from the engine, not from the writer: a Kafka offset is no key, as the same event read again, or sent again, may come at another offset.
+`balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The engine gives it under the lock of the balance, so the rows of a user and an asset, by `balance_id`, are in the order of the changes, and add up: the `balance` of a row is that of the row before plus its `change`. A user's statement of an asset is a scan of `idx_user_asset`, and each row can be checked against the one before. The id comes from the engine, not from the writer: a Kafka offset is no key, as the same event read again, or sent again, may come at another offset.
 
 `business_id` is what a row comes of (`bi` in the output). Of `asset.update`, the id the caller gave it, which the engine runs once only for a user, an asset and a business: the wallet's id of a deposit or a withdrawal, say; with `user_id`, `asset_id` and `business`, it ties a row to the caller's record, for its checks and its support. Of a trade or its fee, the trade id: the row of `trade_history` is `(user_id, trade_id)`. It is no key: a user who trades with itself has two rows of the same trade and asset.
 

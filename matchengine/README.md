@@ -148,7 +148,7 @@ The `orders` topic records only orders that had trades. It records each one once
 | `b` | business | Business: the business name from `asset.update` (such as `deposit`), or `trade` or `fee` from a trade |
 | `bi` | business_id | What the line comes of: for `asset.update`, the `business_id` from the request, which with `u`, `ai` and `b` ties the line to the caller's record (a deposit of the wallet, say); for `trade` and `fee`, the trade id. Not unique: a user who trades with itself has two lines of the same trade and asset |
 | `c` | change | Change, positive or negative |
-| `bl` | balance | Available balance after the change |
+| `bl` | balance | Total balance after the change, available + frozen. Only what changes the total is a line, so the lines of a user and an asset add up: the `bl` of a line is the `bl` of the one before plus its `c` |
 | `d` | detail | For `asset.update`, the `detail` from the request, written as is, and omitted when absent; for a trade, `{"mi": market id, "m": market name, "o": order id}` |
 
 Balance changes of the system user (0) are never written to the history. The fee of every trade goes to its account, so writing them would make the history as large as the trades, and nothing downstream needs it. `asset.update` on it is not written either.
