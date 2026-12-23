@@ -127,7 +127,6 @@ typedef struct balance_event {
     dec_t    balance;
     const market_t *market;                     /* of a trade, NULL if not */
     uint64_t order_id;
-    uint64_t trade_id;
     uint32_t detail_len;                        /* bytes of detail, of a change from outside */
     char     detail[];
 } balance_event;
@@ -234,7 +233,6 @@ void message_balance(const balance_line *line)
     ev->balance = line->balance;
     ev->market = line->market;
     ev->order_id = line->order_id;
-    ev->trade_id = line->trade_id;
     ev->detail_len = (uint32_t)len;
     if (len)
         memcpy(ev->detail, line->detail, len);
@@ -468,7 +466,6 @@ static void text_balance(json_writer *json, const balance_event *ev)
         json_add_uint(json, "mi", ev->market->id);                      /* market_id */
         json_add_str(json, "m", ev->market->name);                      /* market */
         json_add_uint(json, "o", ev->order_id);                         /* order id */
-        json_add_uint(json, "tr", ev->trade_id);                        /* trade id */
         json_end_obj(json);
     }
     json_end_obj(json);

@@ -48,9 +48,8 @@ typedef struct balance_line {
     dec_t           change;     /* < 0 for what went out */
     dec_t           balance;    /* the available one after it */
     const char     *detail;     /* asset.update: the detail it was given, JSON text; NULL for none */
-    const market_t *market;     /* a trade: its market, order and trade; NULL for none */
+    const market_t *market;     /* a trade: its market and order (the trade is business_id); NULL for none */
     uint64_t        order_id;
-    uint64_t        trade_id;
 } balance_line;
 
 /* a line of the history of balances; none for the system user, who gets

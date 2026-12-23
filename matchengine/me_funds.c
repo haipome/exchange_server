@@ -121,7 +121,6 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
     line.detail = detail;
     line.market = NULL;
     line.order_id = 0;
-    line.trade_id = 0;
     message_balance(&line);
     return 0;
 }

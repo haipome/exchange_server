@@ -570,7 +570,6 @@ static void settle(balance_user *user, const trade_info *trade, const order_t *o
     line.detail = NULL;
     line.market = trade->market;
     line.order_id = order->id;
-    line.trade_id = trade->id;
     message_balance(&line);
 }
 

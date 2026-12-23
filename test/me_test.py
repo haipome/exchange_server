@@ -719,10 +719,18 @@ def check_messages(eng):
     ids = [b["i"] for b in lines["balances"]]
     check(len(set(ids)) == len(ids) and min(ids) > 0, "balance ids are not all different")
     trade_detail = [b["d"] for b in lines["balances"] if b["b"] in ("trade", "fee")]
-    check(trade_detail and all(set(d) == {"mi", "m", "o", "tr"} for d in trade_detail), "detail of a trade")
+    check(trade_detail and all(set(d) == {"mi", "m", "o"} for d in trade_detail), "detail of a trade")
     # the business id: of asset.update, the caller's id; of a trade or its fee, the trade id
-    check(all(b["bi"] == b["d"]["tr"] for b in lines["balances"] if b["b"] in ("trade", "fee")),
-          "bi of a line of a trade is not its trade id")
+    # a line of a trade or its fee: bi is a trade of its market, its user and order on one side
+    trades = {t["i"]: t for t in lines["trades"]}
+    for b in lines["balances"]:
+        if b["b"] not in ("trade", "fee"):
+            continue
+        t = trades.get(b["bi"])
+        sides = t and ((t["au"], t["ao"]), (t["bu"], t["bo"]))
+        if t is None or t["mi"] != b["d"]["mi"] or (b["u"], b["d"]["o"]) not in sides:
+            check(False, f"bi of a line of a trade is not its trade: {b}, {t}")
+            break
     first = [b for b in lines["balances"] if b["u"] == 1 and b["b"] == "deposit" and b.get("bi") == 1]
     check(len(first) == 1 and first[0].get("d") == {"tx": "a"}, f"the deposit of user 1, business id 1: {first}")
     check(any(b["u"] == 60 and b.get("bi") == 6000 for b in lines["balances"]), "the deposit of user 60, business id 6000")
