@@ -40,7 +40,7 @@ clients ◀── gateway ◀── history readers (no state) ◀── MySQL (
                         history cleaner ──────────────▶ MySQL (primary)
 ```
 
-The engine sends its events to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`): orders and balance history keyed by user, trades by market. A message is never written twice by the engine; the writer may still read one twice (after a restart, from the offset it saved: section 6.2), and `INSERT IGNORE` writes it once (section 6.1).
+The engine sends its events to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`): orders and balance history keyed by user, trades by market. A message is never written twice by the engine; the writer may still read one twice (after a restart, from the last offsets its group committed: section 6.2), and `INSERT IGNORE` writes it once (section 6.1).
 
 ---
 
@@ -57,7 +57,7 @@ The engine sends its events to Kafka, in the topics `orders`, `trades` and `bala
 
 ## 4. Tables
 
-**One database.** All the history is in one MySQL primary, with replicas for the readers. One primary takes the history of thousands of trades a second: a trade is two rows of `trade_history`, a few of `balance_history` and, when an order ends, one of `order_history`, in batches of many rows a statement (estimate). Several databases are left for when one is not enough (section 10).
+**One database.** All the history is in one MySQL primary, with replicas for the readers. One primary takes the history of thousands of trades a second: a trade is two rows of `trade_history`, up to six of `balance_history` (for each side what it pays, what it gets and its fee) and, when an order ends, one of `order_history`, in batches of many rows a statement (estimate). Several databases are left for when one is not enough (section 10).
 
 **Partitions.** Each table is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
 
@@ -152,7 +152,14 @@ CREATE TABLE id_by_minute (
 ) ENGINE=InnoDB;
 ```
 
-One small table that the writer adds a row to every minute and the readers keep in memory. It turns a range of time into a range of ids (section 5.3).
+One small table that the writer keeps and the readers keep in memory, reloaded every minute. It turns a range of time into a range of ids (section 5.3).
+
+The writer reads several partitions of Kafka at once, and one may be behind: a smaller id of a minute can come after the row of that minute was written. So the writer writes the smallest id it saw of a minute in each batch, and the row keeps the smallest of all:
+
+```sql
+INSERT INTO id_by_minute (kind, minute, first_id) VALUES (?, ?, ?)
+    ON DUPLICATE KEY UPDATE first_id = LEAST(first_id, VALUES(first_id));
+```
 
 ---
 
@@ -177,6 +184,7 @@ The queries of the web site, the app and the API, each of one user, the one who 
 | … of an asset | asset | `idx_user_asset` | |
 | … of a business (`deposit`, `withdraw`, `trade`, `fee`) | business | `idx_user_business` | without it, the deposits of a user who trades much are far apart among the trades and fees |
 | … of an asset and a business | both | one of the two, and a filter on the other | |
+| A change by the caller's id: the wallet, or support, checks a deposit or a withdrawal | business, `business_id` | `idx_user_business`, and a filter on `business_id` | the deposits of a user are few; with the asset too, it is one row |
 
 Every one is a range of ids of one user, on an index that begins with `user_id`: a page costs a few pages of the index, however deep (section 3), and a query reads the partition of its user only.
 
@@ -203,6 +211,7 @@ No index on time is needed for this.
 
 - Asynchronous, with asnw's `as_mysql` (the calls of MariaDB Connector/C that do not block): on each worker thread of the reader's `nw_hub`, a pool of a few connections to a replica. A query waits for MySQL without holding its thread (section 6.5).
 - They read the replicas: a row is there a moment later than on the primary, as the history is a moment behind the engine anyway.
+- That moment is about a second: a batch of up to 0.5 s (section 6.1), and the replication. An order that has just ended may not be here yet; the engine keeps the orders that ended in the last `finished_keep_seconds` (10 by default) for `order.pending_detail`, which covers it (section 1). The client asks the engine for an order it has just seen end, and the history for the rest.
 - A reply carries the cursor of the next page: the last id of the page.
 
 ---
@@ -213,11 +222,11 @@ No index on time is needed for this.
 
 - Events are read from Kafka, and put into one multi-row `INSERT IGNORE` for each table. A statement goes to MySQL when it reaches 1 MB, or every 0.5 s, on a pool of a few connections of `as_mysql`, asynchronously (section 6.5): the main thread reads Kafka, makes the statements and keeps the offsets, and never waits for MySQL.
 - **`INSERT IGNORE`:** a row already there (same primary key) is passed over, and the other rows of the statement are written. So reading an event twice writes it once.
-- Trades also go, in batches, to the columnar database.
+- Trades also go, in batches, to the columnar database. A message of a trade counts as written (section 6.2) once its rows are in both: in MySQL and in the columnar database.
 
 ### 6.2 The place of reading
 
-The writer is a consumer of a group of Kafka (asnw's `as_kafka`, without `auto_ack`), on the three topics. Kafka keeps where a group is in each partition: what was acked is committed every few seconds. A message is acked (`as_kafka_ack`) **only once every statement with a row of it has been written, and every message before it in its partition**: for each partition, the writer keeps the offsets of its statements in flight, and acks the highest one below which none is still waiting or failing. After a crash, or when a rebalance gives a partition to another writer, it is read again from the last commit; what was written already is passed over by `INSERT IGNORE`.
+The writer is a consumer of a group of Kafka (asnw's `as_kafka`, without `auto_ack`), on the three topics. Kafka keeps where a group is in each partition: what was acked is committed every few seconds. A message is acked (`as_kafka_ack`) **only once every statement with a row of it has been written (and its batch of the columnar database, for a trade), and every message before it in its partition**: for each partition, the writer keeps the offsets of its statements in flight, and acks the highest one below which none is still waiting or failing. After a crash, or when a rebalance gives a partition to another writer, it is read again from the last commit; what was written already is passed over by `INSERT IGNORE`.
 
 The order of the messages does not matter here: each row has its own key, from the engine, and the tables are not changed but by inserts. The topics are split by user (orders, balances) and by market (trades) for the other services.
 
@@ -225,6 +234,7 @@ The order of the messages does not matter here: each row has its own key, from t
 
 - A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again, and `INSERT IGNORE` passes over the rows it wrote. One refused (an error of MySQL) is retried after a pause, and logged. It is never dropped: the offset can't move past it.
 - When the statements waiting pass a limit, the writer stops reading Kafka (`as_kafka_consumer_pause`), and goes on (`as_kafka_consumer_resume`) once every queue is below the limit again; it stays in its group meanwhile.
+- While the writer is stopped, or behind, the events wait in Kafka. They must be kept longer than the writer may be away: the retention of the three topics (7 days, say) is the longest the history can be behind and still come back whole.
 
 ### 6.4 Indexes and writing
 
@@ -235,7 +245,7 @@ A row of `order_history` updates two B+ trees, the primary key and one index; of
 The reader and the writer both use `as_mysql`, asynchronously, rather than the blocking calls on the threads of a `nw_job`. Either way MySQL runs one statement at a time on a connection, so how many run at once is the number of connections; what changes is the program:
 
 - **Reader:** many small queries, each one statement, mostly waiting for MySQL. Blocking, a query in flight takes a thread, and a slow replica takes them all. Asynchronous, a thread has as many in flight as its connections take, each with a timeout, and with a limit on the queries that wait for a connection, so that a slow replica is answered with errors soon, not with a queue that grows. A query is one statement, so its callback is one step, not a chain.
-- **Writer:** few, big statements; a pool of blocking threads would do as well. Asynchronous keeps all its state on one thread: what was read from Kafka, the statements in flight and their offsets, the saved offset. And the cases of `as_mysql` are the ones of section 6.3: refused, or not known, which is sent again.
+- **Writer:** few, big statements; a pool of blocking threads would do as well. Asynchronous keeps all its state on one thread: what was read from Kafka, the statements in flight and their offsets, what was acked. And the cases of `as_mysql` are the ones of section 6.3: refused, or not known, which is sent again.
 - **The cost:** the statements are made on the main thread of the writer (rows escaped into the text: `as_mysql` has no prepared statements). At thousands of trades a second that is little (estimate); if it is not, they can be made on `nw_job` threads and only sent from the main thread. The calls of Connector/C that do not block switch between coroutines, which costs a little on each call; not measured.
 
 ---
@@ -251,7 +261,7 @@ A row is deleted only when it is beyond both. Most users never reach `keep_rows`
 
 The cleaner:
 
-1. Finds the users over `keep_rows` in a table: the writer adds the rows it writes to a count for each user and table (in Redis), and the cleaner reads the counts.
+1. Finds the users over `keep_rows` in a table: the writer adds the rows it writes to a count for each user and table (in Redis), and the cleaner reads the counts. A count can be too high: rows read again after a restart are counted though `INSERT IGNORE` passes over them. That costs one scan in step 2, which finds fewer rows and deletes nothing, and step 4 sets it right.
 2. For such a user, takes the id of the row at position `keep_rows` from the newest (a scan of the primary key, backward, of `keep_rows` entries) and the first id of `keep_days` days ago (`id_by_minute`). Rows with an id below the smaller of the two are deleted.
 3. Deletes them in batches, with a pause between batches, so that no transaction is long and the replicas keep up:
 
@@ -262,7 +272,9 @@ The cleaner:
    The delete reads only the partition of the user, and as the rows of a user lie together, a batch is one range of the primary key.
 4. Sets the count of the user to what is left.
 
-The cleaner runs on the primaries, slowly, all the time, a user after the other.
+The cleaner runs on the primary, slowly, all the time, a user after the other.
+
+Deleting the oldest rows of a user leaves the rest of `balance_history` as it was: the rows left still add up, each from the one before it (section 4.3), the first from a balance this table no longer shows.
 
 ---
 
