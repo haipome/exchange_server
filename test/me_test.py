@@ -688,7 +688,7 @@ def totals(c, users):
 MESSAGE_FIELDS = {
     "orders": {"i", "mi", "m", "u", "tp", "s", "ct", "mt", "p", "q", "l", "fs", "fm", "mf", "sf", "src"},
     "trades": {"i", "t", "mi", "m", "ts", "p", "q", "mn", "ao", "au", "af", "afi", "afa", "bo", "bu", "bf", "bfi", "bfa"},
-    "balances": {"i", "t", "u", "ai", "a", "b", "c", "bl"},     # and d, of most
+    "balances": {"i", "t", "u", "ai", "a", "b", "c", "bl"},     # and d, of most; bi, of asset.update
 }
 
 
@@ -711,7 +711,7 @@ def check_messages(eng):
     for kind, fields in MESSAGE_FIELDS.items():
         check(len(lines[kind]) > 0, f"no lines in {kind}")
         for line in lines[kind]:
-            keys = set(line) - {"d"} if kind == "balances" else set(line)
+            keys = set(line) - {"d", "bi"} if kind == "balances" else set(line)
             if keys != fields:
                 check(False, f"fields of a line in {kind}: {sorted(line)}")
                 break
@@ -720,6 +720,12 @@ def check_messages(eng):
     check(len(set(ids)) == len(ids) and min(ids) > 0, "balance ids are not all different")
     trade_detail = [b["d"] for b in lines["balances"] if b["b"] in ("trade", "fee")]
     check(trade_detail and all(set(d) == {"mi", "m", "o", "tr"} for d in trade_detail), "detail of a trade")
+    # the business id of asset.update, which ties a line to the caller's record; none for a trade
+    check(all("bi" in b for b in lines["balances"] if b["b"] not in ("trade", "fee")), "a change from outside without bi")
+    check(not any("bi" in b for b in lines["balances"] if b["b"] in ("trade", "fee")), "a line of a trade with bi")
+    first = [b for b in lines["balances"] if b["u"] == 1 and b["b"] == "deposit" and b.get("bi") == 1]
+    check(len(first) == 1 and first[0].get("d") == {"tx": "a"}, f"the deposit of user 1, business id 1: {first}")
+    check(any(b["u"] == 60 and b.get("bi") == 6000 for b in lines["balances"]), "the deposit of user 60, business id 6000")
 
 
 def test_bad_writer_group(binary):

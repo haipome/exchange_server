@@ -122,6 +122,7 @@ typedef struct balance_event {
     double   time;
     const asset_t  *asset;                      /* markets and assets live as long as the process */
     char     business[BUSINESS_NAME_MAX_LEN + 1];
+    uint64_t business_id;                       /* of asset.update; written only for a line without market */
     dec_t    change;
     dec_t    balance;
     const market_t *market;                     /* of a trade, NULL if not */
@@ -228,6 +229,7 @@ void message_balance(const balance_line *line)
     ev->time = line->time;
     ev->asset = line->asset;
     sstrncpy(ev->business, line->business, sizeof(ev->business));
+    ev->business_id = line->business_id;
     ev->change = line->change;
     ev->balance = line->balance;
     ev->market = line->market;
@@ -456,6 +458,8 @@ static void text_balance(json_writer *json, const balance_event *ev)
     json_add_uint(json, "ai", ev->asset->id);                           /* asset_id */
     json_add_str(json, "a", ev->asset->name);                           /* asset */
     json_add_str(json, "b", ev->business);                              /* business */
+    if (ev->market == NULL)
+        json_add_uint(json, "bi", ev->business_id);                     /* business_id: of asset.update */
     json_add_str(json, "c", dec_str(ev->change, false));                /* change */
     json_add_str(json, "bl", dec_str(ev->balance, false));              /* balance */
     if (ev->detail_len) {

@@ -123,6 +123,7 @@ CREATE TABLE balance_history (
     balance_id BIGINT UNSIGNED  NOT NULL,   -- from the engine
     asset_id   INT UNSIGNED     NOT NULL,
     business   VARCHAR(31) CHARACTER SET ascii NOT NULL,   -- BUSINESS_NAME_MAX_LEN of the engine
+    business_id BIGINT UNSIGNED NOT NULL DEFAULT 0,   -- of asset.update (`bi`); 0 for a trade or a fee
     time       BIGINT UNSIGNED  NOT NULL,
     `change`   DECIMAL(38,18)   NOT NULL,
     balance    DECIMAL(38,18)   NOT NULL,   -- available after the change (`bl`)
@@ -135,6 +136,8 @@ CREATE TABLE balance_history (
 ```
 
 `balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The id comes from the engine, not from the writer: a Kafka offset is no key, as the same event read again, or sent again, may come at another offset.
+
+`business_id` is the id the caller gave `asset.update` (`bi` in the output), which the engine runs once only for a user, an asset and a business: the wallet's id of a deposit or a withdrawal, say. With `user_id`, `asset_id` and `business`, it ties a row to the caller's record, for its checks and its support; a trade or a fee has none.
 
 `detail` is the `detail` of `asset.update`, as the request gave it, or for a trade or a fee `{"mi", "m", "o", "tr"}`: the market, the order and the trade.
 
@@ -183,7 +186,7 @@ The readers send every query with the index named (`FORCE INDEX`), as they know 
 
 | Query | Why not here | Where |
 |---|---|---|
-| Deposits and withdrawals, with the address, the transaction of the chain, its confirmations | The engine knows only that a balance changed; the rest is the wallet's | The wallet service, in its own tables; the balance change here has the `detail` the wallet gave `asset.update`, where it can put its own id |
+| Deposits and withdrawals, with the address, the transaction of the chain, its confirmations | The engine knows only that a balance changed; the rest is the wallet's | The wallet service, in its own tables; the balance change here has the wallet's id of it (`business_id`), and the `detail` it gave |
 | Sums over many rows: the volume and the fees of the last 30 days, for the VIP level or rebates | Too many rows to add up at each request | Computed apart, every day or as the trades come (the columnar database, or a counter of the writer), and read as one value |
 | Exports: months of orders, trades or changes, a statement, what taxes ask for | Tens or hundreds of thousands of rows at once | A job in the background, which reads page by page, at its own pace, writes a file and tells the user; never on the readers that answer pages |
 | An order, or a trade, by its id alone, the user not known (customer support) | Every query names a user (section 3): with no user, every partition is read | A table of `order_id` to `user_id`, if support needs it (section 10); else the columnar database |

@@ -115,6 +115,7 @@ int funds_update(uint32_t user_id, const asset_t *asset, const char *business, u
     line.user_id = user_id;
     line.asset = asset;
     line.business = business;
+    line.business_id = business_id;
     line.change = change;
     line.balance = after.available;
     line.detail = detail;
