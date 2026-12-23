@@ -25,6 +25,7 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 
 - Open orders, and orders that finished in the last few seconds: the engine answers for those (`order.pending_detail`, `doc/matchengine_design.md`, section 5).
 - Statistics over all users, and history beyond what users keep: the trades also go to a columnar database (as for the K-lines, `doc/kline_design.md`), which is not queried here.
+- Section 5.2 lists, with the queries that are here, those that are not, and where they go: deposits and withdrawals with what the chain knows of them, sums over many rows, exports, and lookups that name no user.
 
 ---
 
@@ -148,35 +149,54 @@ CREATE TABLE id_by_minute (
 ) ENGINE=InnoDB;
 ```
 
-One small table that the writer adds a row to every minute and the readers keep in memory. It turns a range of time into a range of ids (section 5.2).
+One small table that the writer adds a row to every minute and the readers keep in memory. It turns a range of time into a range of ids (section 5.3).
 
 ---
 
 ## 5. Queries
 
-### 5.1 Which index
+### 5.1 What users ask, and which index
 
-| Query | Index | How |
-|---|---|---|
-| Orders of a user, newest first | primary key | `WHERE user_id = ? AND order_id < ? ORDER BY order_id DESC LIMIT n` |
-| … of a market | `idx_user_market` | the same, with `market_id = ?`; the index holds the primary key, so it is read in the order of the ids |
-| … of a side | the one above, and a filter | a side matches about half of the rows: filtered while scanning |
-| An order by id | primary key | one row |
-| Trades of a user, of a market, of a side | as for orders | |
-| Trades of an order | `idx_user_order` | |
-| Balance changes of a user | primary key | |
-| … of an asset | `idx_user_asset` | |
-| … of a business (`deposit`, say) | `idx_user_business` | without it, the deposits of a user who trades much are far apart among the trades and fees |
+The queries of the web site, the app and the API, each of one user, the one who asks (from the gateway's login or API key), page by page, newest first unless said:
+
+| Query | Filters | Index | How |
+|---|---|---|---|
+| **Orders:** the finished orders of a user | none | primary key | `WHERE user_id = ? AND order_id < ? ORDER BY order_id DESC LIMIT n` |
+| … of a market | market | `idx_user_market` | the same, with `market_id = ?`; the index holds the primary key, so it is read in the order of the ids |
+| … of a side, a type, filled or cancelled | side, `type`, `finish` | one of the two above, and a filter | a side matches about half of the rows: filtered while scanning |
+| … of the last 7 or 30 days, or a range of time | time | one of the above, on a range of ids | section 5.3 |
+| An order by its id | order id | primary key | one row |
+| **Trades:** the trades of a user, of a market, of a side, of a range of time | as for orders | as for orders | |
+| … as maker or as taker (to check the fees) | `role` | as above, and a filter | |
+| The trades of an order | order id | `idx_user_order` | `WHERE user_id = ? AND order_id = ?`; the rows of the order only, also when a user trades with itself (the other row has the other order) |
+| The trades after one already seen, oldest first: what an API client polls with (`fromId`, often with a market) | `trade_id > ?` | primary key or `idx_user_market` | the same index, read ascending |
+| **Balances:** the balance changes of a user, of a range of time | none, time | primary key | |
+| … of an asset | asset | `idx_user_asset` | |
+| … of a business (`deposit`, `withdraw`, `trade`, `fee`) | business | `idx_user_business` | without it, the deposits of a user who trades much are far apart among the trades and fees |
+| … of an asset and a business | both | one of the two, and a filter on the other | |
+
+Every one is a range of ids of one user, on an index that begins with `user_id`: a page costs a few pages of the index, however deep (section 3), and a query reads the partition of its user only.
 
 The readers send every query with the index named (`FORCE INDEX`), as they know which one fits, and the plan does not change with the statistics of a table.
 
-### 5.2 A range of time
+### 5.2 What the readers do not answer
+
+| Query | Why not here | Where |
+|---|---|---|
+| Deposits and withdrawals, with the address, the transaction of the chain, its confirmations | The engine knows only that a balance changed; the rest is the wallet's | The wallet service, in its own tables; the balance change here has the `detail` the wallet gave `asset.update`, where it can put its own id |
+| Sums over many rows: the volume and the fees of the last 30 days, for the VIP level or rebates | Too many rows to add up at each request | Computed apart, every day or as the trades come (the columnar database, or a counter of the writer), and read as one value |
+| Exports: months of orders, trades or changes, a statement, what taxes ask for | Tens or hundreds of thousands of rows at once | A job in the background, which reads page by page, at its own pace, writes a file and tells the user; never on the readers that answer pages |
+| An order, or a trade, by its id alone, the user not known (customer support) | Every query names a user (section 3): with no user, every partition is read | A table of `order_id` to `user_id`, if support needs it (section 10); else the columnar database |
+| The trades of a user with another (`other_user_id`), the counterparties of a user (risk) | `other_user_id` has no index | The columnar database |
+| Statistics over all users, rankings | Over every user | The columnar database |
+
+### 5.3 A range of time
 
 Ids grow with time, so a range of time is a range of ids: the reader takes the `first_id` of the minute of the start and of the minute after the end, and scans that range of ids on the index of the query, with `time >= ? AND time < ?` as well for the edges. Ids of different markets can be out of the order of time by a few milliseconds, as several writer threads of the engine make them: the range of ids is taken a minute wider, and the condition on time is exact.
 
 No index on time is needed for this.
 
-### 5.3 Readers
+### 5.4 Readers
 
 - Asynchronous, with asnw's `as_mysql` (the calls of MariaDB Connector/C that do not block): on each worker thread of the reader's `nw_hub`, a pool of a few connections to a replica. A query waits for MySQL without holding its thread (section 6.5).
 - They read the replicas: a row is there a moment later than on the primary, as the history is a moment behind the engine anyway.
@@ -282,4 +302,6 @@ A team that runs PostgreSQL already, and not MySQL, may still find it the better
 
 - `keep_rows` and `keep_days`, for each table.
 - Whether the orders that end without a fill are recorded, and for which users (`doc/matchengine_design.md`, section 15).
+- Whether customer support looks up orders and trades by their id alone: a table of `order_id` to `user_id`, written by the writer with the orders (12 bytes of data for each finished order), or the columnar database, slower.
+- The export job: which formats, how far back, how many at a time.
 - When one database is not enough: users can be split over several by groups of whole partitions (partitions 0 to 49 on one, 50 to 99 on the other, say), so that a partition moves as a whole, and the database of a user is still found from `user_id % 100`.
