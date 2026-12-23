@@ -146,7 +146,7 @@ The `orders` topic records only orders that had trades. It records each one once
 | `t`, `u` | time, user | Time, user |
 | `ai`, `a` | asset_id, asset | Asset |
 | `b` | business | Business: the business name from `asset.update` (such as `deposit`), or `trade` or `fee` from a trade |
-| `bi` | business_id | For `asset.update` only, the `business_id` from the request: with `u`, `ai` and `b`, it ties the line to the caller's record (a deposit of the wallet, say). Not in the lines of a trade |
+| `bi` | business_id | What the line comes of: for `asset.update`, the `business_id` from the request, which with `u`, `ai` and `b` ties the line to the caller's record (a deposit of the wallet, say); for `trade` and `fee`, the trade id. Not unique: a user who trades with itself has two lines of the same trade and asset |
 | `c` | change | Change, positive or negative |
 | `bl` | balance | Available balance after the change |
 | `d` | detail | For `asset.update`, the `detail` from the request, written as is, and omitted when absent; for a trade, `{"mi": market id, "m": market name, "o": order id, "tr": trade id}` |

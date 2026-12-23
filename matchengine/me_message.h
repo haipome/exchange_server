@@ -42,8 +42,9 @@ typedef struct balance_line {
     uint32_t        user_id;
     const asset_t  *asset;
     const char     *business;   /* asset.update: the name it was given; a trade: "trade" or "fee" */
-    uint64_t        business_id; /* asset.update: the id it was given, which ties the line to the
-                                  * record of the caller (a deposit of the wallet); a trade: 0, not written */
+    uint64_t        business_id; /* what the line comes of: asset.update, the id it was given (the
+                                  * caller's record, a deposit of the wallet, say); a trade or its
+                                  * fee, the trade id */
     dec_t           change;     /* < 0 for what went out */
     dec_t           balance;    /* the available one after it */
     const char     *detail;     /* asset.update: the detail it was given, JSON text; NULL for none */

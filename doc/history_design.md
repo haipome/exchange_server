@@ -123,7 +123,7 @@ CREATE TABLE balance_history (
     balance_id BIGINT UNSIGNED  NOT NULL,   -- from the engine
     asset_id   INT UNSIGNED     NOT NULL,
     business   VARCHAR(31) CHARACTER SET ascii NOT NULL,   -- BUSINESS_NAME_MAX_LEN of the engine
-    business_id BIGINT UNSIGNED NOT NULL DEFAULT 0,   -- of asset.update (`bi`); 0 for a trade or a fee
+    business_id BIGINT UNSIGNED NOT NULL,   -- `bi`: of asset.update, or the trade id
     time       BIGINT UNSIGNED  NOT NULL,
     `change`   DECIMAL(38,18)   NOT NULL,
     balance    DECIMAL(38,18)   NOT NULL,   -- available after the change (`bl`)
@@ -137,7 +137,7 @@ CREATE TABLE balance_history (
 
 `balance_id` is the id the engine gives each line of the balance history (`i` in the output), from a global counter, as it does for orders and trades. The id comes from the engine, not from the writer: a Kafka offset is no key, as the same event read again, or sent again, may come at another offset.
 
-`business_id` is the id the caller gave `asset.update` (`bi` in the output), which the engine runs once only for a user, an asset and a business: the wallet's id of a deposit or a withdrawal, say. With `user_id`, `asset_id` and `business`, it ties a row to the caller's record, for its checks and its support; a trade or a fee has none.
+`business_id` is what a row comes of (`bi` in the output). Of `asset.update`, the id the caller gave it, which the engine runs once only for a user, an asset and a business: the wallet's id of a deposit or a withdrawal, say; with `user_id`, `asset_id` and `business`, it ties a row to the caller's record, for its checks and its support. Of a trade or its fee, the trade id: the row of `trade_history` is `(user_id, trade_id)`. It is no key: a user who trades with itself has two rows of the same trade and asset.
 
 `detail` is the `detail` of `asset.update`, as the request gave it, or for a trade or a fee `{"mi", "m", "o", "tr"}`: the market, the order and the trade.
 
