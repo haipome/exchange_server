@@ -48,10 +48,12 @@ accesshttp never sends a request twice.
 | `svr.max_request_size` | Bytes of a request, default 65536. Keep it well below the `svr.max_pkg_size` of every service, which closes the connection of a request that is bigger |
 | `svr.request_timeout`, `svr.keep_alive_timeout` | Seconds a client may take to send a request (10), and an idle connection is kept (60) |
 | `services` | A section for each service, under its name: |
-| … `addr` | Its address, or an array of equal ones: when one can't be reached the next is tried |
+| … `addr` | Its address, or an array of servers that can stand in for each other (readers, say; never two matching engines). Each connection takes them in a random order: the connections spread over them, and those of one that fails go to the others at once |
 | … `max_pkg_size` | Bytes of the biggest reply it may send |
 | … `pool_size` | Connections to it of each thread, default 1. A service spreads connections over its IO threads in turn, so `thread_count` × `pool_size` should be at least its `svr.thread_count` |
 | … `timeout` | Seconds to wait for a reply, default 5 |
+
+With several servers in `addr`, give each thread several connections (`pool_size`): the spread is random, not even, and a few connections can all be on one. A server that comes back gets none of the connections there are, only new ones: restart accesshttp to spread them again.
 
 ## One more service
 

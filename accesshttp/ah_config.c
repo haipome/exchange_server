@@ -63,7 +63,7 @@ static int read_service(const json_val *services, const char *name, service_cfg 
  *
  *     "services": {
  *         "matchengine": {
- *             "addr": "tcp@127.0.0.1:7316",     one, or an array of equal ones, required
+ *             "addr": "tcp@127.0.0.1:7316",     one, or an array of servers, required
  *             "max_pkg_size": 4194304,          bytes of the biggest reply, required
  *             "pool_size": 1,                   connections of each thread, default 1
  *             "timeout": 5                      seconds to wait for a reply, default 5
