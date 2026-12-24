@@ -8,5 +8,6 @@ utils/test/*
 !utils/test/*.py
 !utils/test/makefile
 matchengine/matchengine
+accesshttp/accesshttp
 test/__pycache__/
 test/me_bench

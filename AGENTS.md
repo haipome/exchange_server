@@ -1,6 +1,6 @@
 # exchange_server: notes for coding agents
 
-A demo implementation of a spot matching engine (`matchengine/`), and the general-purpose libraries it uses: the network framework `asnw/` and the utility library `utils/`. The design is in `doc/matchengine_design.md` (drafts of the WebSocket push service, the K-line service, the history service, the gateways and the index prices are in `doc/websocket_design.md`, `doc/kline_design.md`, `doc/history_design.md`, `doc/gateway_design.md` and `doc/index_design.md`), and usage is in `matchengine/README.md`. asnw has its own notes in `asnw/AGENTS.md`.
+A demo implementation of a spot matching engine (`matchengine/`), an HTTP entry to it (`accesshttp/`), and the general-purpose libraries it uses: the network framework `asnw/` and the utility library `utils/`. The design is in `doc/matchengine_design.md` (drafts of the WebSocket push service, the K-line service, the history service, the gateways and the index prices are in `doc/websocket_design.md`, `doc/kline_design.md`, `doc/history_design.md`, `doc/gateway_design.md` and `doc/index_design.md`), and usage is in `matchengine/README.md`. asnw has its own notes in `asnw/AGENTS.md`.
 
 This repository is a demo: it keeps only the core features. Do not add anything that is not core.
 
@@ -89,7 +89,7 @@ When a file has code that runs on several threads, make it plain which thread ru
 
 ### 8. Naming
 
-- Files under utils start with `ut_`; files under matchengine start with `me_`.
+- Files under utils start with `ut_`, files under matchengine with `me_`, files under accesshttp with `ah_`.
 - The public functions of a module take the module name as a prefix: `order_put_limit`, `market_get_id`, `depth_get`, `binlog_order`.
 - Use single-letter variable names only in small scopes of ten lines or fewer, and for the loop indexes `i`, `j`, `k`. Variables that live longer get meaningful names, usually the type name: `market`, `order`, `task`, `user`, `json`, `buf`.
 - Requests always use ids for assets and markets. Names stay in the config, replies, output and logs, for people to read and to query.
@@ -116,6 +116,7 @@ make -C matchengine                    # also builds asnw and utils
 make -C test                           # the benchmark tool me_bench
 python3 test/me_test.py matchengine/matchengine    # functional test, including restart recovery
 (cd test && python3 me_crash_test.py ../matchengine/matchengine ./me_bench)   # crash test: kill -9 during the benchmark, truncate the binlog
+make -C accesshttp && python3 test/ah_test.py matchengine/matchengine accesshttp/accesshttp    # accesshttp, no Kafka needed
 make -C utils/test test                # utils tests, about 6 minutes
 ```
 
@@ -132,4 +133,4 @@ make -C utils/test test                # utils tests, about 6 minutes
 - `asnw/` is a copy of an upstream repository. `utils/` is this repository's own, except the files the next points name as copies of other repositories (`ut_dec`, `ut_json`, `ut_rpc`, `ut_crc32`). A copy is changed upstream first, then copied over; the rest of `utils/` is changed here.
 - `utils/ut_dec.c`, `ut_dec.h` and the dec tests in `utils/test` are a copy of [sdec](https://github.com/haipome/sdec), with only the file names and includes changed (`test_sdec.c` is `test_dec_unit.c`, `test_ref.c` `test_dec.c`, `test_str.c` `test_dec_str.c`, `test_sdec128.c` `test_dec128.c`, `gen128.c` and `check128.py` `gen_dec128.c` and `check_dec128.py`, `bench.c` `bench_dec.c`). To change them, change sdec first, then copy the files over.
 - `utils/ut_json.c` and `ut_json.h` are a copy of `hijson.c` and `hijson.h` of [hijson](https://github.com/haipome/hijson), with only the include and the commit it was copied at (the head of `ut_json.c`) changed. The same: change hijson first, then copy.
-- `asnw/` is a copy of the `base/` directory of the [asnw](https://github.com/haipome/asnw) repository, with the servers of HTTP and WebSocket (`nw_http`, `nw_http_svr` and `nw_ws_svr`, `.c` and `.h`) from its `http/` directory and the asynchronous clients `as_kafka`, `as_mysql` and `as_redis` from its `clients/` directory; `utils/ut_rpc*` and `ut_crc32*` are copies of the `rpc/` directory of the same repository. To change them, change upstream first, then copy the files over. Only `asnw/makefile` is our own: it leaves these out of `libasnw.a`, and builds the servers as one library and each client as another, so that the engine builds without them: `make -C asnw http` (`libnwhttp.a`, needs zlib, `apt-get install zlib1g-dev`), `make -C asnw kafka` (`libas_kafka.a`, needs librdkafka, `apt-get install librdkafka-dev`), `mysql` (`libas_mysql.a`, MariaDB Connector/C, `libmariadb-dev`) and `redis` (`libas_redis.a`, hiredis, `libhiredis-dev`). The engine uses only `as_kafka`; `as_mysql` and `as_redis` are for the history and K-line services of the designs, and the servers for the gateways and the WebSocket service.
+- `asnw/` is a copy of the `base/` directory of the [asnw](https://github.com/haipome/asnw) repository, with the servers of HTTP and WebSocket (`nw_http`, `nw_http_svr` and `nw_ws_svr`, `.c` and `.h`) from its `http/` directory and the asynchronous clients `as_kafka`, `as_mysql` and `as_redis` from its `clients/` directory; `utils/ut_rpc*` and `ut_crc32*` are copies of the `rpc/` directory of the same repository. To change them, change upstream first, then copy the files over. Only `asnw/makefile` is our own: it leaves these out of `libasnw.a`, and builds each as a library of its own, so that the engine builds without them: `make -C asnw http` (`libnwhttp.a`), `ws` (`libnwws.a`, needs zlib, `apt-get install zlib1g-dev`), `make -C asnw kafka` (`libas_kafka.a`, needs librdkafka, `apt-get install librdkafka-dev`), `mysql` (`libas_mysql.a`, MariaDB Connector/C, `libmariadb-dev`) and `redis` (`libas_redis.a`, hiredis, `libhiredis-dev`). The engine uses only `as_kafka`; `as_mysql` and `as_redis` are for the history and K-line services of the designs, `nw_ws_svr` for the WebSocket service; accesshttp uses `nw_http_svr`.

@@ -32,6 +32,7 @@
 # define ERR_INTERNAL               2
 # define ERR_SERVICE_UNAVAILABLE    3
 # define ERR_METHOD_NOT_FOUND       4
+# define ERR_SERVICE_TIMEOUT        5   /* sent to the service, and no reply: done or not, nobody knows */
 # define ERR_SERVICE_BUSY           8   /* a queue is full: try again */
 # define ERR_BALANCE_NOT_ENOUGH     10
 # define ERR_AMOUNT_TOO_SMALL       11

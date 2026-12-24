@@ -1,0 +1,22 @@
+{
+    "log": {
+        "path": "/var/lib/accesshttp/log/ah",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
+        "keep": 7
+    },
+    "svr": {
+        "bind": "tcp@127.0.0.1:8080",
+        "thread_count": 4,
+        "max_request_size": 65536,
+        "request_timeout": 10,
+        "keep_alive_timeout": 60
+    },
+    "matchengine": {
+        "name": "matchengine",
+        "addr": "tcp@127.0.0.1:7316",
+        "max_pkg_size": 4194304
+    },
+    "pool_size": 1,
+    "timeout": 5
+}

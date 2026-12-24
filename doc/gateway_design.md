@@ -2,11 +2,11 @@
 
 The HTTP entries of the backend services (the matching engine, the K-line readers, the history readers, …): they take HTTP JSON-RPC and turn it into the rpc of the services, by a table of methods. There are three programs:
 
-- **web gateway:** HTTP, on asnw's `nw_http_svr`. For the backend of the website, inside the network: no authentication; the website has logged the user in and says who it is.
+- **web gateway:** HTTP, on asnw's `nw_http_svr`. For the backend of the website, inside the network: no authentication; the website has logged the user in and says who it is. **Implemented** for the matching engine: `accesshttp/`.
 - **API gateway:** HTTP, on `nw_http_svr`. For customers, from the internet, with the API keys they make on the website (for programs that trade). It limits by IP, checks the signature, and finds the user of the key.
 - **user limiter:** rpc, on `rpc_svr` (`nw_hub`). Between the API gateway and the services: each user always reaches the same instance, which limits the user exactly and forwards the request.
 
-Status: **in design, not implemented**. Numbers marked "estimate" have not been measured.
+Status: **in design**; of the three, only the web gateway is implemented, with its table of methods (name and command only) in the code. Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -111,7 +111,7 @@ Each worker, in its `on_thread_start`, makes its own rpc clients to the limiters
 2. **Signature.** Headers `X-API-KEY`, `X-API-TIMESTAMP` (ms) and `X-API-SIGN`: `HMAC-SHA256(secret, timestamp + body)`, in hex. Refused if the key is unknown or disabled, the IP not in the key's list (if it has one), the time more than `recv_window` (5 s, say) from the gateway's, or the signature wrong: HTTP 401.
 3. **Method and permission:** from the table; a key without the permission of the method: HTTP 403.
 4. **Parameters, by the table:** the parameter `user` is **set to the user of the key**, whatever the request says, so that no one acts for another user; a `market` or an `asset` name becomes its id (from `market.list` and `asset.list`, read at start and every minute); the others are passed on. A missing or wrong one: the JSON-RPC error 1 (invalid argument).
-5. **Forward** to the limiter of the user (section 6), with the user id in the rpc request, and wait up to the method's `timeout`. The reply goes back to the client; a timeout or a limiter that is down is the JSON-RPC error 3 (service unavailable).
+5. **Forward** to the limiter of the user (section 6), with the user id in the rpc request, and wait up to the method's `timeout`. The reply goes back to the client; a limiter that is down is the JSON-RPC error 3 (service unavailable: not sent, it can be sent again), a timeout the error 5 (service timeout: done or not, nobody knows).
 
 ### 4.3 Keys
 
@@ -152,7 +152,7 @@ When that one is down, the user goes to `alive[(user_id / M) % alive_count]`, `a
 
 - **Down:** for a gateway, a limiter is down when all its connections to it are down (`ut_rpc_clt` sees a lost connection, and its heartbeat one that hangs). It is up again once connected for a few seconds, so that a limiter that flaps does not move users back and forth.
 - **What it costs:** a user who moves starts with full buckets on the new limiter, and can go over the limit for a moment; gateways that see the change a little apart send a user to two limiters for that moment. Both for seconds, and accepted.
-- **Requests already sent** to a limiter that goes down are answered with error 3 and never sent again: placing an order twice is worse than failing once. A query could be sent again; it is not, to keep one rule.
+- **Requests already sent** to a limiter that goes down are answered with error 5 and never sent again: placing an order twice is worse than failing once. A query could be sent again; it is not, to keep one rule.
 
 ### 6.2 Pools
 
@@ -208,7 +208,8 @@ Two servers are enough: the second is there to take over, not for load. Each run
 | API gateway | 200 | 4 | method not in the table |
 | either gateway | 200 | 1 | a parameter missing or wrong |
 | limiter | 429 | 9 | over the limit of the user |
-| any | 200 | 3 | a limiter or a service down, or no reply in time |
+| any | 200 | 3 | a limiter or a service down: the request was not sent |
+| any | 200 | 5 | sent, and no reply in time, or the connection lost before it |
 | service | 200 | 8 | busy, passed on |
 | service | 200 | other | the error of the service, passed on |
 
