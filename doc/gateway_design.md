@@ -2,11 +2,11 @@
 
 The HTTP entries of the backend services (the matching engine, the K-line readers, the history readers, …): they take HTTP JSON-RPC and turn it into the rpc of the services, by a table of methods. There are three programs:
 
-- **web gateway:** HTTP, on asnw's `nw_http_svr`. For the backend of the website, inside the network: no authentication; the website has logged the user in and says who it is. **Implemented** for the matching engine: `accesshttp/`.
+- **web gateway:** HTTP, on asnw's `nw_http_svr`. For the backend of the website, inside the network: no authentication; the website has logged the user in and says who it is. **Implemented:** `accesshttp/`, with the matching engine as its only service for now.
 - **API gateway:** HTTP, on `nw_http_svr`. For customers, from the internet, with the API keys they make on the website (for programs that trade). It limits by IP, checks the signature, and finds the user of the key.
 - **user limiter:** rpc, on `rpc_svr` (`nw_hub`). Between the API gateway and the services: each user always reaches the same instance, which limits the user exactly and forwards the request.
 
-Status: **in design**; of the three, only the web gateway is implemented, with its table of methods (name and command only) in the code. Numbers marked "estimate" have not been measured.
+Status: **in design**; of the three, only the web gateway is implemented, with its table of methods (name, service and command only) in the code; a service is added with its lines there and its section in the config. Numbers marked "estimate" have not been measured.
 
 ---
 

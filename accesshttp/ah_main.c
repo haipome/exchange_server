@@ -1,5 +1,5 @@
 /*
- * accesshttp: HTTP JSON-RPC to the rpc of the matching engine.
+ * accesshttp: HTTP JSON-RPC to the rpc of the services.
  *
  *     accesshttp <config.json>
  *
@@ -69,8 +69,7 @@ int main(int argc, char *argv[])
     /* inside the network TCP's own check is enough */
     rpc_set_checksum(false);
 
-    log_vip("accesshttp starting: %u threads, %u connections to the engine each, timeout %.1f s",
-            settings.svr.thread_count, settings.pool_size, settings.timeout);
+    log_vip("accesshttp starting: %u threads, %u services", settings.svr.thread_count, settings.service_count);
     if (init_server() < 0)
         return fail("the server can't be started");
     nw_loop_signal(SIGTERM, on_signal, NULL);

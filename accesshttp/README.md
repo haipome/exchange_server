@@ -1,6 +1,6 @@
 # accesshttp
 
-HTTP JSON-RPC to the rpc of the matching engine: it turns the name of a method into a command, sends the params on, and gives the engine's reply back as it is. It is the web gateway of [`doc/gateway_design.md`](../doc/gateway_design.md), for the programs inside the network.
+HTTP JSON-RPC to the rpc of the services: it finds the service and the command of a method by its name, sends the params on, and gives the service's reply back as it is. The matching engine is the only service for now. It is the web gateway of [`doc/gateway_design.md`](../doc/gateway_design.md), for the programs inside the network.
 
 **It checks no one, and passes on `asset.update`, which gives a user money. Never open it to the internet.** The shipped config listens on 127.0.0.1 only.
 
@@ -13,7 +13,7 @@ make            # builds ../asnw and ../utils first; SAN=1 or TSAN=1 for the san
 ./accesshttp config.json
 ```
 
-`SIGTERM` stops it at once: a request that waits for the engine gets no answer.
+`SIGTERM` stops it at once: a request that waits for a service gets no answer.
 
 ## Requests
 
@@ -23,8 +23,8 @@ curl -d '{"id": 7, "method": "order.put_limit", "params": [1, 1, 2, "0.5", "6000
 ```
 
 - `POST` with a JSON-RPC 1.0 request: `id` an integer of 0 or more, `method` a name, `params` an array. The path is not looked at. A `GET` answers `ok`, for the check of a load balancer.
-- Methods: `asset.list`, `asset.query`, `asset.update`, `order.put_limit`, `order.put_market`, `order.cancel`, `order.depth`, `order.pending`, `order.pending_detail`, `market.list`, `market.status`. Their params and results are those of the engine, see [`matchengine/README.md`](../matchengine/README.md), section rpc.
-- One request at a time on a connection; keep connections open, and use several for requests at once. Requests on different connections can reach the engine in any order: when one depends on another, wait for the reply of the first.
+- Methods, all of the matching engine: `asset.list`, `asset.query`, `asset.update`, `order.put_limit`, `order.put_market`, `order.cancel`, `order.depth`, `order.pending`, `order.pending_detail`, `market.list`, `market.status`. Their params and results are those of the engine, see [`matchengine/README.md`](../matchengine/README.md), section rpc.
+- One request at a time on a connection; keep connections open, and use several for requests at once. Requests on different connections can reach a service in any order: when one depends on another, wait for the reply of the first.
 
 ## Errors
 
@@ -32,9 +32,9 @@ curl -d '{"id": 7, "method": "order.put_limit", "params": [1, 1, 2, "0.5", "6000
 |---|---|
 | HTTP 400 | Not a JSON-RPC request |
 | Error 4, method not found | |
-| Error 3, service unavailable | No connection to the engine: **the request was not sent**, and can be sent again. The engine answers 3 too, when its binlog or its output is broken (then some of a request may have been done, see its README) |
+| Error 3, service unavailable | No connection to the service: **the request was not sent**, and can be sent again. The matching engine answers 3 too, when its binlog or its output is broken (then some of a request may have been done, see its README) |
 | Error 5, service timeout | The request was sent, and no reply came in `timeout` seconds, or the connection was lost first: **it may have been done or not**. Look before sending an order again; `asset.update` can be sent again with the same `business_id` |
-| Any other | The engine's, passed on |
+| Any other | The service's, passed on |
 
 accesshttp never sends a request twice.
 
@@ -45,11 +45,21 @@ accesshttp never sends a request twice.
 | `log` | As the engine's |
 | `svr.bind` | Address to listen on, or an array of them |
 | `svr.thread_count` | Worker threads, default 4 |
-| `svr.max_request_size` | Bytes of a request, default 65536. Keep it well below the `svr.max_pkg_size` of the engine, which closes the connection of a request that is bigger |
+| `svr.max_request_size` | Bytes of a request, default 65536. Keep it well below the `svr.max_pkg_size` of every service, which closes the connection of a request that is bigger |
 | `svr.request_timeout`, `svr.keep_alive_timeout` | Seconds a client may take to send a request (10), and an idle connection is kept (60) |
-| `matchengine` | The engine: `name` for the log, `addr`, and `max_pkg_size`, the biggest reply it may send |
-| `pool_size` | Connections to the engine of each thread, default 1. The engine spreads connections over its IO threads in turn, so `thread_count` × `pool_size` should be at least its `svr.thread_count` |
-| `timeout` | Seconds to wait for a reply, default 5 |
+| `services` | A section for each service, under its name: |
+| … `addr` | Its address, or an array of equal ones: when one can't be reached the next is tried |
+| … `max_pkg_size` | Bytes of the biggest reply it may send |
+| … `pool_size` | Connections to it of each thread, default 1. A service spreads connections over its IO threads in turn, so `thread_count` × `pool_size` should be at least its `svr.thread_count` |
+| … `timeout` | Seconds to wait for a reply, default 5 |
+
+## One more service
+
+1. Its commands in `utils/ut_define.h`.
+2. Its methods in `method_list` of `ah_server.c`, a line each: `{ "kline.query", "kline", CMD_KLINE_QUERY, 0 }`.
+3. Its section in `services` of the config, under the name the lines have: `"kline": { "addr": …, "max_pkg_size": … }`.
+
+accesshttp does not start when a service of `method_list` is not in the config. One that is down, or slow, holds up only its own requests: each has its own connections and its own timeout. What a service has to do is what the engine does: take the params as the body of the request, and answer with a JSON-RPC response whose `id` is the `req_id`.
 
 ## Test
 

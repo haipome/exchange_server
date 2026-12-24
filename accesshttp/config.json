@@ -12,11 +12,12 @@
         "request_timeout": 10,
         "keep_alive_timeout": 60
     },
-    "matchengine": {
-        "name": "matchengine",
-        "addr": "tcp@127.0.0.1:7316",
-        "max_pkg_size": 4194304
-    },
-    "pool_size": 1,
-    "timeout": 5
+    "services": {
+        "matchengine": {
+            "addr": "tcp@127.0.0.1:7316",
+            "max_pkg_size": 4194304,
+            "pool_size": 1,
+            "timeout": 5
+        }
+    }
 }

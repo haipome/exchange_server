@@ -60,9 +60,10 @@ class Access:
         cfg["log"]["path"] = os.path.join(workdir, "ah_log", "ah")
         cfg["log"]["levels"] = "fatal, error, warn, info, debug"
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{HTTP_PORT}"
-        cfg["matchengine"]["addr"] = f"tcp@127.0.0.1:{T.PORT}"
-        cfg["matchengine"]["reconnect_timeout"] = 0.2
-        cfg["timeout"] = TIMEOUT
+        engine = cfg["services"]["matchengine"]
+        engine["addr"] = f"tcp@127.0.0.1:{T.PORT}"
+        engine["reconnect_timeout"] = 0.2
+        engine["timeout"] = TIMEOUT
         self.config = os.path.join(workdir, "accesshttp.json")
         json.dump(cfg, open(self.config, "w"))
         self.proc = subprocess.Popen([binary, self.config])
@@ -189,6 +190,21 @@ def test_engine_away(eng, h):
     check(err == 0, f"the engine is back: {err}")
 
 
+def test_bad_config(access, workdir):
+    """a service that a method needs is not in the config, or no service is:
+    accesshttp refuses to start"""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "accesshttp", "config.json")
+    for name, services in (("missing", {}), ("other", {"other": {"addr": "tcp@127.0.0.1:1", "max_pkg_size": 1000}})):
+        cfg = json.load(open(path))
+        cfg["log"]["path"] = os.path.join(workdir, "ah_bad", "ah")
+        cfg["svr"]["bind"] = f"tcp@127.0.0.1:{HTTP_PORT}"
+        cfg["services"] = services
+        config = os.path.join(workdir, f"bad_{name}.json")
+        json.dump(cfg, open(config, "w"))
+        r = subprocess.run([access, config], stderr=subprocess.PIPE, timeout=20)
+        check(r.returncode == 1, f"config with services {name}: exit {r.returncode}")
+
+
 def run_tests(eng):
     wait_engine()
     h = Http()
@@ -213,6 +229,7 @@ def main():
     M.update({m["name"]: m["id"] for m in eng.markets})
     acc = None
     try:
+        test_bad_config(access, work)
         eng.start()
         acc = Access(access, work)
         run_tests(eng)

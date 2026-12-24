@@ -1,17 +1,20 @@
 /*
- * The server: HTTP JSON-RPC in, rpc to the matching engine out.
+ * The server: HTTP JSON-RPC in, rpc to the services out.
  *
  *     POST / {"id": 7, "method": "order.cancel", "params": [1, 1, 1001]}
  *
- * The method gives the rpc command, the params are the body of the rpc
- * request, the id its req_id. The engine's reply is a JSON-RPC response
- * already, {"error", "result", "id"}, with the req_id as its id: it goes
- * back as it is, and is not parsed.
+ * The method gives the service and the rpc command, the params are the body
+ * of the rpc request, the id its req_id. The reply of a service is a
+ * JSON-RPC response already, {"error", "result", "id"}, with the req_id as
+ * its id: it goes back as it is, and is not parsed.
+ *
+ * One more service: its methods in method_list, and its section in
+ * "services" of the config. Nothing else here knows one from another.
  *
  * Threads: the main thread accepts, and hands each connection to a worker
- * thread of nw_http_svr. A worker has its own connections to the engine and
- * its own table of the requests that wait (nw_state), so a request stays on
- * its thread from the first byte to the reply, with no lock. The table of
+ * thread of nw_http_svr. A worker has its own connections to each service
+ * and its own table of the requests that wait (nw_state), so a request stays
+ * on its thread from the first byte to the reply, with no lock. The table of
  * methods is made before the threads, and only read after.
  */
 
@@ -27,48 +30,56 @@
 # include "ut_dict.h"
 # include "ut_json.h"
 
-/* a method of JSON-RPC, and the command of the engine it is */
-typedef struct method_command {
-    const char *method;
-    uint32_t    command;
-} method_command;
+/* a method of JSON-RPC, and where it goes */
+typedef struct method_t {
+    const char *name;
+    const char *service;            /* its name in the config */
+    uint32_t    command;            /* of the rpc of that service */
+    uint32_t    service_index;      /* in settings.services, found at the start */
+} method_t;
 
-/* a request sent to the engine, that waits for its reply. Its key in the
+/* the connections of a worker to a service */
+typedef struct service_pool {
+    rpc_clt   **clts;               /* pool_size of them */
+    uint32_t    next;               /* they take turns */
+} service_pool;
+
+/* a request sent to a service, that waits for its reply. Its key in the
  * nw_state is the sequence of the rpc request */
 typedef struct pending_request {
-    uint64_t    ses_id;             /* the HTTP connection to answer on */
-    uint64_t    id;                 /* the id of the JSON-RPC request */
-    const char *method;             /* for the log */
-    rpc_clt    *clt;                /* the connection it was sent on */
+    uint64_t        ses_id;         /* the HTTP connection to answer on */
+    uint64_t        id;             /* the id of the JSON-RPC request */
+    const method_t *method;
+    rpc_clt        *clt;            /* the connection it was sent on */
 } pending_request;
 
 /* what a worker thread has of its own */
 typedef struct worker {
     nw_http_svr *svr;
     nw_state    *pending;           /* of pending_request */
-    rpc_clt    **clts;              /* pool_size of them */
-    uint32_t     next_clt;          /* they take turns */
+    service_pool *pools;            /* one for each of settings.services */
     json_writer  json;
 } worker;
 
-static const method_command method_list[] = {
-    { "asset.list",             CMD_ASSET_LIST },
-    { "asset.query",            CMD_ASSET_QUERY },
-    { "asset.update",           CMD_ASSET_UPDATE },
-    { "order.put_limit",        CMD_ORDER_PUT_LIMIT },
-    { "order.put_market",       CMD_ORDER_PUT_MARKET },
-    { "order.cancel",           CMD_ORDER_CANCEL },
-    { "order.depth",            CMD_ORDER_DEPTH },
-    { "order.pending",          CMD_ORDER_PENDING },
-    { "order.pending_detail",   CMD_ORDER_PENDING_DETAIL },
-    { "market.list",            CMD_MARKET_LIST },
-    { "market.status",          CMD_MARKET_STATUS },
+/* service_index is filled by the main thread before the workers start */
+static method_t method_list[] = {
+    { "asset.list",            "matchengine", CMD_ASSET_LIST, 0 },
+    { "asset.query",           "matchengine", CMD_ASSET_QUERY, 0 },
+    { "asset.update",          "matchengine", CMD_ASSET_UPDATE, 0 },
+    { "order.put_limit",       "matchengine", CMD_ORDER_PUT_LIMIT, 0 },
+    { "order.put_market",      "matchengine", CMD_ORDER_PUT_MARKET, 0 },
+    { "order.cancel",          "matchengine", CMD_ORDER_CANCEL, 0 },
+    { "order.depth",           "matchengine", CMD_ORDER_DEPTH, 0 },
+    { "order.pending",         "matchengine", CMD_ORDER_PENDING, 0 },
+    { "order.pending_detail",  "matchengine", CMD_ORDER_PENDING_DETAIL, 0 },
+    { "market.list",           "matchengine", CMD_MARKET_LIST, 0 },
+    { "market.status",         "matchengine", CMD_MARKET_STATUS, 0 },
 };
 
 # define METHOD_COUNT (sizeof(method_list) / sizeof(method_list[0]))
 
 /* made by the main thread before the workers, then only read */
-static dict_t      *methods;        /* method -> its method_command */
+static dict_t      *methods;        /* name -> method_t, of method_list */
 static nw_http_svr *http_svr;
 
 /* the worker this thread is */
@@ -88,6 +99,16 @@ static int method_compare(const void *key1, const void *key2)
     return strcmp(key1, key2);
 }
 
+/* the service of that name in the config, -1 if there is none */
+static int find_service(const char *name)
+{
+    for (uint32_t i = 0; i < settings.service_count; i++) {
+        if (strcmp(settings.services[i].clt.name, name) == 0)
+            return (int)i;
+    }
+    return -1;
+}
+
 static int init_methods(void)
 {
     dict_types type;
@@ -98,14 +119,20 @@ static int init_methods(void)
     if (methods == NULL)
         return -1;
     for (size_t i = 0; i < METHOD_COUNT; i++) {
-        const method_command *entry = &method_list[i];
-        if (dict_add(methods, (void *)entry->method, (void *)entry) == NULL)
+        method_t *method = &method_list[i];
+        int index = find_service(method->service);
+        if (index < 0) {
+            log_fatal("config: services: no \"%s\", which the method %s needs", method->service, method->name);
+            return -1;
+        }
+        method->service_index = (uint32_t)index;
+        if (dict_add(methods, (void *)method->name, method) == NULL)
             return -1;
     }
     return 0;
 }
 
-static const method_command *find_method(const char *name)
+static const method_t *find_method(const char *name)
 {
     dict_entry *entry = dict_find(methods, name);
     if (entry == NULL)
@@ -143,7 +170,7 @@ static const char *error_text(int code)
     }
 }
 
-/* an error of accesshttp itself, in the form of the engine's */
+/* an error of accesshttp itself, in the form of theirs */
 static void reply_error(uint64_t ses_id, uint64_t id, int code)
 {
     json_writer *json = &self->json;
@@ -167,10 +194,10 @@ static void reply_error(uint64_t ses_id, uint64_t id, int code)
 }
 
 /*
- * The worker threads: the engine.
+ * The worker threads: the services.
  */
 
-static void on_engine_connect(nw_ses *ses, bool result)
+static void on_service_connect(nw_ses *ses, bool result)
 {
     const char *name = rpc_clt_of(ses)->name;
     if (result)
@@ -180,8 +207,8 @@ static void on_engine_connect(nw_ses *ses, bool result)
 }
 
 /* the requests sent on this connection get no reply any more. Whether the
- * engine did them is not known: they are answered so, not sent again */
-static void on_engine_close(nw_ses *ses)
+ * service did them is not known: they are answered so, not sent again */
+static void on_service_close(nw_ses *ses)
 {
     rpc_clt *clt = rpc_clt_of(ses);
     uint32_t count = 0;
@@ -199,22 +226,23 @@ static void on_engine_close(nw_ses *ses)
     log_error("%s: connection lost, %u requests without a reply", clt->name, count);
 }
 
-static void on_engine_error(nw_ses *ses, const char *msg)
+static void on_service_error(nw_ses *ses, const char *msg)
 {
     log_error("%s: %s", rpc_clt_of(ses)->name, msg);
 }
 
-static void on_engine_reply(nw_ses *ses, rpc_pkg *pkg)
+static void on_service_reply(nw_ses *ses, rpc_pkg *pkg)
 {
     if (pkg->pkg_type != RPC_PKG_TYPE_REPLY)
         return;
     nw_state_entry *entry = nw_state_get(self->pending, pkg->sequence);
     if (entry == NULL) {
-        log_warn("a reply of command %u came after its timeout", pkg->command);
+        log_warn("%s: a reply of command %u came after its timeout", rpc_clt_of(ses)->name, pkg->command);
         return;
     }
     pending_request *request = entry->data;
-    log_debug("%s, id %"PRIu64": error code %u, %u bytes", request->method, request->id, pkg->result, pkg->body_size);
+    log_debug("%s, id %"PRIu64": error code %u, %u bytes", request->method->name, request->id, pkg->result,
+            pkg->body_size);
     reply_json(request->ses_id, pkg->body, pkg->body_size);
     nw_state_del(self->pending, entry->id);
 }
@@ -222,28 +250,32 @@ static void on_engine_reply(nw_ses *ses, rpc_pkg *pkg)
 static void on_request_timeout(nw_state_entry *entry)
 {
     pending_request *request = entry->data;
-    log_error("%s, id %"PRIu64": no reply in %.1f s", request->method, request->id, settings.timeout);
+    const service_cfg *service = &settings.services[request->method->service_index];
+    log_error("%s, id %"PRIu64": no reply of %s in %.1f s", request->method->name, request->id, service->clt.name,
+            service->timeout);
     reply_error(request->ses_id, request->id, ERR_SERVICE_TIMEOUT);
 }
 
-/* the next of the connections to the engine that is up, NULL if none is */
-static rpc_clt *pick_clt(void)
+/* the next of the connections to a service that is up, NULL if none is */
+static rpc_clt *pick_clt(uint32_t service_index)
 {
-    for (uint32_t i = 0; i < settings.pool_size; i++) {
-        rpc_clt *clt = self->clts[self->next_clt];
-        self->next_clt = (self->next_clt + 1) % settings.pool_size;
+    service_pool *pool = &self->pools[service_index];
+    uint32_t pool_size = settings.services[service_index].pool_size;
+    for (uint32_t i = 0; i < pool_size; i++) {
+        rpc_clt *clt = pool->clts[pool->next];
+        pool->next = (pool->next + 1) % pool_size;
         if (rpc_clt_connected(clt))
             return clt;
     }
     return NULL;
 }
 
-/* send a request to the engine, to be answered when the reply comes.
- * Returns 0, or the code of the error to answer with now: the engine has
+/* send a request to its service, to be answered when the reply comes.
+ * Returns 0, or the code of the error to answer with now: the service has
  * not got it then */
-static int forward(uint64_t ses_id, uint64_t id, const method_command *method, const json_val *params)
+static int forward(uint64_t ses_id, uint64_t id, const method_t *method, const json_val *params)
 {
-    rpc_clt *clt = pick_clt();
+    rpc_clt *clt = pick_clt(method->service_index);
     if (clt == NULL)
         return ERR_SERVICE_UNAVAILABLE;
 
@@ -255,13 +287,13 @@ static int forward(uint64_t ses_id, uint64_t id, const method_command *method, c
     if (body == NULL)
         return ERR_INTERNAL;
 
-    nw_state_entry *entry = nw_state_add(self->pending, settings.timeout, 0);
+    nw_state_entry *entry = nw_state_add(self->pending, settings.services[method->service_index].timeout, 0);
     if (entry == NULL)
         return ERR_INTERNAL;
     pending_request *request = entry->data;
     request->ses_id = ses_id;
     request->id = id;
-    request->method = method->method;
+    request->method = method;
     request->clt = clt;
 
     rpc_pkg pkg;
@@ -294,14 +326,14 @@ static int on_json_rpc(nw_ses *ses, const json_val *root)
     const char *name = json_get_str(json_obj_get(root, "method"));
     if (name == NULL)
         return -1;
-    /* params: an array, what is in it is for the engine to check */
+    /* params: an array, what is in it is for the service to check */
     const json_val *params = json_obj_get(root, "params");
     if (!json_is_arr(params))
         return -1;
 
     uint64_t id = json_get_uint(id_val);
     log_debug("%s, id %"PRIu64", from %s", name, id, nw_sock_human_addr(&ses->peer_addr));
-    const method_command *method = find_method(name);
+    const method_t *method = find_method(name);
     if (method == NULL) {
         reply_error(ses->id, id, ERR_METHOD_NOT_FOUND);
         return 0;
@@ -341,15 +373,27 @@ static void on_http_error(nw_ses *ses, const char *msg)
  * The worker threads: start and stop.
  */
 
+static void release_pool(service_pool *pool, uint32_t pool_size)
+{
+    if (pool->clts == NULL)
+        return;
+    for (uint32_t i = 0; i < pool_size; i++) {
+        if (pool->clts[i] != NULL)
+            rpc_clt_release(pool->clts[i]);
+    }
+    free(pool->clts);
+}
+
+/* also after a start that failed half way */
 static void on_thread_stop(nw_http_svr *svr, uint32_t index)
 {
     if (self == NULL)
         return;
-    for (uint32_t i = 0; self->clts != NULL && i < settings.pool_size; i++) {
-        if (self->clts[i] != NULL)
-            rpc_clt_release(self->clts[i]);
+    if (self->pools != NULL) {
+        for (uint32_t i = 0; i < settings.service_count; i++)
+            release_pool(&self->pools[i], settings.services[i].pool_size);
+        free(self->pools);
     }
-    free(self->clts);
     if (self->pending != NULL)
         nw_state_release(self->pending);
     json_writer_clear(&self->json);
@@ -357,23 +401,23 @@ static void on_thread_stop(nw_http_svr *svr, uint32_t index)
     self = NULL;
 }
 
-static int init_clts(void)
+static int init_pool(service_pool *pool, service_cfg *service)
 {
     rpc_clt_type type;
     memset(&type, 0, sizeof(type));
-    type.on_connect = on_engine_connect;
-    type.on_close = on_engine_close;
-    type.on_error_msg = on_engine_error;
-    type.on_recv_pkg = on_engine_reply;
+    type.on_connect = on_service_connect;
+    type.on_close = on_service_close;
+    type.on_error_msg = on_service_error;
+    type.on_recv_pkg = on_service_reply;
 
-    self->clts = calloc(settings.pool_size, sizeof(rpc_clt *));
-    if (self->clts == NULL)
+    pool->clts = calloc(service->pool_size, sizeof(rpc_clt *));
+    if (pool->clts == NULL)
         return -1;
-    for (uint32_t i = 0; i < settings.pool_size; i++) {
-        self->clts[i] = rpc_clt_create(&settings.matchengine, &type, NULL);
-        if (self->clts[i] == NULL)
+    for (uint32_t i = 0; i < service->pool_size; i++) {
+        pool->clts[i] = rpc_clt_create(&service->clt, &type, NULL);
+        if (pool->clts[i] == NULL)
             return -1;
-        rpc_clt_start(self->clts[i]);
+        rpc_clt_start(pool->clts[i]);
     }
     return 0;
 }
@@ -392,13 +436,21 @@ static int init_worker(nw_http_svr *svr)
     self->pending = nw_state_create(&type, sizeof(pending_request));
     if (self->pending == NULL)
         return -1;
-    return init_clts();
+
+    self->pools = calloc(settings.service_count, sizeof(service_pool));
+    if (self->pools == NULL)
+        return -1;
+    for (uint32_t i = 0; i < settings.service_count; i++) {
+        if (init_pool(&self->pools[i], &settings.services[i]) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 static int on_thread_start(nw_http_svr *svr, uint32_t index)
 {
     if (init_worker(svr) < 0) {
-        log_error("worker %u can't be started: out of memory, or a bad cfg of the engine's connection", index);
+        log_error("worker %u can't be started: out of memory, or a bad cfg of a service", index);
         on_thread_stop(svr, index);
         return -1;
     }
