@@ -1,12 +1,15 @@
-# the library: every nw_*.c. The clients of asnw (as_*.c, from clients/ of
-# the asnw repository) are each a library of their own, as each needs one
-# more library:
+# the library: every nw_*.c of base/ of the asnw repository. The servers of
+# HTTP and WebSocket (nw_http*.c and nw_ws*.c, from its http/) are a library
+# of their own, and so is each of the clients (as_*.c, from its clients/),
+# as they need one more library:
+#   make http     libnwhttp.a, needs zlib (zlib1g-dev), links -lz
 #   make kafka    libas_kafka.a, needs librdkafka (librdkafka-dev)
 #   make mysql    libas_mysql.a, needs MariaDB Connector/C (libmariadb-dev);
 #                 a program that includes as_mysql.h needs $(MYSQL_CFLAGS)
 #                 too, and links -lmariadb
 #   make redis    libas_redis.a, needs hiredis (libhiredis-dev), links -lhiredis
-SOURCE  := $(filter-out as_%.c, $(wildcard *.c))
+HTTP_SOURCE := $(wildcard nw_http*.c nw_ws*.c)
+SOURCE  := $(filter-out as_%.c $(HTTP_SOURCE), $(wildcard *.c))
 OBJS    := $(patsubst %.c, %.o, $(SOURCE))
 CC      := gcc
 CFLAGS  := -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -O2 -g -std=gnu11 -MMD -MP
@@ -14,14 +17,17 @@ CFLAGS  := -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-al
 # where mysql.h is
 MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
 
-.PHONY : all clean kafka mysql redis
+.PHONY : all clean http kafka mysql redis
 
 TARGET  := libasnw.a
+HTTP    := libnwhttp.a
 KAFKA   := libas_kafka.a
 MYSQL   := libas_mysql.a
 REDIS   := libas_redis.a
 
 all : $(TARGET)
+
+http : $(HTTP)
 
 kafka : $(KAFKA)
 
@@ -30,9 +36,13 @@ mysql : $(MYSQL)
 redis : $(REDIS)
 
 clean :
-	rm -rf *.d *.o $(TARGET) libas_*.a
+	rm -rf *.d *.o $(TARGET) $(HTTP) libas_*.a
 
 $(TARGET) : $(OBJS)
+	rm -f $@
+	ar -rs $@ $^
+
+$(HTTP) : $(HTTP_SOURCE:.c=.o)
 	rm -f $@
 	ar -rs $@ $^
 
@@ -54,4 +64,4 @@ as_mysql.o : INCS += $(MYSQL_CFLAGS)
 .c.o :
 	$(CC) $(CFLAGS) -c -o $@ $< $(INCS)
 
--include $(OBJS:.o=.d) as_kafka.d as_mysql.d as_redis.d
+-include $(OBJS:.o=.d) $(HTTP_SOURCE:.c=.d) as_kafka.d as_mysql.d as_redis.d

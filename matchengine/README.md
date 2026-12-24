@@ -4,7 +4,7 @@ A spot matching engine demo: limit orders and market orders, user balances (avai
 
 ## Build
 
-Depends on libev, zlib, jemalloc and librdkafka (`apt-get install libev-dev zlib1g-dev libjemalloc-dev librdkafka-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
+Depends on libev, jemalloc and librdkafka (`apt-get install libev-dev libjemalloc-dev librdkafka-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
 
 ```
 make            # builds ../asnw and ../utils first, then matchengine

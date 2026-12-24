@@ -10,7 +10,7 @@ CC     := gcc
 CFLAGS := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g
 SAN    := -O1 -fsanitize=address,undefined -fno-sanitize-recover=all
 INCS   := -I.. -I. -I../../asnw
-LIBS   := ../libutils.a ../../asnw/libasnw.a -lev -lpthread -lz -lm
+LIBS   := ../libutils.a ../../asnw/libasnw.a -lev -lpthread -lm
 
 TESTS  := test_dec_unit test_dec test_dec_plain test_dec_str test_dec_str_tsan test_dec128 \
           gen_dec128 gen_dec128_plain test_config test_dict test_list \

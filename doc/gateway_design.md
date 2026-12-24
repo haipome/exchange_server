@@ -2,8 +2,8 @@
 
 The HTTP entries of the backend services (the matching engine, the K-line readers, the history readers, …): they take HTTP JSON-RPC and turn it into the rpc of the services, by a table of methods. There are three programs:
 
-- **web gateway:** HTTP, on asnw's `nw_http`. For the backend of the website, inside the network: no authentication; the website has logged the user in and says who it is.
-- **API gateway:** HTTP, on `nw_http`. For customers, from the internet, with the API keys they make on the website (for programs that trade). It limits by IP, checks the signature, and finds the user of the key.
+- **web gateway:** HTTP, on asnw's `nw_http_svr`. For the backend of the website, inside the network: no authentication; the website has logged the user in and says who it is.
+- **API gateway:** HTTP, on `nw_http_svr`. For customers, from the internet, with the API keys they make on the website (for programs that trade). It limits by IP, checks the signature, and finds the user of the key.
 - **user limiter:** rpc, on `rpc_svr` (`nw_hub`). Between the API gateway and the services: each user always reaches the same instance, which limits the user exactly and forwards the request.
 
 Status: **in design, not implemented**. Numbers marked "estimate" have not been measured.
@@ -20,7 +20,7 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 
 **Out of scope**
 
-- TLS and HTTP/2: a reverse proxy in front (nginx …), as `nw_http` asks.
+- TLS and HTTP/2: a reverse proxy in front (nginx …), as `nw_http_svr` asks.
 - Pushing data to clients: the WebSocket service (`doc/websocket_design.md`).
 - Making API keys: the website does it, and stores them (section 4.3).
 

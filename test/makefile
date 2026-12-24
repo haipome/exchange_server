@@ -5,7 +5,7 @@
 CC      := gcc
 CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O2 -g -I../asnw -I../utils
 LIBS    := ../utils/libutils.a ../asnw/libasnw.a
-LDLIBS  := -lev -lpthread -lz -lm
+LDLIBS  := -lev -lpthread -lm
 
 .PHONY: all clean FORCE
 

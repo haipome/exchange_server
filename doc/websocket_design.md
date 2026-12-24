@@ -2,7 +2,7 @@
 
 Push market data, and each user's own orders, trades and balances, to clients (browsers, apps, API programs) in real time. It consists of two services:
 
-- **ws service:** based on asnw's `nw_ws`, multithreaded, can be deployed as multiple instances.
+- **ws service:** based on asnw's `nw_ws_svr`, multithreaded, can be deployed as multiple instances.
 - **cachecenter:** receives depth notifications from the matching engine, fetches depth in one place, and broadcasts it to all ws instances.
 
 Status: **in design, not implemented**. Numbers marked "estimate" have not been measured. Benchmark them to confirm after implementation.
@@ -62,7 +62,7 @@ The matching engine sends its output to Kafka, in the topics `orders`, `trades` 
 
 ### 3.2 asnw interfaces used
 
-| Task | Interface (`nw_ws.h`, `nw_hub.h`) | Runs in which thread |
+| Task | Interface (`nw_ws_svr.h`, `nw_hub.h`) | Runs in which thread |
 |---|---|---|
 | Each thread builds its own subscription table | `on_thread_start(svr, index)`, freed in `on_thread_stop` | Worker thread |
 | Each connection remembers its user, level, and what it subscribed to | `on_privdata_alloc`, `on_privdata_free`, read with `nw_ws_privdata(ses)` | The connection's thread |

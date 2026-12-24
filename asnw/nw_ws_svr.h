@@ -2,8 +2,8 @@
  * WebSocket server (RFC 6455) on top of nw_svr.
  */
 
-# ifndef _NW_WS_H_
-# define _NW_WS_H_
+# ifndef _NW_WS_SVR_H_
+# define _NW_WS_SVR_H_
 
 # include <stdint.h>
 # include <stddef.h>
@@ -80,6 +80,14 @@
  * connections of its own thread that want it. see nw_hub_post in
  * nw_hub.h.
  *
+ * these two are all the hub field is for. never call nw_hub_send or
+ * nw_hub_broadcast on it: they carry the frames of this module between the
+ * threads, and what they bring is taken for one without a check. bytes of
+ * your own would be read as a frame, past their end too, and can overwrite
+ * the stack. the _raw forms send them without a frame around, which no
+ * client understands. to send there are the _id functions and the
+ * broadcasts below.
+ *
  * compression
  *
  * with deflate set in the cfg, a client that offers permessage-deflate
@@ -115,16 +123,6 @@
  *     code 1009
  *   - plain http requests on the same port
  */
-
-/* close codes of RFC 6455, for nw_ws_close */
-# define NW_WS_CLOSE_NORMAL         1000
-# define NW_WS_CLOSE_GOING_AWAY     1001
-# define NW_WS_CLOSE_PROTOCOL_ERROR 1002
-# define NW_WS_CLOSE_UNSUPPORTED    1003
-# define NW_WS_CLOSE_INVALID_DATA   1007
-# define NW_WS_CLOSE_POLICY         1008
-# define NW_WS_CLOSE_TOO_BIG        1009
-# define NW_WS_CLOSE_SERVER_ERROR   1011
 
 typedef struct nw_ws_svr nw_ws_svr;
 
@@ -301,7 +299,8 @@ struct nw_ws_svr {
     char *protocol;
     char *origin;
     nw_cache *conn_cache;
-    /* with threads: the hub, NULL otherwise */
+    /* with threads: the hub, NULL otherwise. for nw_hub_run and
+     * nw_hub_post only, never to send with: see "several threads" */
     nw_hub *hub;
     /* in the server of a worker thread: the one nw_ws_svr_create returned */
     struct nw_ws_svr *front;
@@ -332,7 +331,7 @@ void nw_ws_svr_release(nw_ws_svr *svr);
 nw_ws_svr *nw_ws_svr_of(nw_ses *ses);
 
 /* what on_privdata_alloc returned for this connection, NULL if that
- * callback is not set. note: ses->privdata belongs to nw_ws */
+ * callback is not set. note: ses->privdata belongs to nw_ws_svr */
 void *nw_ws_privdata(nw_ses *ses);
 
 /*
@@ -345,7 +344,7 @@ void *nw_ws_privdata(nw_ses *ses);
  * return 0 if it was sent or queued. return -1 if the connection has not
  * finished the handshake, is being closed, or sending failed (the send
  * buffer limit was reached, the socket broke): the connection is closed
- * then, don't use ses afterwards.
+ * then, once the running callback has returned, see nw_ses_send.
  */
 int nw_ws_send_text(nw_ses *ses, const char *message);
 int nw_ws_send_binary(nw_ses *ses, const void *data, size_t size);
@@ -400,8 +399,8 @@ int nw_ws_broadcast_deflated(nw_ws_svr *svr, bool binary, const void *plain, siz
  * NW_WS_CLOSE_...) and an optional reason (NULL for none, at most 123
  * bytes are sent) goes out, then the connection is closed once the client
  * has answered or after a short wait. on_close is called when it is
- * actually closed. a connection that has not finished the handshake is
- * closed at once.
+ * actually closed, never from inside this call. a connection that has not
+ * finished the handshake is closed at once.
  */
 void nw_ws_close(nw_ses *ses, uint16_t code, const char *reason);
 
