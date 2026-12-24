@@ -59,6 +59,8 @@ The engine sends its events to Kafka, in the topics `orders`, `trades` and `bala
 
 **One database.** All the history is in one MySQL primary, with replicas for the readers. One primary takes the history of thousands of trades a second: a trade is two rows of `trade_history`, up to six of `balance_history` (for each side what it pays, what it gets and its fee) and, when an order ends, one of `order_history`, in batches of many rows a statement (estimate). Several databases are left for when one is not enough (section 10).
 
+If one database is not enough, then congratulations: the exchange is a success, and the history can be split over several.
+
 **Partitions.** Each table is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
 
 ### 4.1 Finished orders
