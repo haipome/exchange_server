@@ -146,34 +146,17 @@ int load_cfg_rpc_pool(const json_val *root, const char *key, rpc_pool_cfg *cfg);
 int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg);
 
 /*
- * Kafka, for a producer or a consumer of the topics of the engine.
+ * Kafka, MySQL and Redis, for the clients as_kafka, as_mysql and as_redis of
+ * asnw. The callbacks of cfg are left as they are.
  *
  *     "kafka": {
  *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",                 required
- *         "group": "historywriter",                                 consumers only
- *         "topics": { "orders": "orders", "trades": "trades", "balances": "balances" },
+ *         "group": "historywriter",                                 consumer only; none: broadcast
+ *         "flush_timeout": 5,                                       producer only
  *         "config": { "compression.type": "lz4", ... }              more of librdkafka
  *     }
  *
- * The topics are as shown if they are not given.
- */
-typedef struct kafka_cfg {
-    char        *brokers;
-    char        *group;             /* NULL if there is none */
-    char        *topic_orders;
-    char        *topic_trades;
-    char        *topic_balances;
-    const char **config;            /* properties of librdkafka: name, value, ... NULL */
-} kafka_cfg;
-
-int load_cfg_kafka(const json_val *root, const char *key, kafka_cfg *cfg);
-/* a property of the program's own, if the file does not have it. -1 without
- * memory */
-int kafka_cfg_default(kafka_cfg *cfg, const char *name, const char *value);
-
-/*
- * MySQL and Redis, for as_mysql_create and as_redis_create. The callbacks of
- * cfg are left as they are.
+ * The topics are not here, but in ut_define.h: they are the same for all.
  *
  *     "mysql": {
  *         "host": "10.0.0.1",                                       required
@@ -193,13 +176,22 @@ int kafka_cfg_default(kafka_cfg *cfg, const char *name, const char *value);
  *         "timeout": 5
  *     }
  *
- * They are there only if the headers of their client libraries were when utils
- * was built: a program that uses neither needs none of them.
+ * Each is there only if the headers of its client library were when utils was
+ * built: a program needs none but those of what it uses.
  */
+struct as_kafka_producer_cfg;
+struct as_kafka_consumer_cfg;
 struct as_mysql_cfg;
 struct as_redis_cfg;
+int load_cfg_kafka_producer(const json_val *root, const char *key, struct as_kafka_producer_cfg *cfg);
+int load_cfg_kafka_consumer(const json_val *root, const char *key, struct as_kafka_consumer_cfg *cfg);
 int load_cfg_mysql(const json_val *root, const char *key, struct as_mysql_cfg *cfg);
 int load_cfg_redis(const json_val *root, const char *key, struct as_redis_cfg *cfg);
+
+/* a property of librdkafka that the program wants, if the file has none of
+ * that name. config: that of a cfg which one of the two loaders has filled.
+ * -1 without memory */
+int kafka_config_default(const char *const **config, const char *name, const char *value);
 
 /* the binds of a server: "bind" in node, a string or an array of them */
 int read_cfg_binds(const json_val *node, const char *key, uint32_t *count, nw_svr_bind **binds);

@@ -26,7 +26,6 @@ import ah_test as H
 from me_client import ASK, BID
 
 MYSQL_PORT, READER_PORT = 17306, 17416
-PARTITIONS = 3
 ERR_ARGUMENT, ERR_UNAVAILABLE = 1, 3
 check = T.check
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -101,13 +100,6 @@ class Program:
 
     def log_text(self):
         return "".join(open(os.path.join(self.log, f), errors="replace").read() for f in os.listdir(self.log))
-
-
-def make_topics(topics):
-    from confluent_kafka.admin import AdminClient, NewTopic
-    admin = AdminClient(T.kafka_client())
-    for future in admin.create_topics([NewTopic(t, PARTITIONS, 1) for t in topics]).values():
-        future.result()
 
 
 def wait_for(what, get, seconds=30):
@@ -252,11 +244,11 @@ def test_times(eng, h):
     balance = {"u": user, "ai": 1, "b": "test", "bi": 1, "c": "1"}
     # orders end in another order than they began in, some long after
     for i, t in sorted(rows, key=lambda row: row[1] + rnd.choice((0, 5, 90, 50000))):
-        producer.produce(eng.topics["orders"], json.dumps({**order, "i": i, "ct": t}), partition=1)
+        producer.produce(T.TOPICS["orders"], json.dumps({**order, "i": i, "ct": t}), partition=1)
     for i, t in rows:
-        producer.produce(eng.topics["trades"], json.dumps({**trade, "i": i, "t": t}), partition=i // 50 % PARTITIONS)
-        producer.produce(eng.topics["balances"], json.dumps({**balance, "i": i, "t": t, "bl": str(i - first_id + 1)}),
-                         partition=i % PARTITIONS)
+        producer.produce(T.TOPICS["trades"], json.dumps({**trade, "i": i, "t": t}), partition=i // 50 % T.PARTITIONS)
+        producer.produce(T.TOPICS["balances"], json.dumps({**balance, "i": i, "t": t, "bl": str(i - first_id + 1)}),
+                         partition=i % T.PARTITIONS)
     producer.flush()
     for method, *params in (("order.finished", user, 0, 0), ("trade.query_user", user, 0, 0), ("trade.query_user", user, 1, 1),
                             ("asset.history", user, 1, ""), ("asset.history", user, 0, "test")):
@@ -343,7 +335,7 @@ def test_bad_message(eng, writer, h, A):
     """not a message of the engine: the writer says which, and ends"""
     from confluent_kafka import Producer
     producer = Producer(T.kafka_client())
-    producer.produce(eng.topics["balances"], b'{"i": 1, "u": 1, "c": "1) , (1"}', partition=1)
+    producer.produce(T.TOPICS["balances"], b'{"i": 1, "u": 1, "c": "1) , (1"}', partition=1)
     producer.flush()
     code = writer.proc.wait(30)
     check(code == 1, f"exit code {code} after a bad message")
@@ -357,9 +349,11 @@ def main():
     A = {a["name"]: a["id"] for a in json.load(open(os.path.join(work, "assets.json")))}
     M = {m["name"]: m["id"] for m in eng.markets}
 
+    group = f"history_test.{os.getpid()}.{int(time.time())}"
+
     def writer_cfg(cfg):
         cfg["mysql"]["port"] = MYSQL_PORT
-        cfg["kafka"].update(brokers=T.KAFKA, group=f"history_test.{os.getpid()}", topics=eng.topics,
+        cfg["kafka"].update(brokers=T.KAFKA, group=group,
                             config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
         cfg["flush_interval"] = 0.1
         # small: a table is full, and Kafka is not read on, while MySQL is away
@@ -371,7 +365,7 @@ def main():
     writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
     mysql = access = None
     try:
-        make_topics(eng.topics.values())
+        T.kafka_group(group, eng.since)
         mysql = Mysql(work)
         eng.start()
         writer.start()
@@ -397,7 +391,6 @@ def main():
             if program and program.proc and program.proc.poll() is None:
                 program.proc.kill()
                 program.proc.wait()
-    eng.drop_topics()
     print(f"{T.failures} failures ({work})" if T.failures else "history tests ok")
     if not T.failures:
         shutil.rmtree(work)

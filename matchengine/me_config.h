@@ -8,6 +8,7 @@
 # include <stdbool.h>
 # include <stdint.h>
 
+# include "as_kafka.h"
 # include "ut_config.h"
 # include "ut_dec.h"
 
@@ -57,9 +58,8 @@ typedef struct me_settings {
     int             finished_keep_seconds;  /* how long a market keeps its finished orders */
     int             finished_keep_max;      /* the most it keeps; 0: none are kept */
 
-    kafka_cfg       kafka;              /* the output: orders, trades, balances (me_message.c) */
+    as_kafka_producer_cfg kafka;        /* the output: orders, trades, balances (me_message.c) */
     bool            kafka_enable;       /* false: no Kafka, the messages are dropped (for tests) */
-    double          kafka_flush_timeout;    /* seconds the stop waits for what is not written yet */
     uint32_t        message_queue;      /* bytes of the output not yet with Kafka; changes are refused (busy) past MESSAGE_QUEUE_REFUSE_PCT */
 } me_settings;
 

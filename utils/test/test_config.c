@@ -6,6 +6,10 @@
 #include <sys/socket.h>
 #include "ut_config.h"
 #include "ut_misc.h"
+#if __has_include(<librdkafka/rdkafka.h>)
+#include "as_kafka.h"
+#define HAS_KAFKA
+#endif
 #if __has_include(<mysql.h>)
 #include "as_mysql.h"
 #define HAS_MYSQL
@@ -43,14 +47,14 @@ static const char *last_error(void)
     }
     return last;
 }
-static void free_kafka(kafka_cfg *k)
+#ifdef HAS_KAFKA
+static void free_config(const char *const *config)
 {
-    for (size_t i = 0; k->config && k->config[i]; i++)
-        free((char *)k->config[i]);
-    free(k->config);
-    free(k->brokers); free(k->group); free(k->topic_orders); free(k->topic_trades); free(k->topic_balances);
-    memset(k, 0, sizeof *k);
+    for (size_t i = 0; config && config[i]; i++)
+        free((char *)config[i]);
+    free((void *)config);
 }
+#endif
 static json_val *parse(const char *text)
 {
     char path[256];
@@ -141,24 +145,31 @@ int main(void)
     free(pc.clt.name); free(pc.clt.addrs);      /* read before the failure */
     json_free(bad_pool);
 
-    json_val *svc = parse("{ \"k\": { \"brokers\": \"a:1,b:2\", \"group\": \"g\", \"topics\": { \"trades\": \"t2\" },"
+    json_val *svc = parse("{ \"k\": { \"brokers\": \"a:1,b:2\", \"group\": \"g\", \"flush_timeout\": 7,"
         " \"config\": { \"linger.ms\": \"5\", \"x\": \"y\" } }, \"k1\": { \"brokers\": \"c\" }, \"k2\": { \"group\": \"g\" },"
-        " \"k3\": { \"brokers\": \"c\", \"config\": { \"linger.ms\": 5 } }, \"k4\": { \"brokers\": \"c\", \"topics\": [] },"
+        " \"k3\": { \"brokers\": \"c\", \"config\": { \"linger.ms\": 5 } },"
         " \"m\": { \"host\": \"h\", \"user\": \"u\", \"database\": \"d\", \"pool_size\": 3, \"timeout\": 1.5 },"
         " \"m1\": { \"host\": \"h\", \"database\": \"d\" },"
         " \"r\": { \"host\": \"h\", \"port\": 7000, \"password\": \"p\", \"db\": 2, \"max_pending\": 9 }, \"r1\": {} }");
-    kafka_cfg k; memset(&k, 0, sizeof k);
-    CHECK(load_cfg_kafka(svc, "k", &k) == 0 && strcmp(k.brokers, "a:1,b:2") == 0 && strcmp(k.group, "g") == 0);
-    CHECK(strcmp(k.topic_orders, "orders") == 0 && strcmp(k.topic_trades, "t2") == 0 && strcmp(k.topic_balances, "balances") == 0);
-    CHECK(kafka_cfg_default(&k, "linger.ms", "9") == 0 && kafka_cfg_default(&k, "z", "1") == 0);
+#ifdef HAS_KAFKA
+    as_kafka_consumer_cfg k; memset(&k, 0, sizeof k);
+    CHECK(load_cfg_kafka_consumer(svc, "k", &k) == 0 && strcmp(k.brokers, "a:1,b:2") == 0 && strcmp(k.group, "g") == 0);
+    CHECK(kafka_config_default(&k.config, "linger.ms", "9") == 0 && kafka_config_default(&k.config, "z", "1") == 0);
     CHECK(strcmp(k.config[0], "linger.ms") == 0 && strcmp(k.config[1], "5") == 0 && strcmp(k.config[3], "y") == 0);
     CHECK(strcmp(k.config[4], "z") == 0 && strcmp(k.config[5], "1") == 0 && k.config[6] == NULL);
-    free_kafka(&k);
-    CHECK(load_cfg_kafka(svc, "k1", &k) == 0 && k.group == NULL && k.config[0] == NULL);
-    free_kafka(&k);
-    CHECK(load_cfg_kafka(svc, "k2", &k) < 0 && strcmp(last_error(), "k2.brokers: required") == 0); free_kafka(&k);
-    CHECK(load_cfg_kafka(svc, "k3", &k) < 0 && strcmp(last_error(), "k3.config.linger.ms: a string") == 0); free_kafka(&k);
-    CHECK(load_cfg_kafka(svc, "k4", &k) < 0 && strcmp(last_error(), "k4.topics: an object") == 0); free_kafka(&k);
+    free_config(k.config); free((char *)k.brokers); free((char *)k.group);
+    memset(&k, 0, sizeof k);
+    CHECK(load_cfg_kafka_consumer(svc, "k1", &k) == 0 && k.group == NULL && k.config[0] == NULL);
+    free_config(k.config); free((char *)k.brokers);
+    memset(&k, 0, sizeof k);
+    CHECK(load_cfg_kafka_consumer(svc, "k2", &k) < 0 && strcmp(last_error(), "k2.brokers: required") == 0);
+    as_kafka_producer_cfg kp; memset(&kp, 0, sizeof kp);
+    CHECK(load_cfg_kafka_producer(svc, "k", &kp) == 0 && strcmp(kp.brokers, "a:1,b:2") == 0 && kp.flush_timeout == 7 && kp.config[4] == NULL);
+    free_config(kp.config); free((char *)kp.brokers);
+    memset(&kp, 0, sizeof kp);
+    CHECK(load_cfg_kafka_producer(svc, "k3", &kp) < 0 && strcmp(last_error(), "k3.config.linger.ms: a string") == 0);
+    free_config(kp.config); free((char *)kp.brokers);
+#endif
 #ifdef HAS_MYSQL
     as_mysql_cfg my; memset(&my, 0, sizeof my);
     CHECK(load_cfg_mysql(svc, "m", &my) == 0 && strcmp(my.host, "h") == 0 && my.port == 3306 && strcmp(my.user, "u") == 0);

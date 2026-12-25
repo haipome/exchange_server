@@ -39,6 +39,12 @@
 # define CMD_TICKER_LIST            503
 # define CMD_TRADE_QUERY            504
 
+/* the topics of Kafka that the engine writes (matchengine/README.md, "Reply and
+ * output fields"), and the others read */
+# define KAFKA_TOPIC_ORDERS         "orders"
+# define KAFKA_TOPIC_TRADES         "trades"
+# define KAFKA_TOPIC_BALANCES       "balances"
+
 /* of a user's trade, in the history and in what is pushed */
 # define TRADE_ROLE_MAKER           1
 # define TRADE_ROLE_TAKER           2

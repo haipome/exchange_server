@@ -102,7 +102,7 @@ A client that reads too slowly is closed, and has to connect and subscribe again
 | `svr` | `bind`, `thread_count` (at least 1), `max_message_size` (of a request), `buf_limit` (× `max_message_size` is what may wait for a client before it is closed), `idle_timeout`, `ping_interval`, `origin`, `deflate`, `deflate_level`, `deflate_min_size`, `queue_limit` …: see `ut_config.h` and `nw_ws_svr.h` |
 | `matchengine`, `depth_notify` | The rpc port of the engine, and the one that tells of new depth |
 | `klinereader` | The K-line reader |
-| `kafka.brokers`, `kafka.topics` | Required; the topics `orders` and `trades`, as in the config of the engine |
+| `kafka.brokers`, `kafka.config` | Required; more properties of librdkafka |
 | `auth_url` | Of the web site, to check a token; without it nobody can log in |
 | `auth_timeout`, `auth_connections` | Seconds, default 5; connections of each worker thread to the web site, default 32: when accessws was restarted, all users come at once, and those that wait too long get error 5 |
 | `depth_levels` | The numbers of levels of a side that a client may choose from: 8 at most, from few to many, each 1 to 1000; default `[10, 20, 50]`. The engine is asked once for all of them, for the most |

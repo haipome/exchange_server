@@ -142,11 +142,6 @@ All configuration comes from local files, is read with `ut_config`, and is loade
     "kafka": {
         "enable": true,
         "brokers": "127.0.0.1:9092",
-        "topics": {
-            "orders": "orders",
-            "trades": "trades",
-            "balances": "balances"
-        },
         "flush_timeout": 10,
         "config": {
             "compression.type": "lz4",
@@ -182,7 +177,6 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `message_queue` | Bytes of output that may wait: the output thread's queue, and the keys and values the Kafka producer holds, not yet taken by Kafka. Default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
 | `kafka.enable` | Default true. False, for tests: no Kafka; the output thread makes the text of each event as usual, then drops it (counted in cli `status`) |
 | `kafka.brokers` | Kafka brokers, `host:port,...`; required when `kafka.enable` is true |
-| `kafka.topics` | The topic of each kind of output, default `orders`, `trades`, `balances` |
 | `kafka.flush_timeout` | At shutdown, how many seconds to wait for Kafka to take the messages left, default 10, 0 to 3600 |
 | `kafka.config` | Optional: librdkafka settings, name and value, both strings, except the limits of its queue (`queue.buffering.max.*`), which the engine sets (section 11) |
 
@@ -667,7 +661,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 
 - Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and gives them to a Kafka producer (asnw's `as_kafka`, on librdkafka). The output thread owns the producer: it creates it when it starts, and its callbacks (delivery reports, errors) run on it.
 - Output is never lost while the process runs: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
-- Three topics, `orders`, `trades` and `balances` (names set in `kafka.topics`), one JSON object per message. The key picks the partition, and Kafka keeps the order within a partition: trades are keyed by market id (the K-line service reads the trades of a market in the order of their ids), orders and balance history by user id. The key is the id in decimal text.
+- Three topics, `orders`, `trades` and `balances` (`KAFKA_TOPIC_ORDERS` ... in `utils/ut_define.h`: every program has the same), one JSON object per message. The key picks the partition, and Kafka keeps the order within a partition: trades are keyed by market id (the K-line service reads the trades of a market in the order of their ids), orders and balance history by user id. The key is the id in decimal text.
 - The producer is idempotent and retries a message for as long as it can (about 23 days, the most librdkafka takes): a message waits for Kafka in its place, and is never written twice nor sent again behind those after it.
 - Room is bounded at the entry, not by the producer. The engine turns off the limits of librdkafka's queue (`queue.buffering.max.kbytes` at its most, `queue.buffering.max.messages` 0), so the producer never refuses a message for room, and `kafka.config` may not set them. What the producer holds (the bytes of keys and values, from `as_kafka`'s stats, stored after each message given and each delivery report) counts in `message_queue` with the output thread's queue. When Kafka is slow or away, it grows, and changes are refused at the entry once the two pass 80% (section 4); they go on once Kafka catches up. The check can't be on the thread that produces, as `as_kafka.h` suggests for a program that takes its requests there: between the entry and the producer, the writers and the output thread's queue hold events already taken, which must not be refused later. So the output can pass `message_queue` by what was in flight and by its text being longer than the events: about 1.2 times with Kafka stopped in the test (8 MB of queue, 10 MB with the producer).
 - If Kafka refuses a message for good (a topic that cannot be written, a message too large, the retries out) or the producer has a fatal error (the idempotent sequence broken), a message is missing in its place. The output is then broken: write requests are answered "service unavailable" until a restart, as with a broken binlog, and queries work as usual. cli `status` shows it, with the messages and bytes the producer holds, and the messages lost.

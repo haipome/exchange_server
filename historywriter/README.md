@@ -35,7 +35,6 @@ On a machine of 4 cores, with Kafka and MySQL on it too: about 50,000 rows a sec
 |---|---|
 | `log` | As the engine's; `debug` has a line for each statement |
 | `kafka.brokers`, `kafka.group` | Required |
-| `kafka.topics` | The names of the topics `orders`, `trades` and `balances`, as in the config of the engine |
 | `kafka.config` | More properties of librdkafka |
 | `mysql.host`, `port`, `user`, `password`, `database` | The primary |
 | `mysql.timeout` | Seconds a statement may take, default 10; 30 in the config that comes with it, as a statement can be big |

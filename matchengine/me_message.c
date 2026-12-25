@@ -356,12 +356,8 @@ static int on_thread_start(nw_exe *e)
         return 0;
     }
 
-    as_kafka_producer_cfg cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.brokers = settings.kafka.brokers;
-    cfg.config = settings.kafka.config;
+    as_kafka_producer_cfg cfg = settings.kafka;
     cfg.timeout = MESSAGE_KAFKA_TIMEOUT;
-    cfg.flush_timeout = settings.kafka_flush_timeout;
     cfg.on_error = on_kafka_error;
     cfg.on_fatal = on_kafka_fatal;
     producer = as_kafka_producer_create(&cfg);
@@ -369,8 +365,7 @@ static int on_thread_start(nw_exe *e)
         log_error("message: can't make the producer of Kafka, brokers %s", settings.kafka.brokers);
         return -1;
     }
-    log_info("message: output thread started, to Kafka %s: topics %s, %s, %s", settings.kafka.brokers,
-            settings.kafka.topic_orders, settings.kafka.topic_trades, settings.kafka.topic_balances);
+    log_info("message: output thread started, to Kafka %s", settings.kafka.brokers);
     return 0;
 }
 
@@ -489,17 +484,17 @@ static void on_task(nw_exe *e, void *data, size_t size)
     uint64_t key;
     switch (type) {
     case EVENT_ORDER:
-        topic = settings.kafka.topic_orders;
+        topic = KAFKA_TOPIC_ORDERS;
         key = ((const order_event *)data)->order.user_id;
         text_order(&json, data);
         break;
     case EVENT_TRADE:
-        topic = settings.kafka.topic_trades;
+        topic = KAFKA_TOPIC_TRADES;
         key = ((const trade_event *)data)->market->id;
         text_trade(&json, data);
         break;
     case EVENT_BALANCE:
-        topic = settings.kafka.topic_balances;
+        topic = KAFKA_TOPIC_BALANCES;
         key = ((const balance_event *)data)->user_id;
         text_balance(&json, data);
         break;

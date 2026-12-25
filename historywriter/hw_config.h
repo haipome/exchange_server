@@ -7,9 +7,9 @@
 
 # include <stdint.h>
 
+# include "as_kafka.h"
 # include "as_mysql.h"
 # include "nw_log.h"
-# include "ut_config.h"
 
 /* what the engine writes, a topic of Kafka each, and what it is here, a
  * table each: an index into the arrays of them */
@@ -23,8 +23,7 @@ typedef enum history_kind {
 typedef struct hw_settings {
     nw_log_cfg   log;
     int          log_levels;        /* NW_LOG_FATAL | ...: nw_log keeps them apart, see ut_config.h */
-    kafka_cfg    kafka;
-    const char  *topics[HISTORY_KIND_COUNT];    /* those of kafka, by kind */
+    as_kafka_consumer_cfg kafka;
     as_mysql_cfg mysql;
     double       flush_interval;    /* seconds a row waits for others at most, before it is sent */
     uint32_t     batch_size;        /* bytes of a statement that is sent at once */

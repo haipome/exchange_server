@@ -216,7 +216,6 @@ def main():
         print(what + ": checked")
         eng.stop()
         if T.failures == 0:
-            eng.drop_topics()
             shutil.rmtree(work)
     print(f"{T.failures} failures" if T.failures else "crash tests ok")
     sys.exit(1 if T.failures else 0)

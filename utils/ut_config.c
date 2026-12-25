@@ -16,6 +16,10 @@
 # include "ut_misc.h"
 
 /* see load_cfg_mysql in ut_config.h */
+# if __has_include(<librdkafka/rdkafka.h>)
+# include "as_kafka.h"
+# define HAS_KAFKA
+# endif
 # if __has_include(<mysql.h>)
 # include "as_mysql.h"
 # define HAS_MYSQL
@@ -596,33 +600,17 @@ bad:
  * Kafka, MySQL, Redis.
  */
 
-static int read_kafka_topics(const json_val *node, kafka_cfg *cfg)
-{
-    const json_val *topics = json_obj_get(node, "topics");
-    if (topics != NULL && !json_is_obj(topics))
-        return fail("topics: an object");
-    ERR_RET_LN(read_cfg_str(topics, "orders", &cfg->topic_orders, false, "orders"));
-    ERR_RET_LN(read_cfg_str(topics, "trades", &cfg->topic_trades, false, "trades"));
-    ERR_RET_LN(read_cfg_str(topics, "balances", &cfg->topic_balances, false, "balances"));
-    return 0;
-}
-
-static size_t count_properties(const kafka_cfg *cfg)
+/* the properties of librdkafka: name, value, name, value ... NULL. One more at
+ * the end */
+static int add_property(const char *const **config, const char *name, const char *value)
 {
     size_t count = 0;
-    while (cfg->config[count * 2] != NULL)
+    while ((*config)[count] != NULL)
         count++;
-    return count;
-}
-
-/* one more at the end */
-static int add_property(kafka_cfg *cfg, const char *name, const char *value)
-{
-    size_t count = count_properties(cfg);
-    const char **config = realloc(cfg->config, (count * 2 + 3) * sizeof(char *));
-    if (config == NULL)
+    const char **list = realloc((void *)*config, (count + 3) * sizeof(char *));
+    if (list == NULL)
         return -1;
-    cfg->config = config;
+    *config = list;
     char *own_name = strdup(name);
     char *own_value = strdup(value);
     if (own_name == NULL || own_value == NULL) {
@@ -630,57 +618,75 @@ static int add_property(kafka_cfg *cfg, const char *name, const char *value)
         free(own_value);
         return -1;
     }
-    config[count * 2] = own_name;
-    config[count * 2 + 1] = own_value;
-    config[count * 2 + 2] = NULL;
+    list[count] = own_name;
+    list[count + 1] = own_value;
+    list[count + 2] = NULL;
     return 0;
 }
 
-static int read_kafka_config(const json_val *node, kafka_cfg *cfg)
+int kafka_config_default(const char *const **config, const char *name, const char *value)
 {
-    cfg->config = calloc(1, sizeof(char *));
-    if (cfg->config == NULL)
+    for (size_t i = 0; (*config)[i] != NULL; i += 2) {
+        if (strcmp((*config)[i], name) == 0)
+            return 0;
+    }
+    return add_property(config, name, value);
+}
+
+# ifdef HAS_KAFKA
+
+static int read_kafka_config(const json_val *node, const char *const **config)
+{
+    *config = calloc(1, sizeof(char *));
+    if (*config == NULL)
         return -1;
-    const json_val *config = json_obj_get(node, "config");
-    if (config == NULL)
+    const json_val *properties = json_obj_get(node, "config");
+    if (properties == NULL)
         return 0;
-    if (!json_is_obj(config))
+    if (!json_is_obj(properties))
         return fail("config: an object");
-    for (size_t i = 0; i < json_obj_size(config); i++) {
-        const char *name = json_obj_key(config, i);
-        const char *value = json_get_str(json_obj_val(config, i));
+    for (size_t i = 0; i < json_obj_size(properties); i++) {
+        const char *name = json_obj_key(properties, i);
+        const char *value = json_get_str(json_obj_val(properties, i));
         if (value == NULL)
             return fail("config.%s: a string", name);
-        if (add_property(cfg, name, value) < 0)
+        if (add_property(config, name, value) < 0)
             return -1;
     }
     return 0;
 }
 
-int load_cfg_kafka(const json_val *root, const char *key, kafka_cfg *cfg)
+int load_cfg_kafka_producer(const json_val *root, const char *key, struct as_kafka_producer_cfg *cfg)
 {
     const json_val *node = section(root, key);
     if (node == NULL)
         return -1;
     in_section = key;
-    ERR_GOTO(read_cfg_str(node, "brokers", &cfg->brokers, true, NULL), bad);
-    ERR_GOTO(read_cfg_str(node, "group", &cfg->group, false, NULL), bad);
-    ERR_GOTO(read_kafka_topics(node, cfg), bad);
-    ERR_GOTO(read_kafka_config(node, cfg), bad);
+    ERR_GOTO(read_cfg_str(node, "brokers", (char **)&cfg->brokers, true, NULL), bad);
+    ERR_GOTO(read_cfg_real(node, "flush_timeout", &cfg->flush_timeout, false, 0), bad);
+    ERR_GOTO(read_kafka_config(node, &cfg->config), bad);
     return leave(0);
 
 bad:
     return leave(-1);
 }
 
-int kafka_cfg_default(kafka_cfg *cfg, const char *name, const char *value)
+int load_cfg_kafka_consumer(const json_val *root, const char *key, struct as_kafka_consumer_cfg *cfg)
 {
-    for (size_t i = 0; cfg->config[i] != NULL; i += 2) {
-        if (strcmp(cfg->config[i], name) == 0)
-            return 0;
-    }
-    return add_property(cfg, name, value);
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    in_section = key;
+    ERR_GOTO(read_cfg_str(node, "brokers", (char **)&cfg->brokers, true, NULL), bad);
+    ERR_GOTO(read_cfg_str(node, "group", (char **)&cfg->group, false, NULL), bad);
+    ERR_GOTO(read_kafka_config(node, &cfg->config), bad);
+    return leave(0);
+
+bad:
+    return leave(-1);
 }
+
+# endif
 
 # ifdef HAS_MYSQL
 

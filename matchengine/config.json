@@ -48,11 +48,6 @@
     "kafka": {
         "enable": true,
         "brokers": "127.0.0.1:9092",
-        "topics": {
-            "orders": "orders",
-            "trades": "trades",
-            "balances": "balances"
-        },
         "flush_timeout": 10,
         "config": {
             "compression.type": "lz4",

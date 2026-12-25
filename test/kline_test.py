@@ -26,7 +26,7 @@ import redis
 
 import me_test as T
 import ah_test as H
-from history_test import Program, make_topics, wait_for
+from history_test import Program, wait_for
 from me_client import ASK, BID
 
 REDIS_PORT, READER_PORT = 17379, 17516
@@ -318,8 +318,10 @@ def main():
     A = {a["name"]: a["id"] for a in json.load(open(os.path.join(work, "assets.json")))}
     M = {m["name"]: m["id"] for m in eng.markets}
 
+    group = f"kline_test.{os.getpid()}.{int(time.time())}"
+
     def writer_cfg(cfg):
-        cfg["kafka"].update(brokers=T.KAFKA, group=f"kline_test.{os.getpid()}", topics={"trades": eng.topics["trades"]},
+        cfg["kafka"].update(brokers=T.KAFKA, group=group,
                             config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
         cfg["redis"]["port"] = REDIS_PORT
         cfg["flush_interval"], cfg["ack_delay"] = 0.2, 4
@@ -330,7 +332,7 @@ def main():
     writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
     server = access = None
     try:
-        make_topics(eng.topics.values())
+        T.kafka_group(group, eng.since)
         server = Redis(work)
         eng.start()
         writer.start()
@@ -341,7 +343,7 @@ def main():
         h = H.Http()
         wait_for("the reader", lambda: h.call("ticker.list")[0] == 0)
         markets = [Market(9001 + i) for i in range(5)]
-        trades = Trades(eng.topics["trades"], rnd)
+        trades = Trades(T.TOPICS["trades"], rnd)
         make_history(trades, markets, rnd)
         compare(h, markets, rnd, 12)
         test_errors(h)
@@ -354,7 +356,7 @@ def main():
         compare(h, markets, rnd, 3)
         test_failures(h, trades, markets, rnd, writer, server)
         # not a trade: the writer says which, and ends
-        trades.producer.produce(eng.topics["trades"], b'{"i": 1}', partition=1)
+        trades.producer.produce(T.TOPICS["trades"], b'{"i": 1}', partition=1)
         trades.producer.flush()
         check(writer.proc.wait(30) == 1 and "not a trade of the engine" in writer.log_text(), "a bad message")
         server.proc.kill()
@@ -369,7 +371,6 @@ def main():
             if program and program.proc and program.proc.poll() is None:
                 program.proc.kill()
                 program.proc.wait()
-    eng.drop_topics()
     print(f"{T.failures} failures ({work})" if T.failures else "kline tests ok")
     if not T.failures:
         shutil.rmtree(work)

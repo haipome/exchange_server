@@ -15,7 +15,7 @@ hw_settings settings;
 
 static int read_kafka(const json_val *root)
 {
-    ERR_RET_LN(load_cfg_kafka(root, "kafka", &settings.kafka));
+    ERR_RET_LN(load_cfg_kafka_consumer(root, "kafka", &settings.kafka));
     /* without a group nothing would be remembered of what was read */
     if (settings.kafka.group == NULL) {
         fprintf(stderr, "config: kafka.group: required\n");
@@ -23,10 +23,7 @@ static int read_kafka(const json_val *root)
     }
     /* a group that has read nothing yet starts with the oldest message: with
      * the newest, the default, what came before it would be missing */
-    ERR_RET_LN(kafka_cfg_default(&settings.kafka, "auto.offset.reset", "earliest"));
-    settings.topics[HISTORY_ORDER] = settings.kafka.topic_orders;
-    settings.topics[HISTORY_TRADE] = settings.kafka.topic_trades;
-    settings.topics[HISTORY_BALANCE] = settings.kafka.topic_balances;
+    ERR_RET_LN(kafka_config_default(&settings.kafka.config, "auto.offset.reset", "earliest"));
     return 0;
 }
 

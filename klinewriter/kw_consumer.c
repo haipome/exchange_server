@@ -17,7 +17,6 @@
 # include <stdlib.h>
 # include <string.h>
 
-# include "as_kafka.h"
 # include "kw_config.h"
 # include "kw_consumer.h"
 # include "kw_market.h"
@@ -143,7 +142,7 @@ static void ack_place(const place_t *p)
 {
     for (int32_t i = 0; i < p->count; i++) {
         if (p->offsets[i] >= 0)
-            as_kafka_ack(consumer, settings.kafka.topic_trades, i, p->offsets[i]);
+            as_kafka_ack(consumer, KAFKA_TOPIC_TRADES, i, p->offsets[i]);
     }
 }
 
@@ -212,17 +211,13 @@ void consumer_stop(void)
 int init_consumer(void (*on_bad)(void))
 {
     on_bad_message = on_bad;
-    as_kafka_consumer_cfg cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.brokers = settings.kafka.brokers;
-    cfg.group = settings.kafka.group;
-    cfg.config = settings.kafka.config;
+    as_kafka_consumer_cfg cfg = settings.kafka;
     cfg.on_message = on_message;
     cfg.on_error = on_error;
     consumer = as_kafka_consumer_create(&cfg, NULL);
     if (consumer == NULL)
         return -1;
-    const char *topics[] = { settings.kafka.topic_trades };
+    const char *topics[] = { KAFKA_TOPIC_TRADES };
     return as_kafka_subscribe(consumer, topics, 1);
 }
 

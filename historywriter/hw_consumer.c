@@ -12,9 +12,15 @@
 # include <stdbool.h>
 # include <string.h>
 
-# include "as_kafka.h"
 # include "hw_consumer.h"
 # include "hw_writer.h"
+# include "ut_define.h"
+
+static const char *const topics[HISTORY_KIND_COUNT] = {
+    [HISTORY_ORDER]   = KAFKA_TOPIC_ORDERS,
+    [HISTORY_TRADE]   = KAFKA_TOPIC_TRADES,
+    [HISTORY_BALANCE] = KAFKA_TOPIC_BALANCES,
+};
 
 static as_kafka_consumer *consumer;
 static void             (*on_bad_message)(void);
@@ -24,7 +30,7 @@ static bool               stopped;
 static history_kind find_kind(const char *topic)
 {
     int kind = 0;
-    while (kind < HISTORY_KIND_COUNT && strcmp(settings.topics[kind], topic) != 0)
+    while (kind < HISTORY_KIND_COUNT && strcmp(topics[kind], topic) != 0)
         kind++;
     return kind;
 }
@@ -56,7 +62,7 @@ static void on_error(const char *message)
 
 void consumer_ack(history_kind kind, int32_t partition, int64_t offset)
 {
-    const char *topic = settings.topics[kind];
+    const char *topic = topics[kind];
     if (as_kafka_ack(consumer, topic, partition, offset) < 0)
         log_info("%s, partition %d: another writer has it now, and reads again what this one wrote last", topic, partition);
 }
@@ -78,17 +84,13 @@ void consumer_stop(void)
 int init_consumer(void (*on_bad)(void))
 {
     on_bad_message = on_bad;
-    as_kafka_consumer_cfg cfg;
-    memset(&cfg, 0, sizeof(cfg));
-    cfg.brokers = settings.kafka.brokers;
-    cfg.group = settings.kafka.group;
-    cfg.config = settings.kafka.config;
+    as_kafka_consumer_cfg cfg = settings.kafka;
     cfg.on_message = on_message;
     cfg.on_error = on_error;
     consumer = as_kafka_consumer_create(&cfg, NULL);
     if (consumer == NULL)
         return -1;
-    return as_kafka_subscribe(consumer, settings.topics, HISTORY_KIND_COUNT);
+    return as_kafka_subscribe(consumer, topics, HISTORY_KIND_COUNT);
 }
 
 void fini_consumer(void)

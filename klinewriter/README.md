@@ -28,7 +28,7 @@ On a machine of 4 cores, with Kafka and Redis on it too: 20,000 trades a second 
 | Key | |
 |---|---|
 | `log` | As the engine's; `debug` has a line for each write |
-| `kafka.brokers`, `kafka.group`, `kafka.topics.trades` | Required both; the topic `trades` of the engine |
+| `kafka.brokers`, `kafka.group` | Required |
 | `kafka.config` | More properties of librdkafka |
 | `redis.host`, `port`, `password`, `db` | The primary |
 | `redis.timeout` | Seconds a write may take, default 5 |

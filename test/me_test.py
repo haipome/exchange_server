@@ -43,33 +43,92 @@ def kafka_client(**more):
     return cfg
 
 
-def kafka_read(topics, idle=3):
-    """every message of topics, from the start, as (topic, key, value):
-    read until none comes for idle seconds"""
-    from confluent_kafka import Consumer, TopicPartition, OFFSET_BEGINNING
+TOPICS = {"orders": "orders", "trades": "trades", "balances": "balances"}      # KAFKA_TOPIC_xxx of ut_define.h
+PARTITIONS = 3
+
+
+def kafka_topics():
+    """the topics of the engine, made if they are not there, with PARTITIONS each or more. They are the same for
+    every test: each reads from where they ended when it began (kafka_ends), and none is ever deleted"""
+    from confluent_kafka.admin import AdminClient, NewPartitions, NewTopic
+    admin = AdminClient(kafka_client())
+    there = admin.list_topics(timeout=10).topics
+    futures = {}
+    new = [NewTopic(t, PARTITIONS, 1) for t in TOPICS.values() if t not in there]
+    if new:
+        futures.update(admin.create_topics(new))
+    few = [NewPartitions(t, PARTITIONS) for t in TOPICS.values() if t in there and len(there[t].partitions) < PARTITIONS]
+    if few:
+        futures.update(admin.create_partitions(few))
+    for future in futures.values():
+        future.result()
+    for _ in range(100):
+        there = admin.list_topics(timeout=10).topics
+        if all(t in there and len(there[t].partitions) >= PARTITIONS for t in TOPICS.values()):
+            return
+        time.sleep(0.1)
+    raise RuntimeError("Kafka does not make the topics")
+
+
+def kafka_try(call):
+    """call, again for some seconds if Kafka is not ready: a topic, or the first group, was just made"""
+    from confluent_kafka import KafkaException
+    for tries in range(100):
+        try:
+            return call()
+        except KafkaException:
+            if tries == 99:
+                raise
+            time.sleep(0.1)
+
+
+def kafka_ends():
+    """where the topics end now: {(topic, partition): offset}"""
+    from confluent_kafka import Consumer, TopicPartition
     consumer = Consumer(kafka_client(**{"group.id": "me_test", "enable.auto.commit": False}))
-    partitions = []
-    for topic in topics:
-        meta = consumer.list_topics(topic, timeout=10).topics[topic]
-        for p in meta.partitions:
-            partitions.append(TopicPartition(topic, p, OFFSET_BEGINNING))
-    consumer.assign(partitions)         # no group to join: read every partition from its start
-    out = []
-    quiet_since = time.time()
-    while time.time() - quiet_since < idle:
-        batch = consumer.consume(num_messages=10000, timeout=0.5)
-        for m in batch:
-            if m.error() is None:
-                out.append((m.topic(), m.key(), m.value()))
-        if batch:
-            quiet_since = time.time()
+    ends = {}
+    for topic in TOPICS.values():
+        for p in consumer.list_topics(topic, timeout=10).topics[topic].partitions:
+            ends[(topic, p)] = kafka_try(lambda: consumer.get_watermark_offsets(TopicPartition(topic, p), timeout=10))[1]
     consumer.close()
+    return ends
+
+
+def kafka_read(since):
+    """every message from since (a kafka_ends of before) to where the topics end now, as (topic, key, value)"""
+    from confluent_kafka import Consumer, TopicPartition
+    left = {}       # of each partition, up to where it is still to be read
+    for at, end in kafka_ends().items():
+        if end > since.get(at, 0):
+            left[at] = end
+    out = []
+    if not left:
+        return out
+    consumer = Consumer(kafka_client(**{"group.id": "me_test", "enable.auto.commit": False}))
+    consumer.assign([TopicPartition(t, p, since.get((t, p), 0)) for t, p in left])      # no group to join
+    deadline = time.time() + 60
+    while left and time.time() < deadline:
+        for m in consumer.consume(num_messages=10000, timeout=0.5):
+            at = (m.topic(), m.partition())
+            if m.error() is None and at in left:
+                out.append((m.topic(), m.key(), m.value()))
+                if m.offset() + 1 >= left[at]:
+                    del left[at]
+    consumer.close()
+    check(not left, f"Kafka is not read to its end: {left}")
     return out
 
 
-class Engine:
-    count = 0       # engines made by this process: topics of their own
+def kafka_group(group, since):
+    """a new consumer group that begins there, not with what other tests have left"""
+    from confluent_kafka import Consumer, TopicPartition
+    consumer = Consumer(kafka_client(**{"group.id": group, "enable.auto.commit": False}))
+    offsets = [TopicPartition(t, p, offset) for (t, p), offset in since.items()]
+    kafka_try(lambda: consumer.commit(offsets=offsets, asynchronous=False))
+    consumer.close()
 
+
+class Engine:
     def __init__(self, binary, workdir):
         self.binary, self.workdir, self.proc = binary, workdir, None
         src = os.path.join(os.path.dirname(os.path.abspath(binary)))
@@ -87,11 +146,12 @@ class Engine:
         cfg["depth_interval_ms"] = int(INTERVAL * 1000)
         cfg["balance_notify_interval_ms"] = 0   # only depth on the notify port, but in its own test
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
-        Engine.count += 1
-        self.topics = {kind: f"me_test.{os.getpid()}.{Engine.count}.{kind}" for kind in ("orders", "trades", "balances")}
+        self.since = {}         # where its output begins in Kafka
+        if KAFKA != "off":
+            kafka_topics()
+            self.since = kafka_ends()
         cfg["kafka"]["enable"] = KAFKA != "off"
         cfg["kafka"]["brokers"] = KAFKA
-        cfg["kafka"]["topics"] = self.topics
         self.cfg = cfg
         self.markets = json.load(open(os.path.join(src, "markets.json")))
         self.writers({"BTCUSDT": "major", "ETHUSDT": "major"}, 2)
@@ -144,28 +204,11 @@ class Engine:
 
     def messages(self):
         """the output of this engine in Kafka: {kind: [(key, JSON object), ...]}"""
-        kinds = {topic: kind for kind, topic in self.topics.items()}
-        out = {kind: [] for kind in self.topics}
-        for topic, key, value in kafka_read(self.topics.values()):
+        kinds = {topic: kind for kind, topic in TOPICS.items()}
+        out = {kind: [] for kind in TOPICS}
+        for topic, key, value in kafka_read(self.since):
             out[kinds[topic]].append((key.decode() if key else None, json.loads(value)))
         return out
-
-    def drop_topics(self):
-        """the topics of this engine away, once its test is done"""
-        if KAFKA == "off":
-            return
-        from confluent_kafka.admin import AdminClient
-        from confluent_kafka import KafkaException
-        admin = AdminClient(kafka_client())
-        futures = admin.delete_topics(list(self.topics.values()), operation_timeout=10, request_timeout=10)
-        for topic, future in futures.items():
-            try:
-                future.result()
-            except KafkaException as e:
-                # one that was never made is fine; Kafka away is said, once
-                if e.args[0].name() != "UNKNOWN_TOPIC_OR_PART":
-                    print(f"topics not deleted: {e.args[0].str()}")
-                    return
 
     def cli(self, line):
         s = socket.create_connection(("127.0.0.1", CLI_PORT), timeout=5)
@@ -824,7 +867,6 @@ def test_balance_notify(binary):
     for x in (c, n):
         x.close()
     eng.stop()
-    eng.drop_topics()
     shutil.rmtree(work)
 
 
@@ -949,8 +991,7 @@ def main():
     check_messages(eng)
     print(f"{failures} failures" if failures else "matchengine tests ok", f"({work})")
     if not failures:
-        eng.drop_topics()
-        shutil.rmtree(work)
+            shutil.rmtree(work)
     sys.exit(1 if failures else 0)
 
 

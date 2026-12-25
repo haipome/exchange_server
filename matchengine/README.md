@@ -42,7 +42,7 @@ All fee rates are in [0, 1), with at most 8 decimal places. Write values with de
 
 Under `data_dir`: `binlog/` (state changes), `snapshot/` (snapshots, named by the time they were taken in UTC, `YYYYMMDD-HHMMSS.snap`, each with a summary `<time>.summary.json`: the total of each asset over all users, a check of the frozen balances against the orders, and the book of each market in figures, for reconciliation and statistics; see the design, section 10.2).
 
-Output: three Kafka topics, `orders`, `trades` and `balances` (names set in `kafka.topics`), one JSON object per message; fields are described below. Trades are keyed by market id, orders and balance history by user id (the id as decimal text), so Kafka keeps the order of a market's trades and of a user's orders and balances. A message is never written twice. If Kafka refuses a message for good, write requests get "service unavailable" (error code 3) until a restart; queries work as usual. Messages given to Kafka but not yet taken when the process is killed are lost (design, section 11).
+Output: three Kafka topics, `orders`, `trades` and `balances` (the names are in `utils/ut_define.h`, not in the config: every program has the same), one JSON object per message; fields are described below. Trades are keyed by market id, orders and balance history by user id (the id as decimal text), so Kafka keeps the order of a market's trades and of a user's orders and balances. A message is never written twice. If Kafka refuses a message for good, write requests get "service unavailable" (error code 3) until a restart; queries work as usual. Messages given to Kafka but not yet taken when the process is killed are lost (design, section 11).
 
 ## Logs
 
@@ -180,7 +180,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 ## Tests
 
-The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`) that creates topics, and `pip install confluent-kafka`. With `ME_TEST_KAFKA=off` they run without Kafka (`kafka.enable` false: the engine drops its messages), and leave out the checks of the output. Each run writes to topics of its own, `me_test.<pid>.<n>.<kind>`, and deletes them when it passes.
+The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`) that creates topics, and `pip install confluent-kafka`. With `ME_TEST_KAFKA=off` they run without Kafka (`kafka.enable` false: the engine drops its messages), and leave out the checks of the output. **Give them a broker for tests only:** they write to the topics of the engine, `orders`, `trades` and `balances`, make them if they are not there, and leave their messages; each test reads from where they ended when it began. For the same reason only one test at a time may use a broker.
 
 ```
 cd ../test

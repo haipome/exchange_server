@@ -47,17 +47,14 @@ static int check_fee(const char *key, dec_t fee)
     return 0;
 }
 
-/* the output, and besides what every program has for Kafka (ut_config.h):
+/* the output, and besides what every producer has (ut_config.h):
  *
- *     "enable": true,          false: no Kafka, messages dropped (tests)
- *     "flush_timeout": 10      seconds the stop waits for what is not written yet
+ *     "enable": true           false: no Kafka, messages dropped (tests)
  */
 static int read_kafka(const json_val *root)
 {
-    ERR_RET_LN(load_cfg_kafka(root, "kafka", &settings.kafka));
-    const json_val *node = json_obj_get(root, "kafka");
-    ERR_RET_LN(read_cfg_bool(node, "enable", &settings.kafka_enable, false, true));
-    ERR_RET_LN(read_cfg_real(node, "flush_timeout", &settings.kafka_flush_timeout, false, 10));
+    ERR_RET_LN(load_cfg_kafka_producer(root, "kafka", &settings.kafka));
+    ERR_RET_LN(read_cfg_bool(json_obj_get(root, "kafka"), "enable", &settings.kafka_enable, false, true));
 
     for (size_t i = 0; settings.kafka.config[i] != NULL; i += 2) {
         const char *name = settings.kafka.config[i];
@@ -70,8 +67,8 @@ static int read_kafka(const json_val *root)
      * message for room, as the entry refuses changes once the output takes
      * too much of message_queue, with what the producer holds (me_message.c).
      * The most bytes librdkafka takes, and no limit of count */
-    ERR_RET_LN(kafka_cfg_default(&settings.kafka, "queue.buffering.max.kbytes", "2147483647"));
-    ERR_RET_LN(kafka_cfg_default(&settings.kafka, "queue.buffering.max.messages", "0"));
+    ERR_RET_LN(kafka_config_default(&settings.kafka.config, "queue.buffering.max.kbytes", "2147483647"));
+    ERR_RET_LN(kafka_config_default(&settings.kafka.config, "queue.buffering.max.messages", "0"));
     return 0;
 }
 
@@ -181,7 +178,7 @@ int init_config(const char *path)
         fprintf(stderr, "config: snapshot_interval (>= 10), snapshot_keep and update_keep_days must be positive\n");
         goto out;
     }
-    if (settings.kafka_flush_timeout < 0 || settings.kafka_flush_timeout > 3600) {
+    if (settings.kafka.flush_timeout < 0 || settings.kafka.flush_timeout > 3600) {
         fprintf(stderr, "config: kafka.flush_timeout is 0 to 3600 seconds\n");
         goto out;
     }

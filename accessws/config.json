@@ -34,11 +34,7 @@
         "timeout": 5
     },
     "kafka": {
-        "brokers": "127.0.0.1:9092",
-        "topics": {
-            "orders": "orders",
-            "trades": "trades"
-        }
+        "brokers": "127.0.0.1:9092"
     },
     "auth_url": "http://127.0.0.1:8000/internal/user/auth",
     "auth_timeout": 5,

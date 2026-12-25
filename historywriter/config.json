@@ -7,12 +7,7 @@
     },
     "kafka": {
         "brokers": "127.0.0.1:9092",
-        "group": "historywriter",
-        "topics": {
-            "orders": "orders",
-            "trades": "trades",
-            "balances": "balances"
-        }
+        "group": "historywriter"
     },
     "mysql": {
         "host": "127.0.0.1",

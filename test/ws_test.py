@@ -28,7 +28,7 @@ from websockets.sync.client import connect
 import me_test as T
 import ah_test as H
 import kline_test as K
-from history_test import Program, make_topics, wait_for
+from history_test import Program, wait_for
 from me_client import ASK, BID
 
 WS_PORT, SITE_PORT = 17581, 17582
@@ -437,8 +437,10 @@ def main():
     A = {a["name"]: a["id"] for a in json.load(open(os.path.join(work, "assets.json")))}
     M = {m["name"]: m["id"] for m in eng.markets}
 
+    group = f"ws_test.{os.getpid()}.{int(time.time())}"
+
     def kw_cfg(cfg):
-        cfg["kafka"].update(brokers=T.KAFKA, group=f"ws_test.{os.getpid()}", topics={"trades": eng.topics["trades"]})
+        cfg["kafka"].update(brokers=T.KAFKA, group=group)
         cfg["redis"]["port"] = K.REDIS_PORT
         cfg["flush_interval"] = 0.2
 
@@ -451,7 +453,7 @@ def main():
         cfg["matchengine"].update(addr=f"tcp@127.0.0.1:{T.PORT}", reconnect_timeout=0.2)
         cfg["depth_notify"].update(addr=f"tcp@127.0.0.1:{T.NOTIFY_PORT}", reconnect_timeout=0.2)
         cfg["klinereader"]["addr"] = f"tcp@127.0.0.1:{K.READER_PORT}"
-        cfg["kafka"].update(brokers=T.KAFKA, topics={"trades": eng.topics["trades"], "orders": eng.topics["orders"]})
+        cfg["kafka"].update(brokers=T.KAFKA)
         cfg["auth_url"], cfg["auth_timeout"] = f"http://127.0.0.1:{SITE_PORT}/auth?a=1", AUTH_TIMEOUT
         cfg["depth_levels"], cfg["ticker_interval"], cfg["max_subscriptions"] = list(LEVELS), 0.3, 5
     kw, kr, ws = Program(kw_bin, work, kw_cfg), Program(kr_bin, work, kr_cfg), Program(ws_bin, work, ws_cfg)
@@ -460,7 +462,7 @@ def main():
         site = ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
         site.daemon_threads = True
         threading.Thread(target=site.serve_forever, daemon=True).start()
-        make_topics(eng.topics.values())
+        T.kafka_group(group, eng.since)
         server = K.Redis(work)
         for program in (kw, kr, ws):        # before the engine: accessws waits for it
             program.start()
@@ -497,7 +499,6 @@ def main():
             if program and program.proc and program.proc.poll() is None:
                 program.proc.kill()
                 program.proc.wait()
-    eng.drop_topics()
     print(f"{T.failures} failures ({work})" if T.failures else "ws tests ok")
     if not T.failures:
         shutil.rmtree(work)
