@@ -1,10 +1,10 @@
 # WebSocket push service design
 
-Push market data, and later each user's own orders, trades and balances, to clients (browsers, apps, API programs) in real time.
+Push market data, and each user's own orders, trades and balances, to clients (browsers, apps, API programs) in real time.
 
 - **accessws:** based on asnw's `nw_ws_svr`, multithreaded, can be deployed as multiple instances, each on its own.
 
-Status: the public channels are **implemented** in `accessws/`: depth, trades, tickers. *Not yet:* the private channels (section 6), and the two tiers of users (section 5.5). Numbers marked "estimate" have not been measured.
+Status: **implemented** in `accessws/`: depth, trades, tickers, and a user's own balances, orders and trades. *Not yet:* the two tiers of users (section 5.5), and programs with an API key. Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -13,12 +13,12 @@ Status: the public channels are **implemented** in `accessws/`: depth, trades, t
 **In scope**
 
 - Public channels: depth (whole, then what changes), every trade, tickers.
-- *Not yet:* private channels (authentication required first): your own orders, trades, balances.
+- Private channels (authentication required first): your own orders, trades, balances.
 
 **Out of scope**
 
 - Place an order, cancel an order: these go through the gateway and the matching engine's rpc, not through accessws.
-- History queries: these go to the history reader; bars and the trades of before to the K-line reader.
+- What is there already: balances and open orders from the engine, history from the history reader; bars and the trades of before to the K-line reader.
 
 ---
 
@@ -26,7 +26,7 @@ Status: the public channels are **implemented** in `accessws/`: depth, trades, t
 
 ```
 matching engine ── depth notification, order.depth ──┐
-Kafka (trades) ──────────────────────────────────────┼─▶ main thread ── nw_hub_post ──▶ worker threads 0 … N-1 ──▶ clients
+Kafka (trades, orders) ──────────────────────────────┼─▶ main thread ── nw_hub_post ──▶ worker threads 0 … N-1 ──▶ clients
 K-line reader ── kline.tickers ──────────────────────┘   writes each message once,      own connections, own table
                                                          compresses it once             of who is on which topic
 ```
@@ -34,7 +34,8 @@ K-line reader ── kline.tickers ───────────────
 | Input | Content | Source |
 |---|---|---|
 | Depth | The best levels of a market, merged by a price step | The matching engine: a notification of what is new, then `order.depth` |
-| Trades | Every trade | The matching engine's output, via Kafka |
+| Trades, orders | Every trade, every order that has ended | The matching engine's output, via Kafka |
+| Balances | Which have changed | The matching engine, on the port that tells of new depth; then `asset.query` |
 | Tickers | The last 24 hours of every market | `kline.tickers` of the K-line reader, every second |
 
 Any thing that can be subscribed to is a **topic**: the depth of a market, a number of levels and a step, the trades of a market, the ticker of a market, the tickers of all. The list is made at the start, from `market.list` of the engine, with the `depth_steps` of each market, and does not change: so a topic is a number, and tables are arrays. A market can be added only with a restart of the engine, and accessws is restarted with it.
@@ -70,13 +71,11 @@ So the first on a topic waits up to 0.1 s longer for the first depth.
 | Depth | Market, levels, step | At once the whole; then what changes, at most every `depth_interval_ms` of the engine (200 ms) |
 | Trades | Market (a request may name several) | Every trade, gathered for `trades_interval` (100 ms) |
 | Ticker | Market (a request may name several), or all | At once; then every `ticker_interval` (1 s) those that have changed |
-| *Not yet:* my orders, my trades | User | From Kafka: `au` (ask user) and `bu` (bid user) in `trades`, finished orders in `orders` |
-| *Not yet:* my balances | User | Section 6 |
+| Balances, orders, trades of the user | User | What is new: section 6 |
 
 The protocol is in `accessws/README.md`.
 
 - **No trade is left out or merged**, as clients build the last bar of a K-line from them (`doc/kline_design.md`, section 7). accessws reads Kafka as a broadcast consumer, from its start on; a client has the trades of before from `kline.trades`, and goes on from its `last_id`.
-- **The engine's `orders` records only finished orders** (fully filled, or canceled after a partial fill). For an order that is partially filled and still rests in the book, track its progress by accumulating `trades`, or query `order.pending_detail`.
 
 ---
 
@@ -127,21 +126,41 @@ When there are ten instances or more, it can be put between without a change her
 
 ---
 
-## 6. Balances: refresh online users every second
+## 6. What is a user's own
 
-*Not yet.*
+### 6.1 Who a client is
 
-Every second, the ws service queries the balances of all online users, and pushes only the ones that changed.
+A client sends a token (`server.auth`), and the web site says whose it is: a GET of `auth_url` with the token as its `Authorization`. What a token is, and how long it is good, is the web site's matter. Each worker thread has a HTTP client of its own (`nw_http_clt`), which does not wait: many are checked at a time, over connections that are kept.
 
-1. **Collect online users:** The main thread calls `nw_hub_run` once per second. In `on_job`, each worker thread writes the user ids and connection ids of its authenticated users into its own slot (separated by `index`). In `on_finish`, the main thread merges them.
-2. **Query:** The main thread calls `asset.query` once for each online user, without asset ids. It returns all assets for which this user has a balance. The queries are spread over the second, not sent all at the same moment.
-3. **Push only changes:** The main thread records the balances last pushed to each user. If the query result is the same as last time, it does not push.
-4. **Send:** For changes, send to each of this user's connections by connection id with `nw_ws_send_text_id`.
-5. **Immediate refresh (optional):** When the main thread sees in Kafka `trades` or `balances` that an online user has a change, it queries once immediately, without waiting for the next second.
+*Not yet:* programs with an API key.
 
-Scale (estimate): 50,000 users online, about 50,000 `asset.query` calls per second. `asset.query` is handled by the matching engine's reader threads and does not take the market lock.
+### 6.2 Only what is new
 
-After placing an order, the client can first deduct the available balance locally with the `frozen` in the place-order reply. The push is authoritative.
+accessws pushes changes, and never what is there already: that comes from HTTP (`asset.query`, `order.pending`, `history.*`). A client subscribes first and asks then, so that nothing falls between the two.
+
+| Channel | Pushed | Source |
+|---|---|---|
+| `balances` | A balance that has changed, as it is now | The engine says which, `asset.query` what it is |
+| `orders` | An order that has ended and had a trade | Kafka `orders` |
+| `mytrades` | Each trade of the user, with its role and fee | Kafka `trades`: `au` (ask user) and `bu` (bid user) |
+
+An order that is placed, or cancelled without a trade, is in no output of the engine, and is not told: the client that did it knows from the reply. Another client of the same user, on another device, does not; it asks again when it comes to the front. An order filled in part is followed by adding up its trades.
+
+### 6.3 Balances
+
+Nothing in Kafka tells that a balance was frozen, and to ask for all users who are online every second would be mostly in vain. So the engine tells which balances have changed, every `balance_notify_interval_ms` (1 s), on the port that tells which depth is new (`matchengine_design.md`, section 13): the user and the asset, not the value. Each worker thread asks `asset.query` for those of its own users, on a connection of its own. Nothing is compared or remembered.
+
+When the port, or a worker's connection to the engine, was away, notices may be missing: the workers then ask for all balances of all their users.
+
+### 6.4 The user's own thread
+
+The main thread does not know who is connected. It writes the message for each event of Kafka (two for a trade), and hands them to every worker in one post for each `trades_interval`; each worker looks up the user in a table of its own, and passes over those it does not have. That is a look-up for every worker and event, in return for no shared table and no lock. If nobody at all is on a channel, nothing is written (the counts of section 3.1).
+
+A worker that has missed such a post (its queue was full) sees a gap in the numbers of the posts. What was in it is not known: it closes the connections that are on `orders` or `mytrades`, which connect again and ask, and asks for all balances of its users.
+
+### 6.5 Measured
+
+10,000 clients of 10,000 users, who all trade, 20,000 orders and cancels a second, on 4 cores with everything on them: 27,000 messages a second, half of them balances. accessws takes 0.3 of a core, 0.09 with nobody there; the engine 0.90, and 0.88 with nobody there. A trade is there after 63 ms (half), 133 ms (99%), most of it the 100 ms that they are gathered for.
 
 ---
 
@@ -180,6 +199,6 @@ On 4 cores, with the engine, Kafka and the clients on them too, 2 worker threads
 
 ## 11. To be decided
 
-- Authentication, for the private channels: a token of the web login, or a signature with an API key.
+- Authentication of programs with an API key: a token from the API gateway, say, that the same `auth_url` knows.
 - Where the user level comes from; whether `delay_time` has multiple tiers by level.
 - Limits by address: connections, and requests a second.

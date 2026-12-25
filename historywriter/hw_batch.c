@@ -21,14 +21,6 @@
 
 # define UINT64_DIGITS      20
 
-/* values of order_history.finish */
-# define FINISH_FILLED      1
-# define FINISH_CANCELLED   2
-# define FINISH_RETURNED    3
-/* values of trade_history.role */
-# define ROLE_MAKER         1
-# define ROLE_TAKER         2
-
 /* one side of a trade: what is its own in the row */
 typedef struct trade_side {
     int         side;
@@ -189,11 +181,11 @@ static int add_order(batch *b, const json_val *msg)
 
     int finish;
     if (is_zero(left))
-        finish = FINISH_FILLED;
+        finish = ORDER_FINISH_FILLED;
     else if (atoi(type) == MARKET_ORDER_TYPE_LIMIT)
-        finish = FINISH_CANCELLED;
+        finish = ORDER_FINISH_CANCELLED;
     else
-        finish = FINISH_RETURNED;
+        finish = ORDER_FINISH_RETURNED;
 
     ERR_RET_LN(add_param(b, source));
     next_row(b);
@@ -232,9 +224,9 @@ static int add_trade(batch *b, const json_val *msg)
     for (int i = 0; i < 2; i++) {
         const trade_side *own = sides[i];
         const trade_side *other = sides[1 - i];
-        int role = ROLE_MAKER;
+        int role = TRADE_ROLE_MAKER;
         if (atoi(taker_side) == own->side)
-            role = ROLE_TAKER;
+            role = TRADE_ROLE_TAKER;
         next_row(b);
         fprintf(b->sql, "(%s,%s,%d,%s,%s,%d,%"PRIu64",%s,%s,%s,%s,%s,%s,%s)",
                 own->user_id, trade_id, own->side, market_id, own->order_id, role, time,

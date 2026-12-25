@@ -7,6 +7,7 @@
 
 # include "me_balance.h"
 # include "me_binlog.h"
+# include "me_change.h"
 # include "nw_log.h"
 
 /* a field of a balance, for move */
@@ -16,7 +17,13 @@ typedef enum balance_field {
     FIELD_FROZEN,
 } balance_field;
 
-static dict_mt_t *dict_balance;     /* user_id -> dict_t of asset id -> balance_t */
+/* a balance as it is kept */
+typedef struct balance_entry {
+    balance_t balance;      /* first: a balance_t of the dict is one of these */
+    uint32_t  noted;        /* see change_balance */
+} balance_entry;
+
+static dict_mt_t *dict_balance;     /* user_id -> dict_t of asset id -> balance_entry */
 
 static uint32_t id_hash(const void *key)
 {
@@ -131,12 +138,14 @@ static balance_t *touch(balance_user *u, const asset_t *asset)
     balance_t *balance = find(u, asset);
     if (balance)
         return balance;
-    balance = malloc(sizeof(balance_t));
-    if (balance == NULL)
+    balance_entry *entry = malloc(sizeof(balance_entry));
+    if (entry == NULL)
         return NULL;
+    entry->noted = 0;
+    balance = &entry->balance;
     zero(asset, balance);
     if (dict_add(u->entry->val, (void *)(uintptr_t)asset->id, balance) == NULL) {
-        free(balance);
+        free(entry);
         return NULL;
     }
     return balance;
@@ -247,6 +256,9 @@ static int move(balance_user *user, const asset_t *asset, dec_t amount, balance_
     if (dst != NULL)
         *dst = dst_new;
     mark_dirty(user, asset);
+    /* the system user has the fee of every trade: nobody looks at it */
+    if (user->user_id != 0)
+        change_balance(&((balance_entry *)balance)->noted, user->user_id, asset->id);
     return 0;
 
 overflow:

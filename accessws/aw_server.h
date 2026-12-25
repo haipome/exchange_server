@@ -33,6 +33,17 @@ int init_server(void);
 /* the main thread: to every worker thread, and from there to the clients */
 void server_publish(const message_t *message);
 
+/* what the main thread hands to the workers, but for the messages of topics */
+typedef enum post_kind {
+    POST_TOPIC,
+    POST_PRIVATE_MESSAGES,          /* private_on_messages */
+    POST_BALANCES_CHANGED,          /* private_on_changes */
+    POST_BALANCES_UNKNOWN,          /* private_on_unknown */
+} post_kind;
+
+/* the main thread: data to every worker thread, for the function of its kind */
+void server_post(post_kind kind, const void *data, size_t size);
+
 /* the main thread: nobody is on the topic, and its state is not kept up to
  * date any more: the worker threads forget it */
 void server_forget(uint32_t topic);

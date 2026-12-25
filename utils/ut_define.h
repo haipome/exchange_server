@@ -21,6 +21,7 @@
 # define CMD_ORDER_PENDING          206
 # define CMD_ORDER_PENDING_DETAIL   207
 # define CMD_DEPTH_NOTIFY           208 /* pushed by the server: the depth of markets is new */
+# define CMD_BALANCE_NOTIFY         209 /* pushed by the server: balances have changed */
 
 # define CMD_MARKET_LIST            301
 # define CMD_MARKET_STATUS          303
@@ -38,6 +39,15 @@
 # define CMD_KLINE_TICKERS          503
 # define CMD_KLINE_TRADES           504
 
+/* of a user's trade, in the history and in what is pushed */
+# define TRADE_ROLE_MAKER           1
+# define TRADE_ROLE_TAKER           2
+
+/* how an order ended, there too */
+# define ORDER_FINISH_FILLED        1
+# define ORDER_FINISH_CANCELLED     2
+# define ORDER_FINISH_RETURNED      3   /* the rest of a market order */
+
 /* id_by_minute.kind, in the tables of the history: whose ids. The time of an
  * order is that of its creation */
 # define ID_KIND_ORDER         1
@@ -52,6 +62,8 @@
 # define ERR_SERVICE_UNAVAILABLE    3
 # define ERR_METHOD_NOT_FOUND       4
 # define ERR_SERVICE_TIMEOUT        5   /* sent to the service, and no reply: done or not, nobody knows */
+# define ERR_AUTH_REQUIRED          6   /* for a user who has said who it is */
+# define ERR_AUTH_FAILED            7
 # define ERR_SERVICE_BUSY           8   /* a queue is full: try again */
 # define ERR_TOO_MANY               9   /* more than one client may have */
 # define ERR_BALANCE_NOT_ENOUGH     10

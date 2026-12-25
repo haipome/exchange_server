@@ -148,6 +148,7 @@ static int read_settings(const json_val *root, char **assets, char **markets, ch
     ERR_RET_LN(read_cfg_int(root, "lock_spin_us", &settings.lock_spin_us, false, 20));
     ERR_RET_LN(read_cfg_int(root, "worker_spin_us", &settings.worker_spin_us, false, 0));
     ERR_RET_LN(read_cfg_bool(root, "rpc_checksum", &settings.rpc_checksum, false, false));
+    ERR_RET_LN(read_cfg_int(root, "balance_notify_interval_ms", &settings.balance_notify_interval_ms, false, 1000));
     ERR_RET_LN(read_cfg_int(root, "depth_interval_ms", &settings.depth_interval_ms, false, 200));
     ERR_RET_LN(read_cfg_int(root, "depth_max_orders", &settings.depth_max_orders, false, 1000));
     ERR_RET_LN(read_cfg_str(root, "assets", assets, false, "assets.json"));
@@ -196,6 +197,11 @@ int init_config(const char *path)
             settings.worker_spin_us < 0 || settings.worker_spin_us > 1000000) {
         fprintf(stderr, "config: lock_spin_us is 0 to 10000, worker_spin_us 0 to 1000000\n");
         goto out;
+    }
+    if (settings.balance_notify_interval_ms != 0 &&
+            (settings.balance_notify_interval_ms < 10 || settings.balance_notify_interval_ms > 60000)) {
+        fprintf(stderr, "config: balance_notify_interval_ms is 10 to 60000, or 0 for never\n");
+        return -1;
     }
     if (settings.depth_interval_ms < 20 || settings.depth_interval_ms > 10000 ||
             settings.depth_interval_ms % DEPTH_TICK_MS != 0) {

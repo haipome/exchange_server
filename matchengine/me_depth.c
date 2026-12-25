@@ -5,7 +5,8 @@
  * The threads, and the part of this file each one runs:
  *
  *   the depth one  makes the snapshots (with the read lock of a market),
- *                  publishes them, and tells the notify connections
+ *                  publishes them, and tells the notify connections; tells
+ *                  them of the balances that changed too (me_change.h)
  *   any thread     takes a snapshot and merges its levels (the readers);
  *                  a snapshot never changes, and is freed by its last user
  *   the main one   starts and stops the depth thread, reads the counts
@@ -18,6 +19,7 @@
 # include <inttypes.h>
 # include <pthread.h>
 
+# include "me_change.h"
 # include "me_depth.h"
 # include "me_order.h"
 # include "me_config.h"
@@ -30,6 +32,9 @@
 # include "nw_timer.h"
 # include "nw_log.h"
 
+/* balances in one push at most: 24 bytes each, within max_pkg_size (65536) */
+# define BALANCE_NOTIFY_MAX 2000
+
 /* the depth thread, and what lives on it */
 static nw_exe      *depth_exe;
 static rpc_svr     *notify_svr;
@@ -39,6 +44,7 @@ static uint64_t     tick_next;      /* the first tick not done yet */
 static uint32_t     slot_count;     /* depth_interval_ms / DEPTH_TICK_MS */
 static json_writer  notify_body;    /* [[market_id, version, time], ...] of a tick */
 static uint32_t     notify_count;   /* markets in notify_body */
+static nw_timer     balance_timer;  /* every balance_notify_interval_ms */
 static depth_level *levels_buf;     /* room for 2 * depth_max_orders levels, for make() */
 
 /* for the status: the depth thread writes them, the main thread reads
@@ -247,6 +253,53 @@ static void on_tick(nw_timer *timer, void *privdata)
         broadcast();
 }
 
+/* the balances that changed, a push for so many of them: [[user_id, asset_id], ...] */
+static void broadcast_changes(const balance_change *changes, size_t count)
+{
+    json_writer_reset(&notify_body);
+    json_begin_arr(&notify_body);
+    for (size_t i = 0; i < count; i++) {
+        json_begin_arr(&notify_body);
+        json_put_uint(&notify_body, changes[i].user_id);
+        json_put_uint(&notify_body, changes[i].asset_id);
+        json_end_arr(&notify_body);
+    }
+    json_end_arr(&notify_body);
+    size_t size;
+    const char *body = json_writer_data(&notify_body, &size);
+    if (body == NULL) {
+        log_error("balance notify: out of memory for %zu balances", count);
+        return;
+    }
+    rpc_pkg pkg;
+    memset(&pkg, 0, sizeof(pkg));
+    pkg.command = CMD_BALANCE_NOTIFY;
+    pkg.pkg_type = RPC_PKG_TYPE_PUSH;
+    pkg.body = (void *)body;
+    pkg.body_size = (uint32_t)size;
+    if (rpc_svr_broadcast(notify_svr, &pkg) < 0)
+        log_error("balance notify: out of memory for %zu balances", count);
+}
+
+static void on_changes(const balance_change *changes, size_t count)
+{
+    if (__atomic_load_n(&stat_connections, __ATOMIC_RELAXED) == 0)
+        return;
+    while (count > 0) {
+        size_t part = count;
+        if (part > BALANCE_NOTIFY_MAX)
+            part = BALANCE_NOTIFY_MAX;
+        broadcast_changes(changes, part);
+        changes += part;
+        count -= part;
+    }
+}
+
+static void on_balance_timer(nw_timer *timer, void *privdata)
+{
+    change_take(on_changes);
+}
+
 /* the connections only listen: a request closes its connection */
 static void on_notify_recv(nw_ses *ses, rpc_pkg *pkg)
 {
@@ -304,6 +357,12 @@ static int on_thread_start(nw_exe *exe)
     tick_next = 1;
     nw_timer_set(&tick_timer, DEPTH_TICK_MS / 1000.0, true, on_tick, NULL);
     nw_timer_start(&tick_timer);
+    if (settings.balance_notify_interval_ms > 0) {
+        /* the first round begins now, and is told at the first timer */
+        change_take(on_changes);
+        nw_timer_set(&balance_timer, settings.balance_notify_interval_ms / 1000.0, true, on_balance_timer, NULL);
+        nw_timer_start(&balance_timer);
+    }
     return 0;
 }
 
@@ -315,6 +374,8 @@ static void on_task(nw_exe *exe, void *data, size_t size)
 static void on_thread_stop(nw_exe *exe)
 {
     nw_timer_stop(&tick_timer);
+    if (settings.balance_notify_interval_ms > 0)
+        nw_timer_stop(&balance_timer);
     rpc_svr_release(notify_svr);
     notify_svr = NULL;
     json_writer_clear(&notify_body);

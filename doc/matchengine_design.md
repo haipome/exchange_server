@@ -64,6 +64,7 @@ exchange_server/
 │   ├── me_funds.c/.h       deposit, withdrawal: business id deduplication
 │   ├── me_market.c/.h      market table: load, look up by id and by name, market lock, suspend and resume
 │   ├── me_order.c/.h       orders and order book: place, cancel, match, settle, query
+│   ├── me_change.c/.h      which balances have changed, for the notice on the depth port
 │   ├── me_depth.c/.h       depth thread: build snapshots periodically, notify downstream; shared by reference count, merged by price step
 │   ├── me_server.c/.h      rpc service: receive packets, check parameters, dispatch, encode replies
 │   ├── me_writer.c/.h      writer threads and write commands
@@ -119,6 +120,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
     "worker_spin_us": 0,
     "rpc_checksum": false,
     "depth_interval_ms": 200,
+    "balance_notify_interval_ms": 1000,
     "depth_max_orders": 1000,
     "assets": "assets.json",
     "markets": "markets.json",
@@ -163,6 +165,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 1000000 |
 | `rpc_checksum` | Whether replies carry a crc32. Requests that carry a crc32 are still verified; requests without one are not |
 | `depth_interval_ms` | Depth snapshot interval for each market, 20 to 10000, must be a multiple of 10 (section 13) |
+| `balance_notify_interval_ms` | How often the balances that changed are told on the depth notification port, 10 to 60000; 0: never (section 13) |
 | `depth_max_orders` | Maximum number of orders per side used to build a snapshot, default 1000, 100 to 1000000. Building a snapshot walks these orders under the market read lock; the larger the value, the more it slows matching |
 | `depth_notify` | Depth notification service: listen address and so on, same as `svr`; `thread_count` cannot be set, `buf_limit` is at least 1 |
 | `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config |
@@ -714,6 +717,12 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 - Only notify, do not push depth data: nobody may care about a given market, and a market has several precisions, so downstream decides which ones to pull.
 - When a connection's send buffer exceeds `buf_limit`, the connection is closed; nothing is queued. After downstream connects (including reconnects), it first pulls the depth of all markets, then updates according to notifications.
 - Requests sent on the connection (other than heartbeats) are not processed; the connection is closed immediately.
+
+**Changed balances** are told on the same port (command 209), every `balance_notify_interval_ms`: which user and asset, for downstream to ask for (`asset.query`) if it has that user; `me_change.c`.
+
+- All changes of a balance go through one function (`move` in `me_balance.c`), under the lock of the user: it notes the balance. Each round, from one notice to the next, has a number, and the balance keeps the one in which it was noted last: so it is noted once in a round, and any further change is one comparison.
+- Each writer thread has a list of its own. The depth thread begins the next round, takes the lists, and tells them. A writer that still sees the round before, and does not note a balance again, does no harm: the change was made under the lock of the user, which who asks for the balance takes later.
+- Cost: 16 bytes for each balance, and 1.5% more CPU for each order (measured, within the noise). `0` turns it off.
 
 **Query:**
 

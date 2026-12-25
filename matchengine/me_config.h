@@ -44,6 +44,7 @@ typedef struct me_settings {
     int             lock_spin_us;       /* a thread spins this long on a taken lock (market, balances, business ids), then sleeps */
     int             worker_spin_us;     /* a writer or reader looks at its empty queue this long, then sleeps */
     bool            rpc_checksum;       /* replies carry a crc32 (requests are checked when they carry one) */
+    int             balance_notify_interval_ms; /* the balances that changed are told this often; 0: never */
     int             depth_interval_ms;  /* the depth of a market whose book changed is made again this often */
     int             depth_max_orders;   /* orders of a side a depth snapshot is made of, at most */
 

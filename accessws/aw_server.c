@@ -21,24 +21,13 @@
 # include <stdlib.h>
 # include <string.h>
 
+# include "aw_auth.h"
+# include "aw_client.h"
 # include "aw_config.h"
+# include "aw_private.h"
 # include "aw_server.h"
 # include "aw_topic.h"
 # include "ut_define.h"
-
-/* a topic that a connection is on */
-typedef struct subscription {
-    uint32_t    topic;
-    uint32_t    place;              /* in the list of the topic */
-} subscription;
-
-/* a connection */
-typedef struct client_t {
-    nw_ses       *ses;
-    subscription *subscriptions;
-    uint32_t      count;
-    uint32_t      room;
-} client_t;
 
 /* what a worker thread has of a topic */
 typedef struct topic_slot {
@@ -49,9 +38,10 @@ typedef struct topic_slot {
     char       *full;               /* the state, NULL if there is none */
 } topic_slot;
 
-/* the head of what nw_hub_post carries: the full text with its \0, the
- * update, and the update compressed come after it */
+/* the head of what nw_hub_post carries for a topic: the full text with its
+ * \0, the update, and the update compressed come after it */
 typedef struct post_head {
+    uint32_t    kind;               /* post_kind */
     uint32_t    topic;
     uint32_t    forget;             /* only that: see server_forget */
     uint64_t    version;
@@ -61,12 +51,21 @@ typedef struct post_head {
     size_t      deflated_size;      /* 0 if it is not compressed */
 } post_head;
 
+/* the head for every other kind, the data come after it. sequence: one more
+ * for each, so that a worker sees when it has missed one */
+typedef struct data_head {
+    uint32_t    kind;               /* post_kind */
+    uint32_t    sequence;
+} data_head;
+
 /* of the main thread */
 static nw_ws_svr *ws_svr;
+static uint32_t   data_sequence;
 
 /* of each worker thread */
 static __thread topic_slot *slots;
 static __thread json_writer reply_json;
+static __thread uint32_t    last_sequence;
 
 /*
  * The worker threads: the subscriptions.
@@ -156,8 +155,18 @@ static const char *error_text(int code)
     switch (code) {
     case ERR_INVALID_ARGUMENT:
         return "invalid argument";
+    case ERR_SERVICE_UNAVAILABLE:
+        return "service unavailable";
     case ERR_METHOD_NOT_FOUND:
         return "method not found";
+    case ERR_SERVICE_TIMEOUT:
+        return "service timeout";
+    case ERR_AUTH_REQUIRED:
+        return "authentication required";
+    case ERR_AUTH_FAILED:
+        return "authentication failed";
+    case ERR_SERVICE_BUSY:
+        return "service busy";
     case ERR_TOO_MANY:
         return "too many subscriptions";
     default:
@@ -165,8 +174,7 @@ static const char *error_text(int code)
     }
 }
 
-/* code 0: result, a text; else the error */
-static void reply(nw_ses *ses, const json_val *id, int code, const char *result)
+void client_reply(client_t *client, const uint64_t *id, int code, const char *result)
 {
     json_writer *json = &reply_json;
     json_writer_reset(json);
@@ -181,11 +189,14 @@ static void reply(nw_ses *ses, const json_val *id, int code, const char *result)
         json_end_obj(json);
         json_add_null(json, "result");
     }
-    json_add_val(json, "id", id);
+    if (id != NULL)
+        json_add_uint(json, "id", *id);
+    else
+        json_add_null(json, "id");
     json_end_obj(json);
     const char *text = json_writer_data(json, NULL);
     if (text != NULL)
-        nw_ws_send_text(ses, text);
+        nw_ws_send_text(client->ses, text);
 }
 
 /* market_id, levels, step */
@@ -263,10 +274,8 @@ static int check_topics(const client_t *client, topic_kind kind, const json_val 
  * after the reply, if there is one: so also to who is on the topic already,
  * and asks for it again. If there is none yet the main thread sees that the
  * topic is used now, and publishes it */
-static void do_subscribe(nw_ses *ses, const json_val *id, topic_kind kind, const json_val *params)
+static void do_subscribe(client_t *client, uint64_t id, topic_kind kind, const json_val *params)
 {
-    client_t *client = nw_ws_privdata(ses);
-    client->ses = ses;
     uint32_t added;
     int code = check_topics(client, kind, params, &added);
     if (code == 0 && client->count + added > settings.max_subscriptions)
@@ -274,17 +283,16 @@ static void do_subscribe(nw_ses *ses, const json_val *id, topic_kind kind, const
     uint32_t count = count_topics(kind, params);
     for (uint32_t i = 0; code == 0 && i < count; i++)
         code = enter_topic(client, read_topic(kind, params, i));
-    reply(ses, id, code, "success");
+    client_reply(client, &id, code, "success");
     for (uint32_t i = 0; code == 0 && i < count; i++) {
         const topic_slot *slot = &slots[read_topic(kind, params, i)];
         if (slot->full != NULL)
-            nw_ws_send_text(ses, slot->full);
+            nw_ws_send_text(client->ses, slot->full);
     }
 }
 
-static void do_unsubscribe(nw_ses *ses, const json_val *id, topic_kind kind, const json_val *params)
+static void do_unsubscribe(client_t *client, uint64_t id, topic_kind kind, const json_val *params)
 {
-    client_t *client = nw_ws_privdata(ses);
     uint32_t added;
     int code = check_topics(client, kind, params, &added);
     uint32_t count = count_topics(kind, params);
@@ -293,31 +301,74 @@ static void do_unsubscribe(nw_ses *ses, const json_val *id, topic_kind kind, con
         if (index >= 0)
             leave_topic(client, index);
     }
-    reply(ses, id, code, "success");
+    client_reply(client, &id, code, "success");
 }
 
-static void on_request(nw_ses *ses, const json_val *id, const char *method, const json_val *params)
+/* a channel of the user of the connection: nothing comes at once, as the
+ * client has what is there from HTTP */
+static void do_private_subscribe(client_t *client, uint64_t id, private_channel channel)
+{
+    int code = ERR_AUTH_REQUIRED;
+    if (client->user_id != 0)
+        code = private_enter(client, channel);
+    client_reply(client, &id, code, "success");
+}
+
+static void do_private_unsubscribe(client_t *client, uint64_t id, private_channel channel)
+{
+    private_leave(client, channel);
+    client_reply(client, &id, 0, "success");
+}
+
+/* params: the token */
+static void do_auth(client_t *client, uint64_t id, const json_val *params)
+{
+    const char *token;
+    int code = ERR_INVALID_ARGUMENT;
+    if (json_arr_get_str(params, 0, &token) == 0)
+        code = auth_start(client, id, token);
+    /* else the reply comes with the answer of the web site */
+    if (code != 0)
+        client_reply(client, &id, code, NULL);
+}
+
+static void on_request(client_t *client, uint64_t id, const char *method, const json_val *params)
 {
     if (strcmp(method, "server.ping") == 0)
-        reply(ses, id, 0, "pong");
+        client_reply(client, &id, 0, "pong");
+    else if (strcmp(method, "server.auth") == 0)
+        do_auth(client, id, params);
     else if (strcmp(method, "depth.subscribe") == 0)
-        do_subscribe(ses, id, TOPIC_DEPTH, params);
+        do_subscribe(client, id, TOPIC_DEPTH, params);
     else if (strcmp(method, "depth.unsubscribe") == 0)
-        do_unsubscribe(ses, id, TOPIC_DEPTH, params);
+        do_unsubscribe(client, id, TOPIC_DEPTH, params);
     else if (strcmp(method, "trades.subscribe") == 0)
-        do_subscribe(ses, id, TOPIC_TRADES, params);
+        do_subscribe(client, id, TOPIC_TRADES, params);
     else if (strcmp(method, "trades.unsubscribe") == 0)
-        do_unsubscribe(ses, id, TOPIC_TRADES, params);
+        do_unsubscribe(client, id, TOPIC_TRADES, params);
     else if (strcmp(method, "ticker.subscribe") == 0)
-        do_subscribe(ses, id, TOPIC_TICKER, params);
+        do_subscribe(client, id, TOPIC_TICKER, params);
     else if (strcmp(method, "ticker.unsubscribe") == 0)
-        do_unsubscribe(ses, id, TOPIC_TICKER, params);
+        do_unsubscribe(client, id, TOPIC_TICKER, params);
+    else if (strcmp(method, "balances.subscribe") == 0)
+        do_private_subscribe(client, id, PRIVATE_BALANCES);
+    else if (strcmp(method, "balances.unsubscribe") == 0)
+        do_private_unsubscribe(client, id, PRIVATE_BALANCES);
+    else if (strcmp(method, "orders.subscribe") == 0)
+        do_private_subscribe(client, id, PRIVATE_ORDERS);
+    else if (strcmp(method, "orders.unsubscribe") == 0)
+        do_private_unsubscribe(client, id, PRIVATE_ORDERS);
+    else if (strcmp(method, "mytrades.subscribe") == 0)
+        do_private_subscribe(client, id, PRIVATE_TRADES);
+    else if (strcmp(method, "mytrades.unsubscribe") == 0)
+        do_private_unsubscribe(client, id, PRIVATE_TRADES);
     else
-        reply(ses, id, ERR_METHOD_NOT_FOUND, NULL);
+        client_reply(client, &id, ERR_METHOD_NOT_FOUND, NULL);
 }
 
 static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
 {
+    client_t *client = nw_ws_privdata(ses);
     if (binary) {
         nw_ws_close(ses, NW_WS_CLOSE_UNSUPPORTED, "text only");
         return;
@@ -329,21 +380,29 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
         return;
     }
     /* id: an integer of 0 or more, given back in the reply */
-    const json_val *id = json_obj_get(root, "id");
+    uint64_t id;
     const char *method = json_get_str(json_obj_get(root, "method"));
     const json_val *params = json_obj_get(root, "params");
-    if (!json_is_uint(id))
-        reply(ses, NULL, ERR_INVALID_ARGUMENT, NULL);
+    if (json_obj_get_uint(root, "id", &id) < 0)
+        client_reply(client, NULL, ERR_INVALID_ARGUMENT, NULL);
     else if (method == NULL || !json_is_arr(params))
-        reply(ses, id, ERR_INVALID_ARGUMENT, NULL);
+        client_reply(client, &id, ERR_INVALID_ARGUMENT, NULL);
     else
-        on_request(ses, id, method, params);
+        on_request(client, id, method, params);
     json_free(root);
+}
+
+static void on_open(nw_ses *ses)
+{
+    client_t *client = nw_ws_privdata(ses);
+    client->ses = ses;
 }
 
 static void on_close(nw_ses *ses)
 {
     client_t *client = nw_ws_privdata(ses);
+    auth_cancel(client);
+    private_leave_all(client);
     while (client->count > 0)
         leave_topic(client, (int)client->count - 1);
 }
@@ -393,7 +452,7 @@ static void close_clients(topic_slot *slot)
         nw_ws_close(slot->clients[i]->ses, NW_WS_CLOSE_SERVER_ERROR, "messages lost, connect again");
 }
 
-static void on_hub_post(nw_ws_svr *svr, uint32_t index, const void *data, size_t size)
+static void on_topic_post(const void *data)
 {
     post_head head;
     memcpy(&head, data, sizeof(head));
@@ -432,12 +491,52 @@ static void on_hub_post(nw_ws_svr *svr, uint32_t index, const void *data, size_t
         send_full(slot);
 }
 
+static void on_data_post(const void *data, size_t size)
+{
+    data_head head;
+    memcpy(&head, data, sizeof(head));
+    data = (const char *)data + sizeof(head);
+    size -= sizeof(head);
+    if (head.sequence != last_sequence + 1)
+        private_on_lost();
+    last_sequence = head.sequence;
+    switch (head.kind) {
+    case POST_PRIVATE_MESSAGES:
+        private_on_messages(data, size);
+        break;
+    case POST_BALANCES_CHANGED:
+        private_on_changes(data, size);
+        break;
+    case POST_BALANCES_UNKNOWN:
+        private_on_unknown();
+        break;
+    }
+}
+
+static void on_hub_post(nw_ws_svr *svr, uint32_t index, const void *data, size_t size)
+{
+    uint32_t kind;
+    memcpy(&kind, data, sizeof(kind));
+    if (kind == POST_TOPIC)
+        on_topic_post(data);
+    else
+        on_data_post(data, size);
+}
+
 /*
  * The worker threads: start and stop.
  */
 
 static int on_thread_start(nw_ws_svr *svr, uint32_t index)
 {
+    if (auth_thread_start() < 0) {
+        log_error("worker %u can't be started: no HTTP client", index);
+        return -1;
+    }
+    if (private_thread_start() < 0) {
+        log_error("worker %u can't be started: no pool of the engine", index);
+        return -1;
+    }
     slots = calloc(topic_count(), sizeof(topic_slot));
     if (slots == NULL)
         return -1;
@@ -448,6 +547,8 @@ static int on_thread_start(nw_ws_svr *svr, uint32_t index)
 
 static void on_thread_stop(nw_ws_svr *svr, uint32_t index)
 {
+    auth_thread_stop();
+    private_thread_stop();
     if (slots == NULL)
         return;
     for (uint32_t i = 0; i < topic_count(); i++) {
@@ -512,6 +613,23 @@ void server_publish(const message_t *message)
     free(deflated);
 }
 
+void server_post(post_kind kind, const void *data, size_t size)
+{
+    data_sequence++;
+    data_head head = { .kind = kind, .sequence = data_sequence };
+    char *buf = malloc(sizeof(head) + size);
+    if (buf == NULL) {
+        log_error("no memory for a post of kind %d, %zu bytes", kind, size);
+        return;
+    }
+    memcpy(buf, &head, sizeof(head));
+    if (size > 0)
+        memcpy(buf + sizeof(head), data, size);
+    if (nw_hub_post(ws_svr->hub, buf, sizeof(head) + size) < 0)
+        log_error("a post of kind %d did not come to every worker thread: its queue is full", kind);
+    free(buf);
+}
+
 void server_forget(uint32_t topic)
 {
     post_head head;
@@ -525,6 +643,7 @@ int init_server(void)
 {
     nw_ws_svr_type type;
     memset(&type, 0, sizeof(type));
+    type.on_open = on_open;
     type.on_message = on_message;
     type.on_close = on_close;
     type.on_error_msg = on_error_msg;

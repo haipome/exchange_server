@@ -5,11 +5,12 @@
 
 CC      := gcc
 CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw -I../utils
-LDLIBS  := -lrdkafka -lz -lev -lpthread -lm
+LDLIBS  := -lrdkafka -lcurl -lz -lev -lpthread -lm
 
 SOURCE  := $(wildcard aw_*.c)
 OBJS    := $(SOURCE:.c=.o)
-LIBS    := ../utils/libutils.a ../asnw/libas_kafka.a ../asnw/libnwws.a ../asnw/libnwhttp.a ../asnw/libasnw.a
+LIBS    := ../utils/libutils.a ../asnw/libas_kafka.a ../asnw/libnwws.a ../asnw/libnwhttp.a \
+           ../asnw/libnwhttpclt.a ../asnw/libasnw.a
 TARGET  := accessws
 
 ifeq ($(SAN),1)
@@ -47,6 +48,9 @@ $(TARGET): $(OBJS) $(LIBS)
 
 ../asnw/libnwws.a: ../asnw/libnwhttp.a FORCE
 	$(MAKE) -C ../asnw ws $(DEPS_FLAGS)
+
+../asnw/libnwhttpclt.a: ../asnw/libnwws.a FORCE
+	$(MAKE) -C ../asnw httpclt $(DEPS_FLAGS)
 
 ../utils/libutils.a: ../asnw/libasnw.a FORCE
 	$(MAKE) -C ../utils $(DEPS_FLAGS)

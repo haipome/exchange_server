@@ -15,6 +15,7 @@ static uint32_t       count;
 static market_topics *markets;
 static uint32_t       market_count;
 static uint32_t       all_tickers;
+static uint32_t       first_private;
 
 /* of each topic, changed by the workers and read by the main thread: atomic */
 static uint32_t      *users;
@@ -68,7 +69,7 @@ int init_topic(const json_val *market_list)
     if (!json_is_arr(market_list))
         return -1;
     size_t market_total = json_arr_size(market_list);
-    size_t topic_total = 1;
+    size_t topic_total = 1 + PRIVATE_CHANNEL_COUNT;
     for (size_t i = 0; i < market_total; i++) {
         size_t steps = 1 + json_arr_size(json_obj_get(json_arr_get(market_list, i), "depth_steps"));
         topic_total += steps * settings.depth_levels_count + 2;
@@ -83,6 +84,9 @@ int init_topic(const json_val *market_list)
             return -1;
     }
     all_tickers = add_topic(TOPIC_TICKERS, 0);
+    first_private = count;
+    for (int i = 0; i < PRIVATE_CHANNEL_COUNT; i++)
+        add_topic(TOPIC_PRIVATE, 0);
     return 0;
 }
 
@@ -108,6 +112,11 @@ const topic_t *topic_at(uint32_t topic)
 uint32_t topic_tickers(void)
 {
     return all_tickers;
+}
+
+uint32_t topic_private(private_channel channel)
+{
+    return first_private + channel;
 }
 
 uint32_t topic_market_count(void)

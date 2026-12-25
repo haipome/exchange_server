@@ -1,17 +1,20 @@
 /*
- * accessws: market data to clients, over WebSocket, as it comes: the depth,
- * the trades and the tickers.
+ * accessws: to clients, over WebSocket, as it comes: the depth, the trades and
+ * the tickers of the markets, and to a user its own balances, orders and
+ * trades.
  *
  *     accessws <config.json>
  *
  * See doc/websocket_design.md. The main thread gets the data: the depth from
- * the matching engine (aw_depth.c), the trades from Kafka (aw_trades.c), the
- * tickers from the K-line reader (aw_ticker.c), and hands each message to the
- * worker threads, which have the connections (aw_server.c). What can be
- * subscribed to follows from the markets of the engine (aw_topic.c): the start
+ * the matching engine (aw_depth.c), the trades and orders from Kafka
+ * (aw_event.c), the tickers from the K-line reader (aw_ticker.c), and hands
+ * each message to the worker threads, which have the connections
+ * (aw_server.c), know whose they are (aw_auth.c), and get the balances
+ * (aw_private.c). What can be subscribed to follows from the markets of the engine (aw_topic.c): the start
  * waits for them.
  */
 
+# include <curl/curl.h>
 # include <signal.h>
 # include <stdio.h>
 # include <stdlib.h>
@@ -19,10 +22,11 @@
 
 # include "aw_config.h"
 # include "aw_depth.h"
+# include "aw_event.h"
+# include "aw_private.h"
 # include "aw_server.h"
 # include "aw_ticker.h"
 # include "aw_topic.h"
-# include "aw_trades.h"
 # include "nw_loop.h"
 # include "nw_timer.h"
 # include "ut_config.h"
@@ -63,8 +67,8 @@ static int start_all(const json_val *markets)
         log_fatal("the depth can't be started");
         return -1;
     }
-    if (init_trades() < 0) {
-        log_fatal("the consumer of the trades can't be made");
+    if (init_event() < 0) {
+        log_fatal("the consumer of Kafka can't be made");
         return -1;
     }
     if (init_ticker(reader_pool) < 0) {
@@ -180,6 +184,9 @@ int main(int argc, char *argv[])
     /* inside the network TCP's own check is enough */
     rpc_set_checksum(false);
 
+    /* before the worker threads: it is for one thread only */
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != 0)
+        return fail("libcurl can't be set up");
     nw_loop_init();
     log_vip("accessws starting: %u threads", settings.svr.thread_count);
     nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
@@ -199,11 +206,13 @@ int main(int argc, char *argv[])
     rpc_pool_release(engine_pool);
     rpc_pool_release(reader_pool);
     fini_ticker();
-    fini_trades();
+    fini_event();
     fini_depth();
     fini_server();
+    private_fini();
     fini_topic();
     free(market_list);
+    curl_global_cleanup();
     log_vip("accessws stopped");
     nw_log_release(nw_log_default);
     return exit_code;

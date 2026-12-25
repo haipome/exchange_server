@@ -85,6 +85,7 @@ class Engine:
         cfg["binlog_file_size"] = 4096          # small files: rotation is tested too
         cfg["depth_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
         cfg["depth_interval_ms"] = int(INTERVAL * 1000)
+        cfg["balance_notify_interval_ms"] = 0   # only depth on the notify port, but in its own test
         cfg["depth_max_orders"] = 100           # small: the cut of a side is tested too
         Engine.count += 1
         self.topics = {kind: f"me_test.{os.getpid()}.{Engine.count}.{kind}" for kind in ("orders", "trades", "balances")}
@@ -765,6 +766,68 @@ def check_messages(eng):
     check(any(b["u"] == 60 and b.get("bi") == 6000 for b in lines["balances"]), "the deposit of user 60, business id 6000")
 
 
+def test_balance_notify(binary):
+    """the balances that changed, on the notify port: frozen and unfrozen too,
+    each once in an interval, and none that did not"""
+    work = tempfile.mkdtemp(prefix="me_test_")
+    eng = Engine(binary, work)
+    eng.cfg["balance_notify_interval_ms"] = 100
+    eng.save()
+    eng.start()
+    c, n = Client("127.0.0.1", PORT), Client("127.0.0.1", NOTIFY_PORT)
+    load_ids(c)
+    btc, usdt, market = A["BTC"], A["USDT"], M["BTCUSDT"]
+
+    def told(seconds=0.35):
+        out, end = [], time.time() + seconds
+        while time.time() < end:
+            p = n.push(end - time.time())
+            if p and p[0] == CMD_BALANCE_NOTIFY:
+                out += p[1]
+        return sorted(out)
+
+    def expect(what, *changes):
+        got = told()
+        check(got == sorted(map(list, changes)), f"told after {what}: {got}")
+    told()
+    c.call(CMD_ASSET_UPDATE, 1, usdt, "deposit", 1, "100000")
+    c.call(CMD_ASSET_UPDATE, 2, btc, "deposit", 1, "10")
+    expect("two deposits", (1, usdt), (2, btc))
+    expect("nothing")
+    order = c.call(CMD_ORDER_PUT_LIMIT, 1, market, BID, "1", "20000")
+    expect("an order: frozen", (1, usdt))
+    c.call(CMD_ORDER_PUT_LIMIT, 2, market, ASK, "0.5", "20000")
+    expect("a trade", (1, usdt), (1, btc), (2, usdt), (2, btc))
+    c.call(CMD_ORDER_CANCEL, 1, market, order["id"])
+    expect("a cancel: unfrozen", (1, usdt))
+    try:
+        c.call(CMD_ORDER_PUT_LIMIT, 3, market, BID, "1", "20000")
+    except RpcError:
+        pass
+    expect("an order refused")
+    # many changes of few balances between two pushes: each once in a push
+    for i in range(300):
+        c.call(CMD_ASSET_UPDATE, 5, usdt, "deposit", 10 + i, "1")
+    got = told()
+    check(got and all(g == [5, usdt] for g in got) and len(got) < 100, f"300 deposits: told {len(got)} times")
+    # a balance that is gone, all of it
+    c.call(CMD_ASSET_UPDATE, 5, usdt, "withdraw", 1, "-300")
+    expect("a balance that is empty now", (5, usdt))
+    # many users: every one of them is told, once
+    got = []
+    for user in range(1000, 3500):
+        c.call(CMD_ASSET_UPDATE, user, usdt, "deposit", 1, "1")
+        if user % 100 == 0:
+            got += told(0.01)           # it sends the heartbeats too
+    got += told()
+    check(sorted(got) == [[user, usdt] for user in range(1000, 3500)], f"{len(got)} balances told, not 2500")
+    for x in (c, n):
+        x.close()
+    eng.stop()
+    eng.drop_topics()
+    shutil.rmtree(work)
+
+
 def test_bad_writer_group(binary):
     """a writer group name past 11 characters: the engine refuses to start"""
     work = tempfile.mkdtemp(prefix="me_test_bad_")
@@ -810,6 +873,7 @@ def main():
     work = tempfile.mkdtemp(prefix="me_test_")
     test_bad_writer_group(binary)
     test_bad_depth_steps(binary)
+    test_balance_notify(binary)
     test_kafka_queue_limit(binary)
     eng = Engine(binary, work)
     next(m for m in eng.markets if m["name"] == "ETHUSDT")["depth_steps"] = ["0.05", "2", "50"]

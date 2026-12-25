@@ -17,7 +17,7 @@ aw_settings settings;
 /*
  *     "kafka": {
  *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",     required
- *         "topic": "trades"
+ *         "topics": { "orders": "orders", "trades": "trades" }
  *     }
  */
 static int read_kafka(const json_val *root)
@@ -28,7 +28,13 @@ static int read_kafka(const json_val *root)
         return -1;
     }
     ERR_RET_LN(read_cfg_str(node, "brokers", &settings.kafka_brokers, true, NULL));
-    ERR_RET_LN(read_cfg_str(node, "topic", &settings.kafka_topic, false, "trades"));
+    const json_val *topics = json_obj_get(node, "topics");
+    if (topics != NULL && !json_is_obj(topics)) {
+        fprintf(stderr, "config: kafka.topics: an object\n");
+        return -1;
+    }
+    ERR_RET_LN(read_cfg_str(topics, "orders", &settings.topic_orders, false, "orders"));
+    ERR_RET_LN(read_cfg_str(topics, "trades", &settings.topic_trades, false, "trades"));
     return 0;
 }
 
@@ -72,6 +78,9 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(load_cfg_rpc_clt(root, "depth_notify", &settings.depth_notify));
     ERR_RET_LN(load_cfg_rpc_pool(root, "klinereader", &settings.klinereader));
     ERR_RET_LN(read_kafka(root));
+    ERR_RET_LN(read_cfg_str(root, "auth_url", &settings.auth_url, false, NULL));
+    ERR_RET_LN(read_cfg_real(root, "auth_timeout", &settings.auth_timeout, false, 5));
+    ERR_RET_LN(read_cfg_uint32(root, "auth_connections", &settings.auth_connections, false, 32));
     ERR_RET_LN(read_depth_levels(root));
     ERR_RET_LN(read_cfg_real(root, "trades_interval", &settings.trades_interval, false, 0.1));
     ERR_RET_LN(read_cfg_real(root, "ticker_interval", &settings.ticker_interval, false, 1));
@@ -88,6 +97,14 @@ static int check_settings(void)
     }
     if (settings.trades_interval <= 0 || settings.ticker_interval <= 0) {
         fprintf(stderr, "config: trades_interval and ticker_interval: more than 0\n");
+        return -1;
+    }
+    if (settings.auth_connections == 0) {
+        fprintf(stderr, "config: auth_connections: at least 1\n");
+        return -1;
+    }
+    if (settings.auth_timeout <= 0) {
+        fprintf(stderr, "config: auth_timeout: more than 0\n");
         return -1;
     }
     if (settings.max_subscriptions == 0) {

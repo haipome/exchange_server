@@ -19,7 +19,16 @@ typedef enum topic_kind {
     TOPIC_TRADES,                   /* of a market */
     TOPIC_TICKER,                   /* of a market */
     TOPIC_TICKERS,                  /* of all markets */
+    TOPIC_PRIVATE,                  /* of a user: one for each channel, only to count who uses it */
 } topic_kind;
+
+/* what a user can have of its own, see aw_private.h */
+typedef enum private_channel {
+    PRIVATE_BALANCES,
+    PRIVATE_ORDERS,
+    PRIVATE_TRADES,
+    PRIVATE_CHANNEL_COUNT,
+} private_channel;
 
 typedef struct topic_t {
     topic_kind  kind;
@@ -49,6 +58,7 @@ const topic_t *topic_at(uint32_t topic);
 /* TOPIC_NONE if there is no such market, or number of levels, or step */
 uint32_t topic_find_depth(uint32_t market_id, uint32_t levels, const char *step);
 uint32_t topic_tickers(void);
+uint32_t topic_private(private_channel channel);
 
 uint32_t topic_market_count(void);
 const market_topics *topic_market_at(uint32_t index);

@@ -13,6 +13,9 @@
  * SCAN_INTERVAL, and asked for at once. One that has lost the last is
  * forgotten.
  *
+ * The same port says whose balances have changed: that is passed on
+ * (aw_private.c).
+ *
  * All of it runs on the main thread.
  */
 
@@ -22,6 +25,7 @@
 
 # include "aw_config.h"
 # include "aw_depth.h"
+# include "aw_private.h"
 # include "aw_server.h"
 # include "aw_topic.h"
 # include "nw_timer.h"
@@ -367,12 +371,33 @@ static void ask_market(const market_topics *market)
     }
 }
 
-/* [[market_id, version, time], ...] */
-static void on_notify(nw_ses *ses, rpc_pkg *pkg)
+/* list: [[user_id, asset_id], ...] */
+static void on_balances_notified(const json_val *list)
 {
-    if (pkg->command != CMD_DEPTH_NOTIFY)
+    size_t count = json_arr_size(list);
+    changed_balance *changes = malloc(count * sizeof(changed_balance) + 1);
+    if (changes == NULL) {
+        log_error("no memory for %zu changed balances", count);
         return;
-    json_val *list = json_parse(pkg->body, pkg->body_size, 0, NULL);
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < count; i++) {
+        const json_val *item = json_arr_get(list, i);
+        uint64_t user_id;
+        uint64_t asset_id;
+        if (json_arr_get_uint(item, 0, &user_id) < 0 || json_arr_get_uint(item, 1, &asset_id) < 0)
+            continue;
+        changes[n].user_id = (uint32_t)user_id;
+        changes[n].asset_id = (uint32_t)asset_id;
+        n++;
+    }
+    private_balances_changed(changes, n);
+    free(changes);
+}
+
+/* list: [[market_id, version, time], ...] */
+static void on_depth_notified(const json_val *list)
+{
     for (size_t i = 0; i < json_arr_size(list); i++) {
         uint64_t market_id;
         if (json_arr_get_uint(json_arr_get(list, i), 0, &market_id) < 0)
@@ -380,6 +405,19 @@ static void on_notify(nw_ses *ses, rpc_pkg *pkg)
         const market_topics *market = topic_find_market((uint32_t)market_id);
         if (market != NULL)
             ask_market(market);
+    }
+}
+
+static void on_notify(nw_ses *ses, rpc_pkg *pkg)
+{
+    json_val *list = json_parse(pkg->body, pkg->body_size, 0, NULL);
+    switch (pkg->command) {
+    case CMD_DEPTH_NOTIFY:
+        on_depth_notified(list);
+        break;
+    case CMD_BALANCE_NOTIFY:
+        on_balances_notified(list);
+        break;
     }
     json_free(list);
 }
@@ -392,6 +430,7 @@ static void on_notify_connect(nw_ses *ses, bool result)
     log_info("%s: connected to %s", rpc_clt_of(ses)->name, nw_sock_human_addr(&ses->peer_addr));
     for (uint32_t i = 0; i < topic_market_count(); i++)
         ask_market(topic_market_at(i));
+    private_balances_unknown();
     on_notify_connected();
 }
 

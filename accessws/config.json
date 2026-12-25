@@ -35,8 +35,14 @@
     },
     "kafka": {
         "brokers": "127.0.0.1:9092",
-        "topic": "trades"
+        "topics": {
+            "orders": "orders",
+            "trades": "trades"
+        }
     },
+    "auth_url": "http://127.0.0.1:8000/internal/user/auth",
+    "auth_timeout": 5,
+    "auth_connections": 32,
     "depth_levels": [10, 20, 50],
     "trades_interval": 0.1,
     "ticker_interval": 1,

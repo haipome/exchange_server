@@ -4,8 +4,9 @@ reader, accesshttp and accessws, all of them real.
     python3 ws_test.py <matchengine> <klinewriter> <klinereader> <accesshttp> <accessws> <me_bench>
 
 Clients come and go under load, build the depth from the updates, and gather
-the trades and the tickers. In the end each has to have what the engine, Kafka
-and the K-line reader have. Needs a Kafka (as me_test.py), redis-server, and
+the trades and the tickers, and those of a user its balances, orders and
+trades. In the end each has to have what the engine, Kafka and the K-line reader
+have. The web site that checks tokens is made up here. Needs a Kafka (as me_test.py), redis-server, and
 the Python packages websockets, redis and confluent_kafka.
 """
 import json
@@ -19,6 +20,7 @@ import tempfile
 import threading
 import time
 from decimal import Decimal as D
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
@@ -29,10 +31,38 @@ import kline_test as K
 from history_test import Program, make_topics, wait_for
 from me_client import ASK, BID
 
-WS_PORT = 17581
+WS_PORT, SITE_PORT = 17581, 17582
 LEVELS = (5, 10, 20)    # depth_levels: fewer than the shipped, so that levels go in and out
-ERR_ARGUMENT, ERR_NO_METHOD, ERR_TOO_MANY = 1, 4, 9
+ERR_ARGUMENT, ERR_UNAVAILABLE, ERR_NO_METHOD, ERR_TIMEOUT = 1, 3, 4, 5
+ERR_AUTH_REQUIRED, ERR_AUTH_FAILED, ERR_BUSY, ERR_TOO_MANY = 6, 7, 8, 9
+AUTH_TIMEOUT = 1
 check = T.check
+
+
+class Site(BaseHTTPRequestHandler):
+    """the web site: the token "user 7" is of user 7"""
+    protocol_version = "HTTP/1.1"
+    asked = []
+
+    def do_GET(self):
+        token = self.headers["Authorization"]
+        self.asked.append((self.path, token))
+        body = {"code": 1, "message": "no such token", "data": {}}
+        if token.startswith("user "):
+            body = {"code": 0, "message": "", "data": {"user_id": int(token[5:])}}
+        if token.startswith("slow"):
+            time.sleep(AUTH_TIMEOUT + 1)
+        text = b"<html>" if token == "junk" else json.dumps(body).encode()
+        try:
+            self.send_response(500 if token == "junk" else 200)
+            self.send_header("Content-Length", str(len(text)))
+            self.end_headers()
+            self.wfile.write(text)
+        except OSError:
+            pass            # it did not wait
+
+    def log_message(self, *args):
+        pass
 
 
 class Client(threading.Thread):
@@ -43,6 +73,7 @@ class Client(threading.Thread):
         self.id, self.replies, self.wrong = 0, {}, []
         self.depth, self.fulls, self.updates = {}, {}, 0    # (market, levels, step) -> [version, asks, bids]
         self.trades, self.tickers = {}, {}
+        self.balances, self.orders, self.own_trades = {}, [], []
         self.closed = None
         self.start()
 
@@ -61,6 +92,12 @@ class Client(threading.Thread):
             self.on_depth(*m["params"])
         elif m["method"] == "trades.update":
             self.trades.setdefault(m["params"][0], []).extend(m["params"][1])
+        elif m["method"] == "balances.update":
+            self.balances.update({b["asset"]: b for b in m["params"]})
+        elif m["method"] == "orders.update":
+            self.orders += m["params"]
+        elif m["method"] == "mytrades.update":
+            self.own_trades += m["params"]
         else:
             self.tickers.update({t["market_id"]: t for t in m["params"][0]})
 
@@ -97,6 +134,98 @@ class Client(threading.Thread):
 
     def subscribe(self, method, *params):
         check(self.call(method + ".subscribe", *params) == "success", f"{method} {params}")
+
+
+class UserClient(Client):
+    """a client of a user, on all it can have"""
+    def __init__(self, user):
+        super().__init__()
+        self.user = user
+        check(self.call("server.auth", f"user {user}") == "success", f"auth of user {user}")
+        for method in ("balances", "orders", "mytrades"):
+            self.subscribe(method)
+
+
+def same_user(h, messages, client, since):
+    """what a client of a user has got, against the engine and what is in Kafka. since: the events that came before it was there"""
+    user = client.user
+
+    def same():
+        real = h.call("asset.query", user)[1]
+        return all(client.balances.get(name) == {"asset_id": b["id"], "asset": name, "available": b["available"],
+                                                 "frozen": b["frozen"]} for name, b in real.items() if name in ("BTC", "USDT"))
+    wait_for(f"the balances of user {user}", same, 5)
+    want = [m for _, m in messages["orders"] if m["u"] == user][since["orders"].get(user, 0):]
+    got = [(o["id"], o["market_id"], o["type"], o["side"], o["ctime"], o["mtime"], o["price"], o["amount"], o["filled_stock"],
+            o["filled_money"], o["money_fee"], o["stock_fee"], o["source"]) for o in client.orders]
+    check(sorted(got) == sorted((m["i"], m["mi"], m["tp"], m["s"], m["ct"], m["mt"], m["p"], m["q"], m["fs"], m["fm"], m["mf"],
+                                 m["sf"], m["src"]) for m in want), f"user {user}: {len(got)} orders, {len(want)} in Kafka")
+    lefts = {m["i"]: D(m["l"]) for m in want}
+    check(all(o["finish"] == (1 if lefts[o["id"]] == 0 else 2) for o in client.orders if o["type"] == 1), "how the orders ended")
+    want = []
+    for m in [m for _, m in messages["trades"] if user in (m["au"], m["bu"])]:
+        for side, own in ((ASK, "a"), (BID, "b")):
+            if m[own + "u"] == user:
+                want.append((m["i"], m["t"], m["mi"], side, 2 if m["ts"] == side else 1, m[own + "o"], m["p"], m["q"], m["mn"],
+                             m[own + "f"], m[own + "fi"]))
+    want = sorted(want)[since["trades"].get(user, 0):]
+    got = sorted((t["id"], t["time"], t["market_id"], t["side"], t["role"], t["order_id"], t["price"], t["amount"], t["money"],
+                  t["fee"], t["fee_asset_id"]) for t in client.own_trades)
+    check(got == want, f"user {user}: {len(got)} trades, {len(want)} in Kafka")
+    return len(client.orders), len(got)
+
+
+def count_events(eng):
+    """how many events each user has"""
+    out, messages = {"orders": {}, "trades": {}}, eng.messages()
+    for _, m in messages["orders"]:
+        out["orders"][m["u"]] = out["orders"].get(m["u"], 0) + 1
+    for _, m in messages["trades"]:
+        for user in (m["au"], m["bu"]):
+            out["trades"][user] = out["trades"].get(user, 0) + 1
+    return out
+
+
+def test_auth(h, A):
+    c = Client()
+    for method in ("balances", "orders", "mytrades"):
+        check(c.call(f"{method}.subscribe") == ERR_AUTH_REQUIRED, f"{method} of nobody")
+        check(c.call(f"{method}.unsubscribe") == "success", f"off {method}")
+    for token, code in (("wrong", ERR_AUTH_FAILED), ("junk", ERR_UNAVAILABLE), ("user 0", ERR_UNAVAILABLE),
+                        ("user 99999999999", ERR_UNAVAILABLE), ("a\r\nX: b", ERR_ARGUMENT), ("", ERR_ARGUMENT), (5, ERR_ARGUMENT)):
+        check(c.call("server.auth", token) == code, f"the token {token!r}")
+    check(c.call("orders.subscribe") == ERR_AUTH_REQUIRED, "after tokens that are not good")
+    check(Site.asked[0] == ("/auth?a=1", "wrong"), f"the site was asked {Site.asked[0]}")
+    # a site that does not answer: others go on, and one at a time for a connection
+    c.ws.send(json.dumps({"id": 901, "method": "server.auth", "params": ["slow"]}))
+    check(c.call("server.auth", "user 1") == ERR_BUSY, "two at a time")
+    check(c.call("server.ping") == "pong", "a ping meanwhile")
+    wait_for("the timeout", lambda: c.replies.get(901), 4)
+    check(c.replies[901]["error"]["code"] == ERR_TIMEOUT, f"a slow site: {c.replies[901]}")
+    # gone before the answer
+    gone = Client()
+    gone.ws.send(json.dumps({"id": 1, "method": "server.auth", "params": ["slow"]}))
+    gone.ws.close()
+
+    # a deposit comes to the user, and to all of its connections, and to no other
+    one, two, other = UserClient(7001), UserClient(7001), UserClient(7002)
+    h.call("asset.update", 7001, A["USDT"], "deposit", 1, "5.5")
+    want = {"USDT": {"asset_id": A["USDT"], "asset": "USDT", "available": "5.50000000", "frozen": "0.00000000"}}
+    wait_for("the deposit", lambda: one.balances == want and two.balances == want, 3)
+    check(one.balances == want and two.balances == want, f"the deposit: {one.balances}, {two.balances}")
+    # the connection is another user's now: nothing of the first comes any more
+    check(one.call("server.auth", "user 7002") == "success", "another user")
+    h.call("asset.update", 7001, A["USDT"], "deposit", 2, "1")
+    one.subscribe("balances")
+    two.call("balances.unsubscribe")
+    h.call("asset.update", 7002, A["USDT"], "deposit", 1, "2")
+    wait_for("the deposit of the other", lambda: other.balances and one.balances["USDT"]["available"] == "2.00000000", 3)
+    h.call("asset.update", 7001, A["USDT"], "deposit", 3, "1")
+    time.sleep(0.6)
+    check(one.balances["USDT"]["available"] == other.balances["USDT"]["available"] == "2.00000000", "what is another user's")
+    check(two.balances["USDT"]["available"] in ("5.50000000", "6.50000000"), f"after the end: {two.balances}")
+    for client in (c, one, two, other):
+        client.ws.close()
 
 
 def same_depth(h, client, key):
@@ -156,6 +285,10 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     first.subscribe("trades", btc)
     first.subscribe("ticker")
     wait_for("the consumer of the trades", lambda: trades_flow(h, first, btc), 20)
+    eng.wait_output()
+    time.sleep(0.5)
+    since = count_events(eng)
+    users = [UserClient(user) for user in (1, 2, 3, 50, 50, 299)]
     load = bench(bench_bin, 8)
     for n in range(24):
         c = Client(compress=n % 3 != 0)
@@ -191,7 +324,8 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     check(updates > 1000, f"only {updates} updates")
 
     # every trade, once, in order
-    want = [m for _, m in eng.messages()["trades"] if m["mi"] == btc and m["i"] >= first.trades[btc][0]["id"]]
+    messages = eng.messages()
+    want = [m for _, m in messages["trades"] if m["mi"] == btc and m["i"] >= first.trades[btc][0]["id"]]
     want.sort(key=lambda m: m["i"])
     got = [(t["id"], t["time"], t["side"], t["price"], t["amount"]) for t in first.trades[btc]]
     check(got == [(m["i"], m["t"], m["ts"], m["p"], m["q"]) for m in want], f"{len(got)} trades, {len(want)} in Kafka")
@@ -205,6 +339,9 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     real = K.numbers(h.call("kline.query", btc, "1M", 0, 1)[1]["bars"][-1])
     check(bar[:6] + bar[7:] == real[:6] + real[7:], f"the bar of a client {bar}, not {real}")
     wait_for("the tickers", lambda: first.tickers == {t["market_id"]: t for t in h.call("kline.tickers")[1]}, 5)
+    counts = [same_user(h, messages, user, since) for user in users]
+    check(all(orders > 5 and trades > 5 for orders, trades in counts), f"too few orders and trades: {counts}")
+
     # some markets by one request: those, and no other
     some = Client()
     some.subscribe("ticker", btc, eth)
@@ -214,7 +351,7 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     print(f"{updates} updates of the depth, {len(got)} trades")
     for c in clients[4:] + leavers:
         c.ws.close()
-    return first, clients[:4]
+    return first, clients[:4], users, since
 
 
 def trades_flow(h, client, market):
@@ -246,7 +383,7 @@ def test_forget(h, btc):
     c.ws.close()
 
 
-def test_restart(h, eng, clients, bench_bin):
+def test_restart(h, eng, clients, users, since, bench_bin):
     """the engine killed and started again: the clients notice nothing but a pause"""
     eng.wait_output()
     eng.proc.kill()
@@ -260,6 +397,11 @@ def test_restart(h, eng, clients, bench_bin):
         for key in c.depth:
             same_depth(h, c, key)
         check(not c.wrong and not c.closed, f"after the restart of the engine: {c.wrong[:2]}, {c.closed}")
+    eng.wait_output()
+    messages = eng.messages()
+    for user in users:
+        check(not user.closed, "a user is closed")
+        same_user(h, messages, user, since)
 
 
 def test_slow(ws, bench_bin, btc, steps, others):
@@ -288,6 +430,7 @@ def main():
     eng.markets[0]["depth_steps"] = steps = ["0.1", "0.5", "1", "10", "100"]
     steps = ["0"] + steps
     eng.cfg["depth_max_orders"] = 1000
+    eng.cfg["balance_notify_interval_ms"] = 200
     eng.cfg["binlog_file_size"] = 1 << 26
     eng.save()
     A = {a["name"]: a["id"] for a in json.load(open(os.path.join(work, "assets.json")))}
@@ -307,11 +450,15 @@ def main():
         cfg["matchengine"].update(addr=f"tcp@127.0.0.1:{T.PORT}", reconnect_timeout=0.2)
         cfg["depth_notify"].update(addr=f"tcp@127.0.0.1:{T.NOTIFY_PORT}", reconnect_timeout=0.2)
         cfg["klinereader"]["addr"] = f"tcp@127.0.0.1:{K.READER_PORT}"
-        cfg["kafka"].update(brokers=T.KAFKA, topic=eng.topics["trades"])
+        cfg["kafka"].update(brokers=T.KAFKA, topics={"trades": eng.topics["trades"], "orders": eng.topics["orders"]})
+        cfg["auth_url"], cfg["auth_timeout"] = f"http://127.0.0.1:{SITE_PORT}/auth?a=1", AUTH_TIMEOUT
         cfg["depth_levels"], cfg["ticker_interval"], cfg["max_subscriptions"] = list(LEVELS), 0.3, 5
     kw, kr, ws = Program(kw_bin, work, kw_cfg), Program(kr_bin, work, kr_cfg), Program(ws_bin, work, ws_cfg)
     server = access = None
     try:
+        site = ThreadingHTTPServer(("127.0.0.1", SITE_PORT), Site)
+        site.daemon_threads = True
+        threading.Thread(target=site.serve_forever, daemon=True).start()
         make_topics(eng.topics.values())
         server = K.Redis(work)
         for program in (kw, kr, ws):        # before the engine: accessws waits for it
@@ -335,9 +482,10 @@ def main():
                 return False
         wait_for("accessws", listening)
         test_requests(h, btc, eth, steps)
-        first, clients = test_load(h, eng, bench_bin, btc, eth, steps, rnd)
+        test_auth(h, A)
+        first, clients, users, since = test_load(h, eng, bench_bin, btc, eth, steps, rnd)
         test_forget(h, btc)
-        test_restart(h, eng, clients, bench_bin)
+        test_restart(h, eng, clients, users, since, bench_bin)
         test_slow(ws, bench_bin, btc, steps, clients)
         check(not first.closed, "the client of the trades is closed")
         for program in (ws, kr, kw, access, eng):

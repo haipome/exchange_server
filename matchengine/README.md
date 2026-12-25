@@ -92,10 +92,11 @@ The command is the `command` number of the rpc header, so the request body holds
 
 ## Depth notification
 
-The depth notification port (`depth_notify`, 7318 in the shipped config.json) uses the same rpc protocol. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
+The depth notification port (`depth_notify`, 7318 in the shipped config.json) uses the same rpc protocol. It also tells which balances have changed. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
 
 - When a market's depth snapshot updates, the matching engine sends a push packet: command 208, type push (2), body `[[market_id, version, time], ...]`. One packet can cover several markets. Markets whose order book has not changed get no notification.
 - On a notification, call `order.depth` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, the next snapshot already exists; wait for the next notification.
+- Every `balance_notify_interval_ms` (default 1000, 0 for never), if any balance has changed since: a push packet of command 209, body `[[user_id, asset_id], ...]`, 2000 at most in one packet, so there may be several. Changes that only freeze or unfreeze count too; those of the system user do not. Ask `asset.query` for what they are. A balance may be told of twice; one that has changed is never left out, but on a connection that was not there.
 - A connection that cannot keep up (pending data above `buf_limit` × `max_pkg_size` bytes) is closed. After you connect or reconnect, first query all markets you care about, then update from notifications.
 
 ## Reply and output fields
