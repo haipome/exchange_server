@@ -145,6 +145,62 @@ int load_cfg_rpc_pool(const json_val *root, const char *key, rpc_pool_cfg *cfg);
  */
 int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg);
 
+/*
+ * Kafka, for a producer or a consumer of the topics of the engine.
+ *
+ *     "kafka": {
+ *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",                 required
+ *         "group": "historywriter",                                 consumers only
+ *         "topics": { "orders": "orders", "trades": "trades", "balances": "balances" },
+ *         "config": { "compression.type": "lz4", ... }              more of librdkafka
+ *     }
+ *
+ * The topics are as shown if they are not given.
+ */
+typedef struct kafka_cfg {
+    char        *brokers;
+    char        *group;             /* NULL if there is none */
+    char        *topic_orders;
+    char        *topic_trades;
+    char        *topic_balances;
+    const char **config;            /* properties of librdkafka: name, value, ... NULL */
+} kafka_cfg;
+
+int load_cfg_kafka(const json_val *root, const char *key, kafka_cfg *cfg);
+/* a property of the program's own, if the file does not have it. -1 without
+ * memory */
+int kafka_cfg_default(kafka_cfg *cfg, const char *name, const char *value);
+
+/*
+ * MySQL and Redis, for as_mysql_create and as_redis_create. The callbacks of
+ * cfg are left as they are.
+ *
+ *     "mysql": {
+ *         "host": "10.0.0.1",                                       required
+ *         "port": 3306,
+ *         "user": "history", "password": "",                        user required
+ *         "database": "history",                                    required
+ *         "pool_size": 4, "max_waiting": 10000,
+ *         "timeout": 10
+ *     }
+ *
+ *     "redis": {
+ *         "host": "10.0.0.1",                                       required
+ *         "port": 6379,
+ *         "user": "...", "password": "...",                         none by default
+ *         "db": 0,
+ *         "pool_size": 2, "max_pending": 100000,
+ *         "timeout": 5
+ *     }
+ *
+ * They are there only if the headers of their client libraries were when utils
+ * was built: a program that uses neither needs none of them.
+ */
+struct as_mysql_cfg;
+struct as_redis_cfg;
+int load_cfg_mysql(const json_val *root, const char *key, struct as_mysql_cfg *cfg);
+int load_cfg_redis(const json_val *root, const char *key, struct as_redis_cfg *cfg);
+
 /* the binds of a server: "bind" in node, a string or an array of them */
 int read_cfg_binds(const json_val *node, const char *key, uint32_t *count, nw_svr_bind **binds);
 /* the addresses of a client, all of one socket type */

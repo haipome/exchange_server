@@ -42,7 +42,7 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 | `svr` | As the engine's; `thread_count` at least 1 |
 | `redis.host`, `port`, `password`, `db` | A replica, or the primary |
 | `redis.pool_size` | Connections of each thread, default 2 |
-| `redis.max_pending` | Queries of a thread that may wait, default 10000: more are refused |
-| `redis.timeout` | Seconds a query may take, default 2: less than its caller waits |
+| `redis.max_pending` | Queries of a thread that may wait, default 100000: more are refused |
+| `redis.timeout` | Seconds a query may take, default 5: set it to less than its caller waits, 2 say |
 
 The test is that of [`klinewriter`](../klinewriter/README.md).

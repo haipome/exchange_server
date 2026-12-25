@@ -54,7 +54,7 @@ static void on_status(nw_ses *ses, int argc, char *argv[])
     nw_cli_printf(ses, "output queue: %zu of %u bytes used\n", message_queue_used(), settings.message_queue);
     message_counts counts;
     message_stats(&counts);
-    if (settings.kafka.enable) {
+    if (settings.kafka_enable) {
         nw_cli_printf(ses, "kafka: %u messages (%"PRIu64" bytes) with the producer, %"PRIu64" lost%s\n",
                 counts.pending, counts.pending_bytes, counts.lost,
                 message_broken() ? ", BROKEN: changes are refused, restart" : "");

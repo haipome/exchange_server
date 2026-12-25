@@ -15,6 +15,16 @@
 # include "ut_config.h"
 # include "ut_misc.h"
 
+/* see load_cfg_mysql in ut_config.h */
+# if __has_include(<mysql.h>)
+# include "as_mysql.h"
+# define HAS_MYSQL
+# endif
+# if __has_include(<hiredis/hiredis.h>)
+# include "as_redis.h"
+# define HAS_REDIS
+# endif
+
 /* the section being read, "svr" say, for the messages: set by the
  * load_cfg_* functions while they read one */
 static __thread const char *in_section;
@@ -581,3 +591,141 @@ int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg)
 bad:
     return leave(-1);
 }
+
+/*
+ * Kafka, MySQL, Redis.
+ */
+
+static int read_kafka_topics(const json_val *node, kafka_cfg *cfg)
+{
+    const json_val *topics = json_obj_get(node, "topics");
+    if (topics != NULL && !json_is_obj(topics))
+        return fail("topics: an object");
+    ERR_RET_LN(read_cfg_str(topics, "orders", &cfg->topic_orders, false, "orders"));
+    ERR_RET_LN(read_cfg_str(topics, "trades", &cfg->topic_trades, false, "trades"));
+    ERR_RET_LN(read_cfg_str(topics, "balances", &cfg->topic_balances, false, "balances"));
+    return 0;
+}
+
+static size_t count_properties(const kafka_cfg *cfg)
+{
+    size_t count = 0;
+    while (cfg->config[count * 2] != NULL)
+        count++;
+    return count;
+}
+
+/* one more at the end */
+static int add_property(kafka_cfg *cfg, const char *name, const char *value)
+{
+    size_t count = count_properties(cfg);
+    const char **config = realloc(cfg->config, (count * 2 + 3) * sizeof(char *));
+    if (config == NULL)
+        return -1;
+    cfg->config = config;
+    char *own_name = strdup(name);
+    char *own_value = strdup(value);
+    if (own_name == NULL || own_value == NULL) {
+        free(own_name);
+        free(own_value);
+        return -1;
+    }
+    config[count * 2] = own_name;
+    config[count * 2 + 1] = own_value;
+    config[count * 2 + 2] = NULL;
+    return 0;
+}
+
+static int read_kafka_config(const json_val *node, kafka_cfg *cfg)
+{
+    cfg->config = calloc(1, sizeof(char *));
+    if (cfg->config == NULL)
+        return -1;
+    const json_val *config = json_obj_get(node, "config");
+    if (config == NULL)
+        return 0;
+    if (!json_is_obj(config))
+        return fail("config: an object");
+    for (size_t i = 0; i < json_obj_size(config); i++) {
+        const char *name = json_obj_key(config, i);
+        const char *value = json_get_str(json_obj_val(config, i));
+        if (value == NULL)
+            return fail("config.%s: a string", name);
+        if (add_property(cfg, name, value) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+int load_cfg_kafka(const json_val *root, const char *key, kafka_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    in_section = key;
+    ERR_GOTO(read_cfg_str(node, "brokers", &cfg->brokers, true, NULL), bad);
+    ERR_GOTO(read_cfg_str(node, "group", &cfg->group, false, NULL), bad);
+    ERR_GOTO(read_kafka_topics(node, cfg), bad);
+    ERR_GOTO(read_kafka_config(node, cfg), bad);
+    return leave(0);
+
+bad:
+    return leave(-1);
+}
+
+int kafka_cfg_default(kafka_cfg *cfg, const char *name, const char *value)
+{
+    for (size_t i = 0; cfg->config[i] != NULL; i += 2) {
+        if (strcmp(cfg->config[i], name) == 0)
+            return 0;
+    }
+    return add_property(cfg, name, value);
+}
+
+# ifdef HAS_MYSQL
+
+int load_cfg_mysql(const json_val *root, const char *key, struct as_mysql_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    in_section = key;
+    ERR_GOTO(read_cfg_str(node, "host", (char **)&cfg->host, true, NULL), bad);
+    ERR_GOTO(read_cfg_uint32(node, "port", &cfg->port, false, 3306), bad);
+    ERR_GOTO(read_cfg_str(node, "user", (char **)&cfg->user, true, NULL), bad);
+    ERR_GOTO(read_cfg_str(node, "password", (char **)&cfg->password, false, ""), bad);
+    ERR_GOTO(read_cfg_str(node, "database", (char **)&cfg->database, true, NULL), bad);
+    ERR_GOTO(read_cfg_uint32(node, "pool_size", &cfg->size, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "max_waiting", &cfg->max_waiting, false, 0), bad);
+    ERR_GOTO(read_cfg_real(node, "timeout", &cfg->timeout, false, 0), bad);
+    return leave(0);
+
+bad:
+    return leave(-1);
+}
+
+# endif
+
+# ifdef HAS_REDIS
+
+int load_cfg_redis(const json_val *root, const char *key, struct as_redis_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    in_section = key;
+    ERR_GOTO(read_cfg_str(node, "host", (char **)&cfg->host, true, NULL), bad);
+    ERR_GOTO(read_cfg_int(node, "port", &cfg->port, false, 6379), bad);
+    ERR_GOTO(read_cfg_str(node, "user", (char **)&cfg->user, false, NULL), bad);
+    ERR_GOTO(read_cfg_str(node, "password", (char **)&cfg->password, false, NULL), bad);
+    ERR_GOTO(read_cfg_int(node, "db", &cfg->db, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "pool_size", &cfg->size, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "max_pending", &cfg->max_pending, false, 0), bad);
+    ERR_GOTO(read_cfg_real(node, "timeout", &cfg->timeout, false, 0), bad);
+    return leave(0);
+
+bad:
+    return leave(-1);
+}
+
+# endif

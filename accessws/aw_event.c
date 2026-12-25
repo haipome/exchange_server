@@ -241,7 +241,7 @@ static void on_message(as_kafka_consumer *c, as_kafka_record *record)
 {
     json_val *msg = json_parse(record->value, record->value_size, 0, NULL);
     int ret;
-    if (strcmp(record->topic, settings.topic_trades) == 0)
+    if (strcmp(record->topic, settings.kafka.topic_trades) == 0)
         ret = on_trade(msg);
     else
         ret = on_order(msg);
@@ -267,13 +267,14 @@ int init_event(void)
 
     as_kafka_consumer_cfg cfg;
     memset(&cfg, 0, sizeof(cfg));
-    cfg.brokers = settings.kafka_brokers;
+    cfg.brokers = settings.kafka.brokers;
+    cfg.config = settings.kafka.config;
     cfg.on_message = on_message;
     cfg.on_error = on_error;
     consumer = as_kafka_consumer_create(&cfg, NULL);
     if (consumer == NULL)
         return -1;
-    const char *topics[] = { settings.topic_trades, settings.topic_orders };
+    const char *topics[] = { settings.kafka.topic_trades, settings.kafka.topic_orders };
     if (as_kafka_subscribe(consumer, topics, 2) < 0)
         return -1;
     nw_timer_set(&send_timer, settings.trades_interval, true, on_send, NULL);

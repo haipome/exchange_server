@@ -7,13 +7,7 @@
 
 # include "as_redis.h"
 # include "nw_log.h"
-
-typedef struct kafka_cfg {
-    char        *brokers;
-    char        *group;
-    char        *topic;
-    const char **config;            /* properties of librdkafka: name, value, ... NULL */
-} kafka_cfg;
+# include "ut_config.h"
 
 typedef struct kw_settings {
     nw_log_cfg   log;

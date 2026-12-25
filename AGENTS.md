@@ -100,6 +100,7 @@ When a file has code that runs on several threads, make it plain which thread ru
 - Do not carry on as usual after a partial success and then return a result that looks complete. For example: only part of a file list read, a snapshot missing some items, a binlog half written.
 - When persistence fails, refuse service or refuse to start rather than write data that cannot be restarted from, or start from a wrong state. See the broken state in `me_binlog.c`, and `list_files` returning -1.
 - Exception: for delisted assets or markets, recovery at restart drops their data and writes one log line for each item dropped. This is expected behavior.
+- What more than one program reads from its config has its loader in `utils/ut_config` (`load_cfg_kafka`, `load_cfg_mysql`, `load_cfg_rpc_pool` ...); a program checks only what is its own.
 - ut_config prints config errors directly to stderr, in the format `config: section.field: reason`. The caller only needs to stop, and adds one more line when it can tell where the error is, for example `markets: item 2 is wrong`.
 
 ### 10. Other conventions

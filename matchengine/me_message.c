@@ -351,7 +351,7 @@ static void send_message(const char *topic, uint64_t key, const char *value, siz
 static int on_thread_start(nw_exe *e)
 {
     pthread_setname_np(pthread_self(), "me_message");
-    if (!settings.kafka.enable) {
+    if (!settings.kafka_enable) {
         log_warn("message: the output to Kafka is off (kafka.enable): every message is dropped");
         return 0;
     }
@@ -361,7 +361,7 @@ static int on_thread_start(nw_exe *e)
     cfg.brokers = settings.kafka.brokers;
     cfg.config = settings.kafka.config;
     cfg.timeout = MESSAGE_KAFKA_TIMEOUT;
-    cfg.flush_timeout = settings.kafka.flush_timeout;
+    cfg.flush_timeout = settings.kafka_flush_timeout;
     cfg.on_error = on_kafka_error;
     cfg.on_fatal = on_kafka_fatal;
     producer = as_kafka_producer_create(&cfg);

@@ -8,7 +8,9 @@
     "kafka": {
         "brokers": "127.0.0.1:9092",
         "group": "klinewriter",
-        "topic": "trades"
+        "topics": {
+            "trades": "trades"
+        }
     },
     "redis": {
         "host": "127.0.0.1",

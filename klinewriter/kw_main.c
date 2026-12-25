@@ -112,7 +112,7 @@ int main(int argc, char *argv[])
 # endif
     nw_loop_init();
     log_vip("klinewriter starting: Kafka %s, topic %s, group %s, Redis %s:%d", settings.kafka.brokers,
-            settings.kafka.topic, settings.kafka.group, settings.redis.host, settings.redis.port);
+            settings.kafka.topic_trades, settings.kafka.group, settings.redis.host, settings.redis.port);
     if (init_redis(on_redis_loaded, on_redis_failed) < 0)
         return fail("the pool of Redis can't be made");
     nw_loop_signal(SIGTERM, on_signal, NULL);

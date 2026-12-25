@@ -143,7 +143,7 @@ static void ack_place(const place_t *p)
 {
     for (int32_t i = 0; i < p->count; i++) {
         if (p->offsets[i] >= 0)
-            as_kafka_ack(consumer, settings.kafka.topic, i, p->offsets[i]);
+            as_kafka_ack(consumer, settings.kafka.topic_trades, i, p->offsets[i]);
     }
 }
 
@@ -222,7 +222,7 @@ int init_consumer(void (*on_bad)(void))
     consumer = as_kafka_consumer_create(&cfg, NULL);
     if (consumer == NULL)
         return -1;
-    const char *topics[] = { settings.kafka.topic };
+    const char *topics[] = { settings.kafka.topic_trades };
     return as_kafka_subscribe(consumer, topics, 1);
 }
 

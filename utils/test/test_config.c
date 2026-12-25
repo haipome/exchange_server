@@ -6,6 +6,14 @@
 #include <sys/socket.h>
 #include "ut_config.h"
 #include "ut_misc.h"
+#if __has_include(<mysql.h>)
+#include "as_mysql.h"
+#define HAS_MYSQL
+#endif
+#if __has_include(<hiredis/hiredis.h>)
+#include "as_redis.h"
+#define HAS_REDIS
+#endif
 static int fails;
 static FILE *out;       /* the stderr of the test: the one of the process takes what ut_config says */
 #define CHECK(c) do { if (!(c)) { fprintf(out, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
@@ -34,6 +42,14 @@ static const char *last_error(void)
         snprintf(last, sizeof(last), "%.*s", (int)sizeof(last) - 1, line);
     }
     return last;
+}
+static void free_kafka(kafka_cfg *k)
+{
+    for (size_t i = 0; k->config && k->config[i]; i++)
+        free((char *)k->config[i]);
+    free(k->config);
+    free(k->brokers); free(k->group); free(k->topic_orders); free(k->topic_trades); free(k->topic_balances);
+    memset(k, 0, sizeof *k);
 }
 static json_val *parse(const char *text)
 {
@@ -124,6 +140,41 @@ int main(void)
     CHECK(load_cfg_rpc_pool(bad_pool, "p", &pc) < 0 && strstr(last_error(), "p.timeout") == last_error()); printf("  %s\n", last_error());
     free(pc.clt.name); free(pc.clt.addrs);      /* read before the failure */
     json_free(bad_pool);
+
+    json_val *svc = parse("{ \"k\": { \"brokers\": \"a:1,b:2\", \"group\": \"g\", \"topics\": { \"trades\": \"t2\" },"
+        " \"config\": { \"linger.ms\": \"5\", \"x\": \"y\" } }, \"k1\": { \"brokers\": \"c\" }, \"k2\": { \"group\": \"g\" },"
+        " \"k3\": { \"brokers\": \"c\", \"config\": { \"linger.ms\": 5 } }, \"k4\": { \"brokers\": \"c\", \"topics\": [] },"
+        " \"m\": { \"host\": \"h\", \"user\": \"u\", \"database\": \"d\", \"pool_size\": 3, \"timeout\": 1.5 },"
+        " \"m1\": { \"host\": \"h\", \"database\": \"d\" },"
+        " \"r\": { \"host\": \"h\", \"port\": 7000, \"password\": \"p\", \"db\": 2, \"max_pending\": 9 }, \"r1\": {} }");
+    kafka_cfg k; memset(&k, 0, sizeof k);
+    CHECK(load_cfg_kafka(svc, "k", &k) == 0 && strcmp(k.brokers, "a:1,b:2") == 0 && strcmp(k.group, "g") == 0);
+    CHECK(strcmp(k.topic_orders, "orders") == 0 && strcmp(k.topic_trades, "t2") == 0 && strcmp(k.topic_balances, "balances") == 0);
+    CHECK(kafka_cfg_default(&k, "linger.ms", "9") == 0 && kafka_cfg_default(&k, "z", "1") == 0);
+    CHECK(strcmp(k.config[0], "linger.ms") == 0 && strcmp(k.config[1], "5") == 0 && strcmp(k.config[3], "y") == 0);
+    CHECK(strcmp(k.config[4], "z") == 0 && strcmp(k.config[5], "1") == 0 && k.config[6] == NULL);
+    free_kafka(&k);
+    CHECK(load_cfg_kafka(svc, "k1", &k) == 0 && k.group == NULL && k.config[0] == NULL);
+    free_kafka(&k);
+    CHECK(load_cfg_kafka(svc, "k2", &k) < 0 && strcmp(last_error(), "k2.brokers: required") == 0); free_kafka(&k);
+    CHECK(load_cfg_kafka(svc, "k3", &k) < 0 && strcmp(last_error(), "k3.config.linger.ms: a string") == 0); free_kafka(&k);
+    CHECK(load_cfg_kafka(svc, "k4", &k) < 0 && strcmp(last_error(), "k4.topics: an object") == 0); free_kafka(&k);
+#ifdef HAS_MYSQL
+    as_mysql_cfg my; memset(&my, 0, sizeof my);
+    CHECK(load_cfg_mysql(svc, "m", &my) == 0 && strcmp(my.host, "h") == 0 && my.port == 3306 && strcmp(my.user, "u") == 0);
+    CHECK(strcmp(my.password, "") == 0 && strcmp(my.database, "d") == 0 && my.size == 3 && my.max_waiting == 0 && my.timeout == 1.5);
+    free((char *)my.host); free((char *)my.user); free((char *)my.password); free((char *)my.database);
+    memset(&my, 0, sizeof my);
+    CHECK(load_cfg_mysql(svc, "m1", &my) < 0 && strcmp(last_error(), "m1.user: required") == 0); free((char *)my.host);
+#endif
+#ifdef HAS_REDIS
+    as_redis_cfg rd; memset(&rd, 0, sizeof rd);
+    CHECK(load_cfg_redis(svc, "r", &rd) == 0 && strcmp(rd.host, "h") == 0 && rd.port == 7000 && strcmp(rd.password, "p") == 0);
+    CHECK(rd.user == NULL && rd.db == 2 && rd.size == 0 && rd.max_pending == 9 && rd.timeout == 0);
+    free((char *)rd.host); free((char *)rd.password);
+    CHECK(load_cfg_redis(svc, "r1", &rd) < 0 && strcmp(last_error(), "r1.host: required") == 0);
+#endif
+    json_free(svc);
 
     rpc_clt_cfg rc; memset(&rc, 0, sizeof rc);
     CHECK(load_cfg_rpc_clt(root, "me", &rc) == 0);

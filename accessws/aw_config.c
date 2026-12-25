@@ -15,30 +15,6 @@
 aw_settings settings;
 
 /*
- *     "kafka": {
- *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",     required
- *         "topics": { "orders": "orders", "trades": "trades" }
- *     }
- */
-static int read_kafka(const json_val *root)
-{
-    const json_val *node = json_obj_get(root, "kafka");
-    if (!json_is_obj(node)) {
-        fprintf(stderr, "config: kafka: required, an object\n");
-        return -1;
-    }
-    ERR_RET_LN(read_cfg_str(node, "brokers", &settings.kafka_brokers, true, NULL));
-    const json_val *topics = json_obj_get(node, "topics");
-    if (topics != NULL && !json_is_obj(topics)) {
-        fprintf(stderr, "config: kafka.topics: an object\n");
-        return -1;
-    }
-    ERR_RET_LN(read_cfg_str(topics, "orders", &settings.topic_orders, false, "orders"));
-    ERR_RET_LN(read_cfg_str(topics, "trades", &settings.topic_trades, false, "trades"));
-    return 0;
-}
-
-/*
  *     "depth_levels": [10, 20, 50]      the default
  */
 static int read_depth_levels(const json_val *root)
@@ -77,7 +53,7 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(load_cfg_rpc_pool(root, "matchengine", &settings.matchengine));
     ERR_RET_LN(load_cfg_rpc_clt(root, "depth_notify", &settings.depth_notify));
     ERR_RET_LN(load_cfg_rpc_pool(root, "klinereader", &settings.klinereader));
-    ERR_RET_LN(read_kafka(root));
+    ERR_RET_LN(load_cfg_kafka(root, "kafka", &settings.kafka));
     ERR_RET_LN(read_cfg_str(root, "auth_url", &settings.auth_url, false, NULL));
     ERR_RET_LN(read_cfg_real(root, "auth_timeout", &settings.auth_timeout, false, 5));
     ERR_RET_LN(read_cfg_uint32(root, "auth_connections", &settings.auth_connections, false, 32));

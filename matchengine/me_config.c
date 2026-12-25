@@ -13,10 +13,6 @@
 # include "me_depth.h"
 # include "ut_misc.h"
 
-/* how many properties of librdkafka the engine adds to those of the file:
- * the limits of its queue, see read_kafka_config */
-# define KAFKA_QUEUE_LIMITS  2
-
 me_settings settings;
 
 /* a path given in the configuration: as it is if absolute, else relative
@@ -51,36 +47,22 @@ static int check_fee(const char *key, dec_t fee)
     return 0;
 }
 
-/* the properties of librdkafka of the kafka section (node may be NULL): an
- * object of strings, to name, value, ... NULL, then the limits of the queue
- * the engine sets. -1 if one is not a string, or is a limit of the queue,
- * said on stderr */
-static int read_kafka_config(const json_val *node)
+/* the output, and besides what every program has for Kafka (ut_config.h):
+ *
+ *     "enable": true,          false: no Kafka, messages dropped (tests)
+ *     "flush_timeout": 10      seconds the stop waits for what is not written yet
+ */
+static int read_kafka(const json_val *root)
 {
-    size_t count = 0;
-    if (node != NULL)
-        count = json_obj_size(node);
-    /* those of the file, then the limits of the queue */
-    const char **config = calloc(count * 2 + KAFKA_QUEUE_LIMITS * 2 + 1, sizeof(char *));
-    if (config == NULL)
-        return -1;
-    for (size_t i = 0; i < count; i++) {
-        const json_val *val = json_obj_val(node, i);
-        if (!json_is_str(val)) {
-            fprintf(stderr, "config: kafka.config.%s: a string\n", json_obj_key(node, i));
-            free(config);
-            return -1;
-        }
-        if (strncmp(json_obj_key(node, i), "queue.buffering.max.", 20) == 0) {
-            fprintf(stderr, "config: kafka.config.%s: set by the engine, the output is bounded by message_queue\n",
-                    json_obj_key(node, i));
-            free(config);
-            return -1;
-        }
-        config[i * 2] = strdup(json_obj_key(node, i));
-        config[i * 2 + 1] = strdup(json_get_str(val));
-        if (config[i * 2] == NULL || config[i * 2 + 1] == NULL) {
-            free(config);
+    ERR_RET_LN(load_cfg_kafka(root, "kafka", &settings.kafka));
+    const json_val *node = json_obj_get(root, "kafka");
+    ERR_RET_LN(read_cfg_bool(node, "enable", &settings.kafka_enable, false, true));
+    ERR_RET_LN(read_cfg_real(node, "flush_timeout", &settings.kafka_flush_timeout, false, 10));
+
+    for (size_t i = 0; settings.kafka.config[i] != NULL; i += 2) {
+        const char *name = settings.kafka.config[i];
+        if (strncmp(name, "queue.buffering.max.", 20) == 0) {
+            fprintf(stderr, "config: kafka.config.%s: set by the engine, the output is bounded by message_queue\n", name);
             return -1;
         }
     }
@@ -88,49 +70,8 @@ static int read_kafka_config(const json_val *node)
      * message for room, as the entry refuses changes once the output takes
      * too much of message_queue, with what the producer holds (me_message.c).
      * The most bytes librdkafka takes, and no limit of count */
-    config[count * 2] = "queue.buffering.max.kbytes";
-    config[count * 2 + 1] = "2147483647";
-    config[count * 2 + 2] = "queue.buffering.max.messages";
-    config[count * 2 + 3] = "0";
-    settings.kafka.config = config;
-    return 0;
-}
-
-/*
- *     "kafka": {
- *         "enable": true,                              false: no Kafka, messages dropped (tests)
- *         "brokers": "10.0.0.1:9092,10.0.0.2:9092",     required if enabled
- *         "topics": { "orders": "orders", "trades": "trades", "balances": "balances" },
- *         "flush_timeout": 10,
- *         "config": { "compression.type": "lz4", ... }  more of librdkafka
- *     }
- */
-static int read_kafka(const json_val *root)
-{
-    const json_val *node = json_obj_get(root, "kafka");
-    if (!json_is_obj(node)) {
-        fprintf(stderr, "config: kafka: required, an object\n");
-        return -1;
-    }
-    ERR_RET_LN(read_cfg_bool(node, "enable", &settings.kafka.enable, false, true));
-    ERR_RET_LN(read_cfg_str(node, "brokers", &settings.kafka.brokers, settings.kafka.enable, NULL));
-    ERR_RET_LN(read_cfg_real(node, "flush_timeout", &settings.kafka.flush_timeout, false, 10));
-
-    const json_val *topics = json_obj_get(node, "topics");
-    if (topics != NULL && !json_is_obj(topics)) {
-        fprintf(stderr, "config: kafka.topics: an object\n");
-        return -1;
-    }
-    ERR_RET_LN(read_cfg_str(topics, "orders", &settings.kafka.topic_orders, false, "orders"));
-    ERR_RET_LN(read_cfg_str(topics, "trades", &settings.kafka.topic_trades, false, "trades"));
-    ERR_RET_LN(read_cfg_str(topics, "balances", &settings.kafka.topic_balances, false, "balances"));
-
-    const json_val *config = json_obj_get(node, "config");
-    if (config != NULL && !json_is_obj(config)) {
-        fprintf(stderr, "config: kafka.config: an object\n");
-        return -1;
-    }
-    ERR_RET_LN(read_kafka_config(config));
+    ERR_RET_LN(kafka_cfg_default(&settings.kafka, "queue.buffering.max.kbytes", "2147483647"));
+    ERR_RET_LN(kafka_cfg_default(&settings.kafka, "queue.buffering.max.messages", "0"));
     return 0;
 }
 
@@ -240,7 +181,7 @@ int init_config(const char *path)
         fprintf(stderr, "config: snapshot_interval (>= 10), snapshot_keep and update_keep_days must be positive\n");
         goto out;
     }
-    if (settings.kafka.flush_timeout < 0 || settings.kafka.flush_timeout > 3600) {
+    if (settings.kafka_flush_timeout < 0 || settings.kafka_flush_timeout > 3600) {
         fprintf(stderr, "config: kafka.flush_timeout is 0 to 3600 seconds\n");
         goto out;
     }

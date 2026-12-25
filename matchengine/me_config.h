@@ -20,17 +20,6 @@
 /* writer threads in all: one for each writer group and writer_num shared ones */
 # define ME_WRITER_MAX  256
 
-/* where the output goes: Kafka (me_message.c) */
-typedef struct kafka_cfg {
-    bool         enable;            /* false: no Kafka, the messages are dropped (for tests) */
-    char        *brokers;           /* "host1:9092,host2:9092", required if enabled */
-    char        *topic_orders;
-    char        *topic_trades;
-    char        *topic_balances;
-    double       flush_timeout;     /* seconds the stop waits for what is not written yet */
-    const char **config;            /* more properties of librdkafka: name, value, ... NULL */
-} kafka_cfg;
-
 typedef struct me_settings {
     nw_log_cfg      log;
     int             log_levels;     /* NW_LOG_FATAL | ...: nw_log keeps them apart, see ut_config.h */
@@ -68,7 +57,9 @@ typedef struct me_settings {
     int             finished_keep_seconds;  /* how long a market keeps its finished orders */
     int             finished_keep_max;      /* the most it keeps; 0: none are kept */
 
-    kafka_cfg       kafka;              /* the output: orders, trades, balances */
+    kafka_cfg       kafka;              /* the output: orders, trades, balances (me_message.c) */
+    bool            kafka_enable;       /* false: no Kafka, the messages are dropped (for tests) */
+    double          kafka_flush_timeout;    /* seconds the stop waits for what is not written yet */
     uint32_t        message_queue;      /* bytes of the output not yet with Kafka; changes are refused (busy) past MESSAGE_QUEUE_REFUSE_PCT */
 } me_settings;
 

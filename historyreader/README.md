@@ -43,7 +43,7 @@ Errors: 1 invalid argument; 3 service unavailable (MySQL is away, or too many qu
 | `svr` | As the engine's; `thread_count` at least 1 |
 | `mysql.host`, `port`, `user`, `password`, `database` | A replica, or the primary |
 | `mysql.pool_size` | Connections of each thread, default 4 |
-| `mysql.max_waiting` | Queries of a thread that may wait for a connection, default 1000: more are refused |
-| `mysql.timeout` | Seconds a query may take, the wait included, default 3: less than its caller waits |
+| `mysql.max_waiting` | Queries of a thread that may wait for a connection, default 10000: more are refused |
+| `mysql.timeout` | Seconds a query may take, the wait included, default 10: set it to less than its caller waits, 3 say |
 
 The test is that of [`historywriter`](../historywriter/README.md).

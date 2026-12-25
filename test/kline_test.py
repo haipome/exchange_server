@@ -319,7 +319,7 @@ def main():
     M = {m["name"]: m["id"] for m in eng.markets}
 
     def writer_cfg(cfg):
-        cfg["kafka"].update(brokers=T.KAFKA, group=f"kline_test.{os.getpid()}", topic=eng.topics["trades"],
+        cfg["kafka"].update(brokers=T.KAFKA, group=f"kline_test.{os.getpid()}", topics={"trades": eng.topics["trades"]},
                             config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
         cfg["redis"]["port"] = REDIS_PORT
         cfg["flush_interval"], cfg["ack_delay"] = 0.2, 4
