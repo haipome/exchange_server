@@ -25,6 +25,10 @@ typedef struct batch {
     uint32_t     param_count;
     uint32_t     param_room;
     size_t       param_bytes;
+    /* of the message added last: its id, and the time that was given,
+     * microseconds */
+    uint64_t     last_id;
+    uint64_t     last_time;
     /* the last message of each partition that is in it, -1 for none */
     int64_t     *offsets;
     int32_t      partition_count;

@@ -10,6 +10,7 @@
  */
 
 # include <inttypes.h>
+# include <math.h>
 # include <stdlib.h>
 # include <string.h>
 
@@ -19,6 +20,8 @@
 
 /* rows of a page at most */
 # define LIMIT_MAX          100
+/* seconds since the epoch, below which a time has to be: the year 5138 */
+# define TIME_MAX           1e11
 
 /* a query that waits for MySQL */
 typedef struct pending_query {
@@ -139,6 +142,18 @@ static int get_name(const json_val *params, size_t i, char *out, size_t size)
     return 0;
 }
 
+/* a time: seconds since the epoch, with decimals or not, as in the replies */
+static int get_time(const json_val *params, size_t i, uint64_t *out)
+{
+    double seconds;
+    if (json_arr_get_real(params, i, &seconds) < 0)
+        return -1;
+    if (!(seconds >= 0 && seconds < TIME_MAX))
+        return -1;
+    *out = (uint64_t)llround(seconds * 1e6);
+    return 0;
+}
+
 /* the end of the parameters of every query of a page */
 static int check_page(const json_val *params, size_t i, history_query *query)
 {
@@ -153,7 +168,19 @@ static int check_page(const json_val *params, size_t i, history_query *query)
     return 0;
 }
 
-/* history.orders and history.trades: user_id, market_id, side, before_id, limit */
+/* start_time and end_time, then the page */
+static int check_time_page(const json_val *params, size_t i, history_query *query)
+{
+    /* start_time: from this time on, 0 for the oldest */
+    if (get_time(params, i, &query->start_time) < 0)
+        return ERR_INVALID_ARGUMENT;
+    /* end_time: before this time, 0 for the newest */
+    if (get_time(params, i + 1, &query->end_time) < 0)
+        return ERR_INVALID_ARGUMENT;
+    return check_page(params, i + 2, query);
+}
+
+/* history.orders and history.trades: user_id, market_id, side, start_time, end_time, before_id, limit */
 static int check_market_page(const json_val *params, history_query *query)
 {
     /* user_id */
@@ -167,7 +194,7 @@ static int check_market_page(const json_val *params, history_query *query)
         return ERR_INVALID_ARGUMENT;
     if (query->side != 0 && query->side != MARKET_ORDER_SIDE_ASK && query->side != MARKET_ORDER_SIDE_BID)
         return ERR_INVALID_ARGUMENT;
-    return check_page(params, 3, query);
+    return check_time_page(params, 3, query);
 }
 
 /* user_id, order_id: the begin of history.order_detail and history.order_trades */
@@ -193,7 +220,7 @@ static int check_order_trades(const json_val *params, history_query *query)
     return check_page(params, 2, query);
 }
 
-/* history.balances: user_id, asset_id, business, before_id, limit */
+/* history.balances: user_id, asset_id, business, start_time, end_time, before_id, limit */
 static int check_balances(const json_val *params, history_query *query)
 {
     /* user_id */
@@ -205,7 +232,7 @@ static int check_balances(const json_val *params, history_query *query)
     /* business: "" for all */
     if (get_name(params, 2, query->business, sizeof(query->business)) < 0)
         return ERR_INVALID_ARGUMENT;
-    return check_page(params, 3, query);
+    return check_time_page(params, 3, query);
 }
 
 static int check_params(const json_val *params, history_query *query)

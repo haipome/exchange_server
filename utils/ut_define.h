@@ -32,6 +32,12 @@
 # define CMD_HISTORY_ORDER_TRADES   404
 # define CMD_HISTORY_BALANCES       405
 
+/* id_by_minute.kind, in the tables of the history: whose ids. The time of an
+ * order is that of its creation */
+# define ID_KIND_ORDER         1
+# define ID_KIND_TRADE         2
+# define ID_KIND_BALANCE       3
+
 /*
  * Error codes, in the "code" of the error of a reply.
  */

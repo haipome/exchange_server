@@ -13,6 +13,8 @@ make                                # builds ../asnw and ../utils first; SAN=1 o
 ./historywriter config.json
 ```
 
+Tables made before `id_by_minute` was in `schema.sql` need that one too; what was written before it came is found all the same, only slower.
+
 Its user of MySQL needs `SELECT`, `INSERT` and `UPDATE` on the tables. MySQL has to run in its strict mode (the default): else it cuts a value that does not fit, and does not say so.
 
 ## What it does

@@ -8,7 +8,7 @@ The history of every user: finished orders, trades and balance changes, from the
 
 Why MySQL and not PostgreSQL: section 9.
 
-Status: the writer (`historywriter/`) and the reader (`historyreader/`) are **implemented**, without what is marked *not yet*: the time to id (section 4.4) and with it the queries of a range of time, the cleaner, the columnar database, and a few filters (section 5.1). Numbers marked "estimate" have not been measured.
+Status: the writer (`historywriter/`) and the reader (`historyreader/`) are **implemented**, without what is marked *not yet*: the cleaner, the columnar database, and a few filters (section 5.1). Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -145,25 +145,18 @@ CREATE TABLE balance_history (
 
 ### 4.4 Time to id
 
-*Not yet.*
-
 ```sql
 CREATE TABLE id_by_minute (
     kind      TINYINT UNSIGNED NOT NULL,   -- 1 order, 2 trade, 3 balance
     minute    INT UNSIGNED     NOT NULL,   -- minutes since the epoch, UTC
-    first_id  BIGINT UNSIGNED  NOT NULL,   -- the smallest id the writer saw in that minute
+    id        BIGINT UNSIGNED  NOT NULL,
     PRIMARY KEY (kind, minute)
 ) ENGINE=InnoDB;
 ```
 
-One small table that the writer keeps and the readers keep in memory, reloaded every minute. It turns a range of time into a range of ids (section 5.3).
+One small table, half a million rows a year for each kind, that turns a range of time into a range of ids (section 5.3). It has **one id that was given in that minute, any of them**: not the smallest, which would have to be kept right as smaller ones come later, from a partition of Kafka that is behind. For an order it is the minute of its creation, when its id was given.
 
-The writer reads several partitions of Kafka at once, and one may be behind: a smaller id of a minute can come after the row of that minute was written. So the writer writes the smallest id it saw of a minute in each batch, and the row keeps the smallest of all:
-
-```sql
-INSERT INTO id_by_minute (kind, minute, first_id) VALUES (?, ?, ?)
-    ON DUPLICATE KEY UPDATE first_id = LEAST(first_id, VALUES(first_id));
-```
+The writer gives it an id at the first message of a new minute in each partition; one that is there already stays. A minute may be missing: nothing happened in it, or MySQL was away for the statement, which is not sent again. The reader then takes the next one that is there, and looks at a few more rows; no row is lost by it.
 
 ---
 
@@ -192,7 +185,7 @@ The queries of the web site, the app and the API, each of one user, the one who 
 
 Every one is a range of ids of one user, on an index that begins with `user_id`: a page costs a few pages of the index, however deep (section 3), and a query reads the partition of its user only.
 
-Implemented are the filters by market and side (orders, trades), by asset and business (balances), an order by its id and the trades of an order. *Not yet:* `type`, `finish`, `role`, a range of time, oldest first, and `business_id`.
+Implemented are the filters by market and side (orders, trades), by asset and business (balances), and by a range of time (all three), an order by its id and the trades of an order. *Not yet:* `type`, `finish`, `role`, oldest first, and `business_id`.
 
 **A user who trades with itself** has two rows of one trade. A page that ended between them would lose the second, as the next page begins below the id: a page ends between two ids, and may have one row more than was asked.
 
@@ -211,11 +204,21 @@ The readers send every query with the index named (`FORCE INDEX`), as they know 
 
 ### 5.3 A range of time
 
-*Not yet.*
+Ids grow with time, so a range of time is a range of ids on the index of the query, with the condition on time as well, which is exact:
 
-Ids grow with time, so a range of time is a range of ids: the reader takes the `first_id` of the minute of the start and of the minute after the end, and scans that range of ids on the index of the query, with `time >= ? AND time < ?` as well for the edges. Ids of different markets can be out of the order of time by a few milliseconds, as several writer threads of the engine make them: the range of ids is taken a minute wider, and the condition on time is exact.
+```sql
+... WHERE user_id = ? AND time >= :start AND time < :end
+      AND trade_id > IFNULL((SELECT id FROM id_by_minute WHERE kind = 2 AND minute <= :start_minute - 2
+                             ORDER BY minute DESC LIMIT 1), 0)
+      AND trade_id < IFNULL((SELECT id FROM id_by_minute WHERE kind = 2 AND minute >= :end_minute + 2
+                             ORDER BY minute LIMIT 1), 18446744073709551615)
+```
 
-No index on time is needed for this.
+Ids are not quite in the order of time: several writer threads of the engine give them, and a pair can be out of order by a few milliseconds. The bounds are ids of a whole minute or more before the range, and after it, so that this does not matter. It would, if the clock of the engine were set back by more than a minute.
+
+MySQL runs the two subqueries first, a row each, and reads the index from one bound to the other. No index on time is needed, and the readers keep nothing in memory. Measured, for a user with 500,000 rows over 180 days: a page of a day 170 days ago reads 28 rows, in 5 ms; without the bounds 470,000, in 600 ms.
+
+The time of an order is that of its creation (`create_time`), as its id is given then.
 
 ### 5.4 Readers
 
@@ -277,7 +280,7 @@ A row is deleted only when it is beyond both. Most users never reach `keep_rows`
 The cleaner:
 
 1. Finds the users over `keep_rows` in a table: the writer adds the rows it writes to a count for each user and table (in Redis), and the cleaner reads the counts. A count can be too high: rows read again after a restart are counted though they were there. That costs one scan in step 2, which finds fewer rows and deletes nothing, and step 4 sets it right.
-2. For such a user, takes the id of the row at position `keep_rows` from the newest (a scan of the primary key, backward, of `keep_rows` entries) and the first id of `keep_days` days ago (`id_by_minute`). Rows with an id below the smaller of the two are deleted.
+2. For such a user, takes the id of the row at position `keep_rows` from the newest (a scan of the primary key, backward, of `keep_rows` entries) and an id of `keep_days` days ago (`id_by_minute`). Rows with an id below the smaller of the two are deleted.
 3. Deletes them in batches, with a pause between batches, so that no transaction is long and the replicas keep up:
 
    ```sql

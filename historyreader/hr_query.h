@@ -13,7 +13,7 @@
 # include "ut_json.h"
 
 /* bytes of a statement at most */
-# define QUERY_SQL_SIZE     1024
+# define QUERY_SQL_SIZE     2048
 
 /* what is asked. 0, or "" for the business, is no condition */
 typedef struct history_query {
@@ -24,6 +24,8 @@ typedef struct history_query {
     uint32_t side;
     char     business[BUSINESS_NAME_MAX_LEN + 1];
     uint64_t order_id;
+    uint64_t start_time;            /* microseconds; from this one on */
+    uint64_t end_time;              /* up to, and not, this one */
     uint64_t before_id;             /* only rows with a smaller id */
     uint32_t limit;
 } history_query;

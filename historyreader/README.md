@@ -17,13 +17,14 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 
 | Method | Command | Parameters | Result |
 |---|---|---|---|
-| `history.orders` | 401 | `user_id, market_id, side, before_id, limit` | A page of orders |
+| `history.orders` | 401 | `user_id, market_id, side, start_time, end_time, before_id, limit` | A page of orders |
 | `history.order_detail` | 402 | `user_id, order_id` | The order, `null` if it is not there |
-| `history.trades` | 403 | `user_id, market_id, side, before_id, limit` | A page of trades |
+| `history.trades` | 403 | `user_id, market_id, side, start_time, end_time, before_id, limit` | A page of trades |
 | `history.order_trades` | 404 | `user_id, order_id, before_id, limit` | A page of the trades of an order |
-| `history.balances` | 405 | `user_id, asset_id, business, before_id, limit` | A page of balance changes |
+| `history.balances` | 405 | `user_id, asset_id, business, start_time, end_time, before_id, limit` | A page of balance changes |
 
 - `market_id`, `side` and `asset_id` 0, and `business` `""`, are for all.
+- `start_time` and `end_time` are seconds since the epoch, with decimals or not: from `start_time` on, and before `end_time`; 0 is no bound. The time of an order is that of its creation (`ctime`).
 - **A page** is `{"records": [...], "next": id}`, the newest first. `before_id` is 0 for the first page, then the `next` of the page before; `next` is 0 after the last. `limit` is 1 to 100; a page of trades may have one more, as the two rows of a trade of a user with itself are never on two pages.
 - Every query is of one user, and the caller says who: the reader checks no one.
 - An order: `id, market_id, type, side, finish, ctime, mtime, price, amount, filled_stock, filled_money, money_fee, stock_fee, source`, as the engine's, and `finish`: 1 filled, 2 cancelled, 3 the rest of a market order returned. Only orders that had a trade are here.

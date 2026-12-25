@@ -14,10 +14,16 @@
  * that are there already stay as they are (hw_batch.c). None is given up:
  * the place in Kafka can't move past it.
  *
+ * Beside the rows, id_by_minute gets an id for each minute, by which the
+ * reader finds the ids of a range of time. Any id of the minute will do, and
+ * a minute that has none only makes the reader look at more rows: so they are
+ * written on their own, once, and one that fails is let go.
+ *
  * All of it runs on the main thread.
  */
 
 # include <stdlib.h>
+# include <inttypes.h>
 # include <string.h>
 
 # include "hw_batch.h"
@@ -25,6 +31,7 @@
 # include "hw_writer.h"
 # include "nw_loop.h"
 # include "nw_timer.h"
+# include "ut_define.h"
 
 /* seconds before a statement that failed is sent again */
 # define RETRY_INTERVAL     1.0
@@ -38,12 +45,15 @@ typedef struct table {
     batch       *sending;           /* sent, or waiting to be sent again; NULL for none */
     double       sent_time;         /* nw_loop_monotonic() when it was */
     nw_timer     retry_timer;
+    int          minute_kind;       /* id_by_minute.kind */
+    uint32_t    *last_minutes;      /* of each partition, the last that id_by_minute was given an id of */
+    int32_t      partition_count;
 } table;
 
 static table tables[HISTORY_KIND_COUNT] = {
-    [HISTORY_ORDER]   = { .kind = HISTORY_ORDER,   .name = "order_history" },
-    [HISTORY_TRADE]   = { .kind = HISTORY_TRADE,   .name = "trade_history" },
-    [HISTORY_BALANCE] = { .kind = HISTORY_BALANCE, .name = "balance_history" },
+    [HISTORY_ORDER]   = { .kind = HISTORY_ORDER,   .name = "order_history",   .minute_kind = ID_KIND_ORDER },
+    [HISTORY_TRADE]   = { .kind = HISTORY_TRADE,   .name = "trade_history",   .minute_kind = ID_KIND_TRADE },
+    [HISTORY_BALANCE] = { .kind = HISTORY_BALANCE, .name = "balance_history", .minute_kind = ID_KIND_BALANCE },
 };
 
 static as_mysql_pool *pool;
@@ -131,6 +141,42 @@ static void on_tick(nw_timer *timer, void *privdata)
         send_if_due(&tables[i]);
 }
 
+static void on_minute_written(as_mysql_reply *reply, void *privdata)
+{
+    if (reply->status != AS_MYSQL_OK && reply->status != AS_MYSQL_SHUTDOWN)
+        log_warn("id_by_minute: an id not written: %s", reply->message);
+}
+
+static int grow_last_minutes(table *t, int32_t partition_count)
+{
+    uint32_t *minutes = realloc(t->last_minutes, partition_count * sizeof(uint32_t));
+    if (minutes == NULL)
+        return -1;
+    for (int32_t i = t->partition_count; i < partition_count; i++)
+        minutes[i] = 0;
+    t->last_minutes = minutes;
+    t->partition_count = partition_count;
+    return 0;
+}
+
+/* give id_by_minute an id of the minute, at the first message of a minute
+ * that comes in a partition. For each partition, as one may be far ahead of
+ * another. Orders end in another order than they began in: one of a minute
+ * before the last is passed over */
+static void add_minute(table *t, int32_t partition, uint64_t id, uint64_t time)
+{
+    if (partition >= t->partition_count && grow_last_minutes(t, partition + 1) < 0)
+        return;
+    uint32_t minute = (uint32_t)(time / 60000000);
+    if (minute <= t->last_minutes[partition])
+        return;
+    t->last_minutes[partition] = minute;
+    char sql[256];
+    snprintf(sql, sizeof(sql), "INSERT INTO id_by_minute (kind, minute, id) VALUES (%d, %u, %"PRIu64") "
+            "ON DUPLICATE KEY UPDATE id = id_by_minute.id", t->minute_kind, minute, id);
+    as_mysql_query(pool, sql, 0, NULL, on_minute_written, NULL);
+}
+
 int writer_add(history_kind kind, as_kafka_record *record)
 {
     table *t = &tables[kind];
@@ -148,6 +194,7 @@ int writer_add(history_kind kind, as_kafka_record *record)
     }
     if (batch_set_offset(t->filling, record->partition, record->offset) < 0)
         return -1;
+    add_minute(t, record->partition, t->filling->last_id, t->filling->last_time);
     send_if_due(t);
     return 0;
 }
@@ -209,5 +256,6 @@ void fini_writer(void)
             log_warn("%s: %u rows were not sent", t->name, t->filling->row_count);
         batch_release(t->sending);
         batch_release(t->filling);
+        free(t->last_minutes);
     }
 }

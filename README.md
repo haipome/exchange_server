@@ -124,7 +124,7 @@ Commands:
 - Order types such as stop orders, maker-only, IOC/FOK; self-trade prevention;
 - Margin, futures, options;
 - Hot primary/standby failover (it is a single machine now, and recovers by restarting);
-- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), history by a range of time, and its cleaning (see [`doc/history_design.md`](doc/history_design.md)), the gateway for customers, with authentication and limits (a design draft: [`doc/gateway_design.md`](doc/gateway_design.md)), index prices (a design draft: [`doc/index_design.md`](doc/index_design.md));
+- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), the cleaning of the history (see [`doc/history_design.md`](doc/history_design.md)), the gateway for customers, with authentication and limits (a design draft: [`doc/gateway_design.md`](doc/gateway_design.md)), index prices (a design draft: [`doc/index_design.md`](doc/index_design.md));
 - Monitoring metrics, reconciliation tools.
 
 ## Quick start

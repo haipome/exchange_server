@@ -10,6 +10,7 @@ packages pymysql and confluent_kafka.
 """
 import json
 import os
+import random
 import shutil
 import signal
 import subprocess
@@ -185,11 +186,11 @@ def test_queries(h, A, M):
         want["finish"] = finish
         same(got, want, f"order {order['id']}")
     check(h.call("history.order_detail", 2, maker["id"]) == (0, None), "an order of another user")
-    ids = [r["id"] for r in h.call("history.orders", 2, 0, 0, 0, 10)[1]["records"]]
+    ids = [r["id"] for r in h.call("history.orders", 2, 0, 0, 0, 0, 0, 10)[1]["records"]]
     check(ids == [returned["id"], market["id"], taker["id"]], f"the orders of user 2: {ids}")
-    ids = [r["id"] for r in h.call("history.orders", 2, btc, BID, 0, 10)[1]["records"]]
+    ids = [r["id"] for r in h.call("history.orders", 2, btc, BID, 0, 0, 0, 10)[1]["records"]]
     check(ids == [returned["id"]], f"the bids of user 2: {ids}")
-    check(h.call("history.orders", 2, eth, 0, 0, 10) == (0, {"records": [], "next": 0}), "a market with no order")
+    check(h.call("history.orders", 2, eth, 0, 0, 0, 0, 10) == (0, {"records": [], "next": 0}), "a market with no order")
 
     # trades: of an order, both sides
     trades = h.call("history.order_trades", 1, maker["id"], 0, 10)[1]["records"]
@@ -201,34 +202,78 @@ def test_queries(h, A, M):
     check(not any("other" in key for key in trades[0]), "the other side is shown")
 
     # pages: of any size, the same rows; no row of a trade of a user with itself is lost
-    everything = h.call("history.trades", 1, 0, 0, 0, 100)[1]
+    everything = h.call("history.trades", 1, 0, 0, 0, 0, 0, 100)[1]
     own_trades = [r for r in everything["records"] if r["market_id"] == eth]
     check(len(own_trades) == 10 and len({r["id"] for r in own_trades}) == 5, f"{len(own_trades)} rows of 5 own trades")
     for limit in (1, 2, 3, 7):
         for method in ("history.orders", "history.trades"):
-            whole = h.call(method, 1, 0, 0, 0, 100)[1]["records"]
-            check(page_through(h, method, 1, 0, 0, limit=limit) == whole, f"{method} in pages of {limit}")
-        whole = h.call("history.balances", 1, 0, "", 0, 100)[1]["records"]
-        check(page_through(h, "history.balances", 1, 0, "", limit=limit) == whole, f"balances in pages of {limit}")
+            whole = h.call(method, 1, 0, 0, 0, 0, 0, 100)[1]["records"]
+            check(page_through(h, method, 1, 0, 0, 0, 0, limit=limit) == whole, f"{method} in pages of {limit}")
+        whole = h.call("history.balances", 1, 0, "", 0, 0, 0, 100)[1]["records"]
+        check(page_through(h, "history.balances", 1, 0, "", 0, 0, limit=limit) == whole, f"balances in pages of {limit}")
 
     # balances: the strings of the requests as they were given
-    found = h.call("history.balances", 1, 0, business, 0, 10)[1]["records"]
+    found = h.call("history.balances", 1, 0, business, 0, 0, 0, 10)[1]["records"]
     check(len(found) == 1, f"{len(found)} rows of the business {business}")
     same(found[0], {"asset_id": A["USDT"], "business": business, "business_id": 7, "change": "1000000", "balance": "1000000",
                     "detail": note}, "the deposit")
-    check(h.call("history.balances", 1, A["USDT"], "withdraw", 0, 10)[1]["records"][0]["detail"] == "text", "a detail of text")
-    check(h.call("history.balances", 1, A["BTC"], "deposit", 0, 10)[1]["records"][0]["detail"] is None, "no detail")
-    fees = h.call("history.balances", 2, 0, "trade", 0, 100)[1]["records"]
+    check(h.call("history.balances", 1, A["USDT"], "withdraw", 0, 0, 0, 10)[1]["records"][0]["detail"] == "text", "a detail of text")
+    check(h.call("history.balances", 1, A["BTC"], "deposit", 0, 0, 0, 10)[1]["records"][0]["detail"] is None, "no detail")
+    fees = h.call("history.balances", 2, 0, "trade", 0, 0, 0, 100)[1]["records"]
     check(fees and all(r["detail"]["o"] for r in fees), "the detail of a trade")
 
 
 def test_errors(h):
-    for method, *params in (("history.orders", 1, 0, 0, 0), ("history.orders", 1, 0, 3, 0, 10), ("history.orders", 1, 0, 0, 0, 0),
-                            ("history.orders", 1, 0, 0, 0, 101), ("history.orders", -1, 0, 0, 0, 10),
-                            ("history.trades", 1, "x", 0, 0, 10), ("history.order_detail", 1, 0), ("history.order_detail",),
-                            ("history.order_trades", 1, 5, 0), ("history.balances", 1, 0, 5, 0, 10),
-                            ("history.balances", 1, 0, "b" * 32, 0, 10)):
+    for method, *params in (("history.orders", 1, 0, 0, 0, 0, 0), ("history.orders", 1, 0, 3, 0, 0, 0, 10),
+                            ("history.orders", 1, 0, 0, 0, 0, 0, 0), ("history.orders", 1, 0, 0, 0, 0, 0, 101),
+                            ("history.orders", -1, 0, 0, 0, 0, 0, 10), ("history.trades", 1, "x", 0, 0, 0, 0, 10),
+                            ("history.trades", 1, 0, 0, -1, 0, 0, 10), ("history.trades", 1, 0, 0, 0, "1", 0, 10),
+                            ("history.order_detail", 1, 0), ("history.order_detail",), ("history.order_trades", 1, 5, 0),
+                            ("history.balances", 1, 0, 5, 0, 0, 0, 10), ("history.balances", 1, 0, "b" * 32, 0, 0, 0, 10)):
         check(h.call(method, *params)[0] == ERR_ARGUMENT, f"not refused: {method} {params}")
+
+
+def test_times(eng, h):
+    """ranges of time, against the same rows picked out here: messages made up,
+    of a few days to come, with ids after those of the engine"""
+    from confluent_kafka import Producer
+    producer, rnd = Producer(T.kafka_client()), random.Random(5)
+    user, count, first_id = 7000, 1500, 10 ** 12
+    now = int(time.time()) + 86400
+    times = []
+    for _ in range(count):
+        # crowded minutes, and hours with nothing
+        now += rnd.choice((0.001, 0.02, 0.5, 7, 7, 7, 59, 61, 4000 if rnd.random() < 0.1 else 1))
+        times.append(round(now + rnd.uniform(0, 0.005), 6))         # ids a little out of the order of time
+    rows = [(first_id + i, t) for i, t in enumerate(times)]
+    order = {"u": user, "mi": 1, "tp": 1, "s": 1, "mt": now + 9e5, "p": "1", "q": "1", "l": "0", "fs": "1", "fm": "1", "mf": "0",
+             "sf": "0", "src": ""}
+    trade = {"mi": 1, "ts": 1, "p": "1", "q": "1", "mn": "1", "ao": 1, "au": user, "af": "0", "afi": 1, "bo": 2, "bu": user + 1,
+             "bf": "0", "bfi": 1}
+    balance = {"u": user, "ai": 1, "b": "test", "bi": 1, "c": "1"}
+    # orders end in another order than they began in, some long after
+    for i, t in sorted(rows, key=lambda row: row[1] + rnd.choice((0, 5, 90, 50000))):
+        producer.produce(eng.topics["orders"], json.dumps({**order, "i": i, "ct": t}), partition=1)
+    for i, t in rows:
+        producer.produce(eng.topics["trades"], json.dumps({**trade, "i": i, "t": t}), partition=i // 50 % PARTITIONS)
+        producer.produce(eng.topics["balances"], json.dumps({**balance, "i": i, "t": t, "bl": str(i - first_id + 1)}),
+                         partition=i % PARTITIONS)
+    producer.flush()
+    for method, *params in (("history.orders", user, 0, 0), ("history.trades", user, 0, 0), ("history.trades", user, 1, 1),
+                            ("history.balances", user, 1, ""), ("history.balances", user, 0, "test")):
+        wait_for(f"{method} of the times", lambda: len(page_through(h, method, *params, 0, 0, limit=100)) == count)
+        wrong = 0
+        for n in range(60):
+            start, end = sorted((rnd.choice(times) + rnd.choice((0, -0.5, 30)), rnd.choice(times) + rnd.choice((0, 1e-6, 30))))
+            if n % 3 == 0:
+                end = start + rnd.choice((0.01, 1, 60, 300))        # a narrow one
+            if n % 10 == 1:
+                start = 0
+            if n % 10 == 2:
+                end = 0
+            got = [r["id"] for r in page_through(h, method, *params, start, end, limit=100)]
+            wrong += got != [i for i, t in reversed(rows) if t >= round(start, 6) and (end == 0 or t < round(end, 6))]
+        check(wrong == 0, f"{method} {params}: {wrong} of 60 ranges of time are wrong")
 
 
 def compare(eng, mysql):
@@ -274,14 +319,14 @@ def test_load(eng, writer, mysql, h, bench):
         writer.start()
     time.sleep(1)
     mysql.stop()
-    check(h.call("history.orders", 1, 0, 0, 0, 10)[0] == ERR_UNAVAILABLE, "MySQL is away")
+    check(h.call("history.orders", 1, 0, 0, 0, 0, 0, 10)[0] == ERR_UNAVAILABLE, "MySQL is away")
     time.sleep(1.5)
     mysql.start()
     out, _ = load.communicate(timeout=60)
     check(load.returncode == 0, f"me_bench: {out}")
     eng.wait_output()
     compare(eng, mysql)
-    wait_for("the reader back", lambda: h.call("history.orders", 1, 0, 0, 0, 10)[0] == 0)
+    wait_for("the reader back", lambda: h.call("history.orders", 1, 0, 0, 0, 0, 0, 10)[0] == 0)
 
 
 def test_restart(writer, h, A):
@@ -292,7 +337,7 @@ def test_restart(writer, h, A):
     time.sleep(0.3)
     writer.stop()
     writer.start()
-    wait_for("the deposits", lambda: len(h.call("history.balances", user, 0, "", 0, 100)[1]["records"]) == 20)
+    wait_for("the deposits", lambda: len(h.call("history.balances", user, 0, "", 0, 0, 0, 100)[1]["records"]) == 20)
 
 
 def test_bad_message(eng, writer, h, A):
@@ -334,9 +379,10 @@ def main():
         H.M.update(M)
         H.wait_engine()
         h = H.Http()
-        wait_for("the reader", lambda: h.call("history.orders", 1, 0, 0, 0, 10)[0] == 0)
+        wait_for("the reader", lambda: h.call("history.orders", 1, 0, 0, 0, 0, 0, 10)[0] == 0)
         test_queries(h, A, M)
         test_errors(h)
+        test_times(eng, h)
         test_load(eng, writer, mysql, h, bench)
         test_restart(writer, h, A)
         test_bad_message(eng, writer, h, A)

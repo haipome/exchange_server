@@ -200,6 +200,8 @@ static int add_order(batch *b, const json_val *msg)
     fprintf(b->sql, "(%s,%s,%s,%s,%s,%d,%"PRIu64",%"PRIu64",%s,%s,%s,%s,%s,%s,?)",
             user_id, order_id, market_id, type, side, finish, create_time, finish_time,
             price, amount, filled_stock, filled_money, money_fee, stock_fee);
+    b->last_id = strtoull(order_id, NULL, 10);
+    b->last_time = create_time;
     return 0;
 }
 
@@ -238,6 +240,8 @@ static int add_trade(batch *b, const json_val *msg)
                 own->user_id, trade_id, own->side, market_id, own->order_id, role, time,
                 price, amount, money, own->fee, own->fee_asset_id, other->user_id, other->order_id);
     }
+    b->last_id = strtoull(trade_id, NULL, 10);
+    b->last_time = time;
     return 0;
 }
 
@@ -278,6 +282,8 @@ static int add_balance(batch *b, const json_val *msg)
     next_row(b);
     fprintf(b->sql, "(%s,%s,%s,?,%s,%"PRIu64",%s,%s,?)",
             user_id, balance_id, asset_id, business_id, time, change, balance);
+    b->last_id = strtoull(balance_id, NULL, 10);
+    b->last_time = time;
     return 0;
 }
 

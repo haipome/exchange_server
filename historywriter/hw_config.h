@@ -11,7 +11,7 @@
 # include "nw_log.h"
 
 /* what the engine writes, a topic of Kafka each, and what it is here, a
- * table each */
+ * table each: an index into the arrays of them */
 typedef enum history_kind {
     HISTORY_ORDER,
     HISTORY_TRADE,

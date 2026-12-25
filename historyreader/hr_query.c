@@ -3,6 +3,12 @@
  * user and ends with the id of the rows, read from the newest on: a page
  * costs the same however deep it is. The index is named, as it is known
  * here which one fits.
+ *
+ * A range of time is a range of ids, as ids grow with time: id_by_minute has
+ * an id of each minute (historywriter). Ids that are given at once by several
+ * threads of the engine can be out of the order of time by some milliseconds.
+ * So the bounds are ids of a whole minute or more before the range, and after
+ * it, and the time of the rows is compared as well.
  */
 
 # include <inttypes.h>
@@ -11,6 +17,8 @@
 # include <string.h>
 
 # include "hr_query.h"
+
+# define MINUTE     UINT64_C(60000000)    /* in microseconds */
 
 /* what the text of a column is in the reply */
 typedef enum column_kind {
@@ -30,6 +38,8 @@ typedef struct column_t {
 /* a table; the first column is the id of its rows */
 typedef struct table_t {
     const char     *name;
+    const char     *time;           /* the column of the time its ids were given */
+    int             minute_kind;    /* id_by_minute.kind */
     const column_t *columns;
     uint32_t        column_count;
 } table_t;
@@ -79,9 +89,15 @@ static const column_t balance_columns[] = {
 
 # define COLUMN_COUNT(columns) (sizeof(columns) / sizeof(columns[0]))
 
-static const table_t order_table   = { "order_history",   order_columns,   COLUMN_COUNT(order_columns) };
-static const table_t trade_table   = { "trade_history",   trade_columns,   COLUMN_COUNT(trade_columns) };
-static const table_t balance_table = { "balance_history", balance_columns, COLUMN_COUNT(balance_columns) };
+static const table_t order_table = {
+    "order_history", "create_time", ID_KIND_ORDER, order_columns, COLUMN_COUNT(order_columns),
+};
+static const table_t trade_table = {
+    "trade_history", "time", ID_KIND_TRADE, trade_columns, COLUMN_COUNT(trade_columns),
+};
+static const table_t balance_table = {
+    "balance_history", "time", ID_KIND_BALANCE, balance_columns, COLUMN_COUNT(balance_columns),
+};
 
 static const table_t *query_table(const history_query *query)
 {
@@ -116,6 +132,26 @@ static const char *query_index(const history_query *query)
  * The statement.
  */
 
+/* rows from a time on. The bound is an id of the last minute there is one of
+ * that ended a minute before, or more; with none before, there is no bound */
+static void put_start_time(FILE *out, const table_t *table, uint64_t start_time)
+{
+    int64_t minute = (int64_t)(start_time / MINUTE) - 2;
+    fprintf(out, " AND %s >= %"PRIu64, table->time, start_time);
+    fprintf(out, " AND %s > IFNULL((SELECT id FROM id_by_minute WHERE kind = %d AND minute <= %"PRId64
+            " ORDER BY minute DESC LIMIT 1), 0)", table->columns[0].column, table->minute_kind, minute);
+}
+
+/* rows before a time. The bound is an id of the first minute there is one of
+ * that began a minute after, or more */
+static void put_end_time(FILE *out, const table_t *table, uint64_t end_time)
+{
+    uint64_t minute = end_time / MINUTE + 2;
+    fprintf(out, " AND %s < %"PRIu64, table->time, end_time);
+    fprintf(out, " AND %s < IFNULL((SELECT id FROM id_by_minute WHERE kind = %d AND minute >= %"PRIu64
+            " ORDER BY minute LIMIT 1), %"PRIu64")", table->columns[0].column, table->minute_kind, minute, UINT64_MAX);
+}
+
 void query_sql(const history_query *query, char *sql, size_t size)
 {
     const table_t *table = query_table(query);
@@ -141,6 +177,10 @@ void query_sql(const history_query *query, char *sql, size_t size)
         fprintf(out, " AND side = %u", query->side);
     if (query->before_id != 0)
         fprintf(out, " AND %s < %"PRIu64, id, query->before_id);
+    if (query->start_time != 0)
+        put_start_time(out, table, query->start_time);
+    if (query->end_time != 0)
+        put_end_time(out, table, query->end_time);
     /* two more than the page: see put_page */
     fprintf(out, " ORDER BY %s DESC LIMIT %u", id, query->limit + 2);
     fclose(out);

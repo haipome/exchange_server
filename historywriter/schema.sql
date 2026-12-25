@@ -59,3 +59,11 @@ CREATE TABLE balance_history (
     KEY idx_user_business (user_id, business, balance_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
   PARTITION BY HASH (user_id) PARTITIONS 100;
+
+-- From a time to an id: one id that was given in that minute, any of them.
+CREATE TABLE id_by_minute (
+    kind      TINYINT UNSIGNED NOT NULL,       -- 1 order, 2 trade, 3 balance (ID_KIND_xxx)
+    minute    INT UNSIGNED     NOT NULL,       -- minutes since the epoch, UTC
+    id        BIGINT UNSIGNED  NOT NULL,
+    PRIMARY KEY (kind, minute)
+) ENGINE=InnoDB;
