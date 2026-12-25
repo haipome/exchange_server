@@ -477,6 +477,31 @@ bad:
     return leave(-1);
 }
 
+int load_cfg_http_svr(const json_val *root, const char *key, nw_http_svr_cfg *cfg)
+{
+    const json_val *node = section(root, key);
+    if (node == NULL)
+        return -1;
+    in_section = key;
+    uint64_t queue_limit = 0;
+    ERR_GOTO(read_cfg_binds(node, "bind", &cfg->bind_count, &cfg->binds), bad);
+    ERR_GOTO(read_cfg_uint32(node, "max_request_size", &cfg->max_request_size, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "read_mem", &cfg->read_mem, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "write_mem", &cfg->write_mem, false, 0), bad);
+    ERR_GOTO(read_cfg_bool(node, "reuse_port", &cfg->reuse_port, false, false), bad);
+    ERR_GOTO(read_cfg_bool(node, "proxy_protocol", &cfg->proxy_protocol, false, false), bad);
+    ERR_GOTO(read_cfg_real(node, "keep_alive_timeout", &cfg->keep_alive_timeout, false, 0), bad);
+    ERR_GOTO(read_cfg_real(node, "request_timeout", &cfg->request_timeout, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "thread_count", &cfg->thread_count, false, 0), bad);
+    ERR_GOTO(read_cfg_uint64(node, "queue_limit", &queue_limit, false, 0), bad);
+    cfg->queue_limit = (size_t)queue_limit;
+    return leave(0);
+
+bad:
+    return leave(-1);
+}
+
 int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg)
 {
     const json_val *node = section(root, key);

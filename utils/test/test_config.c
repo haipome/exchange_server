@@ -65,6 +65,8 @@ int main(void)
         "           \"heartbeat_timeout\": 3.5, \"thread_count\": 4, \"queue_limit\": 1000000, \"reuse_port\": true },\n"
         "  \"plain\": { \"bind\": \"udp@127.0.0.1:9000\", \"max_pkg_size\": 65536, \"idle_timeout\": 60 },\n"
         "  \"me\": { \"addr\": [\"tcp@10.0.0.1:7316\", \"tcp@me.local:7316\"], \"max_pkg_size\": 1048576, \"heartbeat_timeout\": 3 },\n"
+        "  \"http\": { \"bind\": \"tcp@127.0.0.1:8080\", \"max_request_size\": 5000, \"keep_alive_timeout\": 30, \"request_timeout\": 2.5,\n"
+        "           \"proxy_protocol\": true, \"thread_count\": 2, \"queue_limit\": 700, \"buf_limit\": 9 },\n"
         "  \"pool\": { \"addr\": \"tcp@10.0.0.1:7316\", \"max_pkg_size\": 1000, \"pool_size\": 4, \"max_pending\": 500, \"timeout\": 2.5 },\n"
         "  \"cli\": { \"bind\": \"tcp@127.0.0.1:7317\" },\n"
         "  \"fee\": \"0.001\", \"count\": 5, \"big\": 18446744073709551615, \"neg\": -1, \"ratio\": 0.5, \"on\": true\n"
@@ -86,6 +88,18 @@ int main(void)
 
     nw_svr_cfg ps; memset(&ps, 0, sizeof ps);
     CHECK(load_cfg_svr(root, "plain", &ps) == 0 && ps.bind_count == 1 && ps.binds[0].sock_type == SOCK_DGRAM && ps.idle_timeout == 60);
+
+    nw_http_svr_cfg hs; memset(&hs, 0, sizeof hs);
+    CHECK(load_cfg_http_svr(root, "http", &hs) == 0);
+    CHECK(hs.bind_count == 1 && hs.binds[0].sock_type == SOCK_STREAM && hs.max_request_size == 5000 && hs.buf_limit == 9);
+    CHECK(hs.keep_alive_timeout == 30 && hs.request_timeout == 2.5 && hs.proxy_protocol && !hs.reuse_port);
+    CHECK(hs.thread_count == 2 && hs.queue_limit == 700);
+    free(hs.binds);
+    memset(&hs, 0, sizeof hs);
+    CHECK(load_cfg_http_svr(root, "cli", &hs) == 0 && hs.max_request_size == 0 && hs.thread_count == 0 && hs.request_timeout == 0);
+    free(hs.binds);
+    hs.binds = NULL;
+    CHECK(load_cfg_http_svr(root, "me", &hs) < 0 && strstr(last_error(), "me.bind") == last_error()); printf("  %s\n", last_error());
 
     rpc_pool_cfg pc; memset(&pc, 0, sizeof pc);
     CHECK(load_cfg_rpc_pool(root, "pool", &pc) == 0);

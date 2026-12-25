@@ -16,31 +16,6 @@
 
 ah_settings settings;
 
-/*
- *     "svr": {
- *         "bind": "tcp@127.0.0.1:8080",     one, or an array of them, required
- *         "thread_count": 4,                worker threads, default 4
- *         "max_request_size": 65536,        bytes, head and body together
- *         "request_timeout": 10,            seconds a client may take to send a request
- *         "keep_alive_timeout": 60          seconds an idle connection is kept
- *     }
- */
-static int read_svr(const json_val *root)
-{
-    const json_val *node = json_obj_get(root, "svr");
-    if (!json_is_obj(node)) {
-        fprintf(stderr, "config: svr: required, an object\n");
-        return -1;
-    }
-    nw_http_svr_cfg *svr = &settings.svr;
-    ERR_RET_LN(read_cfg_binds(node, "bind", &svr->bind_count, &svr->binds));
-    ERR_RET_LN(read_cfg_uint32(node, "thread_count", &svr->thread_count, false, 4));
-    ERR_RET_LN(read_cfg_uint32(node, "max_request_size", &svr->max_request_size, false, 65536));
-    ERR_RET_LN(read_cfg_real(node, "request_timeout", &svr->request_timeout, false, 10));
-    ERR_RET_LN(read_cfg_real(node, "keep_alive_timeout", &svr->keep_alive_timeout, false, 60));
-    return 0;
-}
-
 static int read_service(const json_val *services, const char *name, rpc_pool_cfg *service)
 {
     ERR_RET_LN(load_cfg_rpc_pool(services, name, service));
@@ -89,19 +64,20 @@ static int read_services(const json_val *root)
 static int read_settings(const json_val *root)
 {
     ERR_RET_LN(load_cfg_log(root, "log", &settings.log, &settings.log_levels));
-    ERR_RET_LN(read_svr(root));
+    ERR_RET_LN(load_cfg_http_svr(root, "svr", &settings.svr));
     ERR_RET_LN(read_services(root));
     return 0;
 }
 
 static int check_settings(void)
 {
+    /* 0 is no worker threads, which the pools are made on (ah_server.c) */
     if (settings.svr.thread_count < 1 || settings.svr.thread_count > THREAD_COUNT_MAX) {
         fprintf(stderr, "config: svr.thread_count: 1 to %d\n", THREAD_COUNT_MAX);
         return -1;
     }
-    if (settings.svr.request_timeout <= 0 || settings.svr.keep_alive_timeout <= 0) {
-        fprintf(stderr, "config: svr.request_timeout and svr.keep_alive_timeout: more than 0\n");
+    if (settings.svr.request_timeout < 0 || settings.svr.keep_alive_timeout < 0) {
+        fprintf(stderr, "config: svr.request_timeout and svr.keep_alive_timeout: less than 0\n");
         return -1;
     }
     return 0;

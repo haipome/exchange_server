@@ -44,7 +44,7 @@ accesshttp never sends a request twice.
 |---|---|
 | `log` | As the engine's |
 | `svr.bind` | Address to listen on, or an array of them |
-| `svr.thread_count` | Worker threads, default 4 |
+| `svr.thread_count` | Worker threads, 1 to 256, required |
 | `svr.max_request_size` | Bytes of a request, default 65536. Keep it well below the `svr.max_pkg_size` of every service, which closes the connection of a request that is bigger |
 | `svr.request_timeout`, `svr.keep_alive_timeout` | Seconds a client may take to send a request (10), and an idle connection is kept (60) |
 | `services` | A section for each service, under its name: |
