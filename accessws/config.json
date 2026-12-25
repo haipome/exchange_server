@@ -1,0 +1,44 @@
+{
+    "log": {
+        "path": "/var/lib/accessws/log/aw",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
+        "keep": 7
+    },
+    "svr": {
+        "bind": "tcp@127.0.0.1:8081",
+        "thread_count": 4,
+        "max_message_size": 4096,
+        "buf_limit": 256,
+        "idle_timeout": 60,
+        "ping_interval": 20,
+        "queue_limit": 67108864,
+        "deflate": true,
+        "deflate_level": 1,
+        "deflate_min_size": 256
+    },
+    "matchengine": {
+        "addr": "tcp@127.0.0.1:7316",
+        "max_pkg_size": 4194304,
+        "pool_size": 2,
+        "timeout": 5
+    },
+    "depth_notify": {
+        "addr": "tcp@127.0.0.1:7318",
+        "max_pkg_size": 1048576
+    },
+    "klinereader": {
+        "addr": "tcp@127.0.0.1:7516",
+        "max_pkg_size": 4194304,
+        "pool_size": 1,
+        "timeout": 5
+    },
+    "kafka": {
+        "brokers": "127.0.0.1:9092",
+        "topic": "trades"
+    },
+    "depth_levels": 50,
+    "trades_interval": 0.1,
+    "ticker_interval": 1,
+    "max_subscriptions": 100
+}

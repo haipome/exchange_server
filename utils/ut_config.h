@@ -14,6 +14,7 @@
 # include "nw_clt.h"
 # include "nw_cli.h"
 # include "nw_http_svr.h"
+# include "nw_ws_svr.h"
 # include "ut_rpc_svr.h"
 # include "ut_rpc_clt.h"
 # include "ut_rpc_pool.h"
@@ -108,6 +109,17 @@ int init_log_cfg(nw_log_cfg *cfg, int levels);
  *         "thread_count": 0, "queue_limit": 0
  *     }
  *
+ *     "ws": {
+ *         "bind": "tcp@0.0.0.0:8081",                               required
+ *         "max_message_size": 65536,
+ *         "buf_limit": 0, "read_mem": 0, "write_mem": 0,
+ *         "reuse_port": false, "proxy_protocol": false,
+ *         "idle_timeout": 60, "ping_interval": 0,
+ *         "protocol": "...", "origin": "example.com",               none by default
+ *         "thread_count": 0, "queue_limit": 0,
+ *         "deflate": false, "deflate_level": 6, "deflate_min_size": 0
+ *     }
+ *
  *     "clt": {
  *         "name": "matchengine",                                    rpc only
  *         "addr": ["tcp@10.0.0.1:7316", "tcp@me.local:7316"],
@@ -123,6 +135,7 @@ int load_cfg_svr(const json_val *root, const char *key, nw_svr_cfg *cfg);
 int load_cfg_clt(const json_val *root, const char *key, nw_clt_cfg *cfg);
 int load_cfg_rpc_svr(const json_val *root, const char *key, rpc_svr_cfg *cfg);
 int load_cfg_http_svr(const json_val *root, const char *key, nw_http_svr_cfg *cfg);
+int load_cfg_ws_svr(const json_val *root, const char *key, nw_ws_svr_cfg *cfg);
 int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg);
 /* the callbacks of cfg are left as they are */
 int load_cfg_rpc_pool(const json_val *root, const char *key, rpc_pool_cfg *cfg);

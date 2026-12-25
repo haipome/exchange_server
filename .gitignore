@@ -9,6 +9,7 @@ utils/test/*
 !utils/test/makefile
 matchengine/matchengine
 accesshttp/accesshttp
+accessws/accessws
 historywriter/historywriter
 historyreader/historyreader
 klinewriter/klinewriter

@@ -709,7 +709,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 **Notification:**
 
-- The depth thread runs an rpc service, `depth_notify`. Downstream (cachecenter) connects to it; it needs no subscription and only sends heartbeats.
+- The depth thread runs an rpc service, `depth_notify`. Downstream (accessws) connects to it; it needs no subscription and only sends heartbeats.
 - When a tick builds new snapshots, it broadcasts one push packet to all connections: command 208, type push, body `[[market_id, version, time], ...]`, that is, the markets whose depth was updated in this tick. Markets whose order book did not change are not notified.
 - Only notify, do not push depth data: nobody may care about a given market, and a market has several precisions, so downstream decides which ones to pull.
 - When a connection's send buffer exceeds `buf_limit`, the connection is closed; nothing is queued. After downstream connects (including reconnects), it first pulls the depth of all markets, then updates according to notifications.

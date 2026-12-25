@@ -67,6 +67,8 @@ int main(void)
         "  \"me\": { \"addr\": [\"tcp@10.0.0.1:7316\", \"tcp@me.local:7316\"], \"max_pkg_size\": 1048576, \"heartbeat_timeout\": 3 },\n"
         "  \"http\": { \"bind\": \"tcp@127.0.0.1:8080\", \"max_request_size\": 5000, \"keep_alive_timeout\": 30, \"request_timeout\": 2.5,\n"
         "           \"proxy_protocol\": true, \"thread_count\": 2, \"queue_limit\": 700, \"buf_limit\": 9 },\n"
+        "  \"ws\": { \"bind\": \"tcp@127.0.0.1:8081\", \"max_message_size\": 4096, \"idle_timeout\": 90, \"ping_interval\": 20,\n"
+        "         \"origin\": \"example.com\", \"thread_count\": 3, \"deflate\": true, \"deflate_level\": 1, \"deflate_min_size\": 256 },\n"
         "  \"pool\": { \"addr\": \"tcp@10.0.0.1:7316\", \"max_pkg_size\": 1000, \"pool_size\": 4, \"max_pending\": 500, \"timeout\": 2.5 },\n"
         "  \"cli\": { \"bind\": \"tcp@127.0.0.1:7317\" },\n"
         "  \"fee\": \"0.001\", \"count\": 5, \"big\": 18446744073709551615, \"neg\": -1, \"ratio\": 0.5, \"on\": true\n"
@@ -100,6 +102,13 @@ int main(void)
     free(hs.binds);
     hs.binds = NULL;
     CHECK(load_cfg_http_svr(root, "me", &hs) < 0 && strstr(last_error(), "me.bind") == last_error()); printf("  %s\n", last_error());
+
+    nw_ws_svr_cfg ws; memset(&ws, 0, sizeof ws);
+    CHECK(load_cfg_ws_svr(root, "ws", &ws) == 0);
+    CHECK(ws.bind_count == 1 && ws.max_message_size == 4096 && ws.idle_timeout == 90 && ws.ping_interval == 20);
+    CHECK(ws.protocol == NULL && strcmp(ws.origin, "example.com") == 0 && ws.thread_count == 3 && ws.queue_limit == 0);
+    CHECK(ws.deflate && ws.deflate_level == 1 && ws.deflate_min_size == 256);
+    free(ws.binds); free((char *)ws.origin);
 
     rpc_pool_cfg pc; memset(&pc, 0, sizeof pc);
     CHECK(load_cfg_rpc_pool(root, "pool", &pc) == 0);

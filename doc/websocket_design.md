@@ -1,11 +1,10 @@
-# WebSocket push service design (draft)
+# WebSocket push service design
 
-Push market data, and each user's own orders, trades and balances, to clients (browsers, apps, API programs) in real time. It consists of two services:
+Push market data, and later each user's own orders, trades and balances, to clients (browsers, apps, API programs) in real time.
 
-- **ws service:** based on asnw's `nw_ws_svr`, multithreaded, can be deployed as multiple instances.
-- **cachecenter:** receives depth notifications from the matching engine, fetches depth in one place, and broadcasts it to all ws instances.
+- **accessws:** based on asnw's `nw_ws_svr`, multithreaded, can be deployed as multiple instances, each on its own.
 
-Status: **in design, not implemented**. Numbers marked "estimate" have not been measured. Benchmark them to confirm after implementation.
+Status: the public channels are **implemented** in `accessws/`: depth, trades, tickers. *Not yet:* the private channels (section 6), and the two tiers of users (section 5.5). Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -13,134 +12,114 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 
 **In scope**
 
-- Public channels: depth, latest trades.
-- Private channels (authentication required first): your own orders, trades, balances.
-- Depth has two tiers by user level: VIP connections get it pushed as soon as it arrives, regular connections get it after a delay of `delay_time` (section 5.3).
+- Public channels: depth (whole, then what changes), every trade, tickers.
+- *Not yet:* private channels (authentication required first): your own orders, trades, balances.
 
 **Out of scope**
 
-- Place an order, cancel an order: these go through the gateway and the matching engine's rpc, not through the ws service.
-- History queries: these go to the history database.
+- Place an order, cancel an order: these go through the gateway and the matching engine's rpc, not through accessws.
+- History queries: these go to the history reader; bars and the trades of before to the K-line reader.
 
 ---
 
 ## 2. Overall structure
 
 ```
-                 output                   ┌───────────── ws service (each instance) ──────────────────────────────────────┐
-matching engine ───────▶ Kafka ──────────▶│ Kafka thread: read a batch, compress, nw_hub_post                             │
-   │  ▲                                   │ main thread: receive depth from cachecenter, nw_hub_post;                     │
-   │  │ depth notification → order.depth  │              query online users' balances every second                        │
-   │  └──── cachecenter ── broadcast ────▶│        ▼                                                                      │
-   │        (one result for all instances)│ worker threads 0 … N-1 (on_hub_post)                                          │
-   │                                      │   own connections, own subscription table, send to this thread's subscribers  │──▶ clients
-   └──── asset.query ◀────────────────────│                                                                               │
-                                          └───────────────────────────────────────────────────────────────────────────────┘
+matching engine ── depth notification, order.depth ──┐
+Kafka (trades) ──────────────────────────────────────┼─▶ main thread ── nw_hub_post ──▶ worker threads 0 … N-1 ──▶ clients
+K-line reader ── kline.tickers ──────────────────────┘   writes each message once,      own connections, own table
+                                                         compresses it once             of who is on which topic
 ```
-
-Three inputs:
 
 | Input | Content | Source |
 |---|---|---|
-| Events | Trades, finished orders, balance history | Matching engine output, via Kafka |
-| Depth | Top N levels for each market and each merge precision | cachecenter broadcast (section 5) |
-| Balances | Available and frozen for each asset of online users | The ws service queries the matching engine every second (section 6) |
+| Depth | The best levels of a market, merged by a price step | The matching engine: a notification of what is new, then `order.depth` |
+| Trades | Every trade | The matching engine's output, via Kafka |
+| Tickers | The last 24 hours of every market | `kline.tickers` of the K-line reader, every second |
 
-The matching engine sends its output to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`).
+Any thing that can be subscribed to is a **topic**: the depth of a market and a step, the trades of a market, the ticker of a market, the tickers of all. The list is made at the start, from `market.list` of the engine, with the `depth_steps` of each market, and does not change: so a topic is a number, and tables are arrays. A market can be added only with a restart of the engine, and accessws is restarted with it.
 
 ---
 
-## 3. Thread model of the ws service
-
-### 3.1 Threads
+## 3. Threads
 
 | Thread | What it does |
 |---|---|
-| Worker threads 0 … N-1 | There are `thread_count` of them, from `nw_ws_svr_cfg`. Connections are spread across these threads, and all callbacks of a connection run in the thread it belongs to. Each thread maintains the subscription table of its own connections. Only that thread reads and writes it, with no locks |
-| Kafka thread | Reads Kafka. For each batch it reads, it encodes and compresses once, and hands the batch to all worker threads with `nw_hub_post` |
-| Main thread | Creates the ws server. Connects to cachecenter and, on receiving depth, hands it to all worker threads with `nw_hub_post`. Every second, collects online users and queries balances (section 6) |
+| Main thread | Accepts. Gets all three inputs, asynchronously: `as_kafka`, `rpc_clt` and `rpc_pool` all run on its loop, so no input needs a thread of its own. Writes each message as JSON, compresses it, and hands it to the workers |
+| Worker threads 0 … N-1 | Each has its own connections, and its own table of who is on which topic, which only it reads and writes: no lock |
 
-### 3.2 asnw interfaces used
+### 3.1 From a worker to the main thread: who is on what
 
-| Task | Interface (`nw_ws_svr.h`, `nw_hub.h`) | Runs in which thread |
-|---|---|---|
-| Each thread builds its own subscription table | `on_thread_start(svr, index)`, freed in `on_thread_stop` | Worker thread |
-| Each connection remembers its user, level, and what it subscribed to | `on_privdata_alloc`, `on_privdata_free`, read with `nw_ws_privdata(ses)` | The connection's thread |
-| Authenticate, subscribe, unsubscribe | `on_message` | The connection's thread |
-| On disconnect, clear its subscriptions | `on_close`; privdata is still valid at this point | The connection's thread |
-| Hand one piece of data to all worker threads | `nw_hub_post(svr->hub, data, size)`: copied once, shared by all threads | Called from any thread |
-| A worker thread receives this data | `on_hub_post(svr, index, data, size)`: called once in each worker thread; `data` is valid only during the callback | Worker thread |
-| Send to this thread's subscribers | `nw_ws_send_deflated(ses, ...)`, with both the original and the compressed data; it picks one based on whether the connection negotiated compression | Worker thread |
-| Collect data from all threads | `nw_hub_run(svr->hub, on_job, on_finish, on_cleanup, privdata)`: `on_job` runs once in each worker thread; after all are done, `on_finish` is called in the main thread | Called from the main thread |
+The main thread gets only the depth of topics that somebody is on. The workers do not tell it with messages; there is an array of counts, one for each topic: **how many workers have connections on it.** A worker adds one when it gets its first connection on a topic, and takes one off when it has lost the last: atomic, and rare, as the second client on a topic changes nothing. The main thread:
 
-### 3.3 Push flow
+- looks at the counts of a market when a notification comes for it;
+- looks at all of them every 0.1 s, for a topic that has got its first user, which it asks for at once, and for one that has lost the last, which it lets go. A few thousand integers.
 
-1. The publisher (the Kafka thread or the main thread) encodes a batch of messages as JSON, compresses it once with `nw_ws_deflate`, puts the original and the compressed data into one buffer, and calls `nw_hub_post` once. One call per batch, not one call per message.
-2. In each worker thread, `on_hub_post` looks up the subscribers in this thread's subscription table and calls `nw_ws_send_deflated` for each one.
-3. If `nw_hub_post` returns -1, some worker thread did not receive the data (its queue is over `queue_limit`, or memory ran out). The other threads have already received it. In this case, log it and count it, and do not resend. Otherwise the threads that did receive it would receive it twice.
+So the first on a topic waits up to 0.1 s longer for the first depth.
 
-Skeleton:
+### 3.2 From the main thread to the workers: the messages
 
-```c
-/* one per worker: only its own thread touches it */
-static __thread dict_t *topics;     /* topic -> the connections of this thread on it */
-
-/* the Kafka thread: a batch, compressed once */
-nw_hub_post(svr->hub, buf, size);
-
-/* every worker */
-static void on_hub_post(nw_ws_svr *worker, uint32_t index, const void *data, size_t size)
-{
-    /* the subscribers of this thread, one send each */
-}
-```
+`nw_hub_post` hands one block to every worker: copied once, shared by all. It has the update, the same compressed, and the whole state, for who comes later. In `on_hub_post`, each worker sends it to its connections on the topic: `nw_ws_send_deflated` picks the compressed form for those that agreed to it.
 
 ---
 
 ## 4. Channels
 
-| Channel | Authentication | Subscription key | Data source |
-|---|---|---|---|
-| Depth | No | Market id, merge precision, number of levels | cachecenter broadcast (section 5) |
-| Latest trades | No | Market id | Kafka `trades` |
-| My orders | Yes | user_id | Kafka: `au` (ask user) and `bu` (bid user) in `trades`, finished orders in `orders` |
-| My trades | Yes | user_id | Kafka `trades` |
-| My balances | Yes | user_id | Queried from the matching engine every second (section 6) |
+| Channel | Topic | Pushed |
+|---|---|---|
+| Depth | Market, step | At once the whole; then what changes, at most every `depth_interval_ms` of the engine (200 ms) |
+| Trades | Market | Every trade, gathered for `trades_interval` (100 ms) |
+| Ticker | Market, or all | At once; then every `ticker_interval` (1 s) those that have changed |
+| *Not yet:* my orders, my trades | User | From Kafka: `au` (ask user) and `bu` (bid user) in `trades`, finished orders in `orders` |
+| *Not yet:* my balances | User | Section 6 |
 
-- Private channels require authentication first. The connection's privdata records its user_id and level (VIP or regular). The subscription table is indexed by user_id.
-- The matching engine's `orders` records only finished orders (fully filled, or canceled after a partial fill). For an order that is partially filled and still rests in the book, track its progress by accumulating `trades`, or query `order.pending_detail`.
+The protocol is in `accessws/README.md`.
+
+- **No trade is left out or merged**, as clients build the last bar of a K-line from them (`doc/kline_design.md`, section 7). accessws reads Kafka as a broadcast consumer, from its start on; a client has the trades of before from `kline.trades`, and goes on from its `last_id`.
+- **The engine's `orders` records only finished orders** (fully filled, or canceled after a partial fill). For an order that is partially filled and still rests in the book, track its progress by accumulating `trades`, or query `order.pending_detail`.
 
 ---
 
-## 5. Depth: the matching engine notifies, cachecenter fetches and broadcasts
+## 5. Depth
 
-For each market, the matching engine generates a depth snapshot every `depth_interval_ms` (default 200 ms), only if the order book has changed, and tells downstream on the depth notification port (`matchengine_design.md` section 13). On a notification, cachecenter fetches the depth and broadcasts the same result to all ws instances at once. All ws instances push the same depth at the same time. The query load on the matching engine does not depend on the number of ws instances.
+### 5.1 Getting it
 
-### 5.1 cachecenter
+The matching engine makes the depth of a market anew every `depth_interval_ms`, if its book has changed, and says so on its depth notification port (`matchengine_design.md`, section 13). accessws then asks `order.depth` for each topic of that market that somebody is on. One query of a topic runs at a time; if a notification comes meanwhile, one more follows. After the port is connected again, all topics in use are asked for.
 
-- **Standalone service:** based on asnw and ut_rpc. The rpc server accepts subscriptions from ws instances. The rpc client connects to the matching engine.
-- **Subscription:** ws instances use long-lived rpc connections and subscribe by (market, merge precision). cachecenter records which ws instances are on each subscription key.
-- **Receive notifications, fetch:** It stays connected to the matching engine's depth notification port. On a notification for a market, it calls `order.depth` once for each merge precision of that market that has subscribers. The notifications of different markets are spread across the interval, so the fetches are spread too.
-- **Version:** The `version` in the reply should equal the version in the notification. Broadcast only if the results for all precisions of the same market have the same version. A larger version means the matching engine has already switched to the next snapshot. Discard this batch of results and wait for the next notification.
-- **Connect and reconnect:** After connecting to the depth notification port, first fetch once for every subscribed key, then update on notifications. If the notification connection drops, after reconnecting, likewise fetch everything once first.
-- **Broadcast:** Encode the result once, and send the same bytes to all ws instances subscribed to this key. When there is no new notification, also resend the latest copy every `depth_resend_timeout`, so that instances that just connected or lost messages can catch up.
-- **Cache:** Keep the latest copy for each key. When a ws instance subscribes, send it one copy immediately.
+Only `"0"` (not merged) and the `depth_steps` of a market can be subscribed to: any other step would be one more query of the engine for each depth, and a client could ask for thousands.
 
-### 5.2 ws instance
+### 5.2 Whole, and what changes
 
-- When the main thread receives depth from cachecenter, it hands it to all worker threads with `nw_hub_post` (section 3.3).
-- Each worker thread keeps the latest copy for each subscription key. When a client subscribes, push this copy to it immediately.
-- Push the complete top N levels to the client. The client replaces its copy directly.
+The main thread keeps the depth of each topic as it was published last, and compares: both are in the order of the price, so it is one walk over the two. A level that is new or has another amount is sent, one that is gone, or has fallen out of the levels that are shown, with the amount `"0"`. Nothing is sent if none has changed, as when the book changed only below them.
 
-### 5.3 VIP and regular connections
+How much smaller an update is depends on how much of the book moves in 200 ms. With orders all over the book, 2000 a second: half of the whole for a depth that is not merged; for one that is merged so far that every level changes, nothing is gained.
+
+### 5.3 No update is ever lost
+
+- Each update has its `version` and the `prev_version` it follows.
+- **A worker keeps the state** of each topic, as it was told last. A client that subscribes gets it at once, and after it the updates. So all clients on a topic, on one worker, have the version that the worker has: nothing has to be kept for each connection.
+- **A worker that missed a message** (its queue was over `queue_limit`) sees that `prev_version` is not what it has, and sends the whole state, which comes with every message, in place of the update. A message of trades has no state: there the clients of the topic are closed, and connect again.
+- **A client that reads too slowly** is closed (section 7), not passed over.
+- A topic that nobody is on is forgotten by the workers: who comes next does not get an old state.
+
+### 5.4 Why there is no service between the engine and accessws
+
+A service that gets the depth once and gives it to all instances (a "cachecenter") would keep the load of the engine the same for any number of them. It is not needed for a few: `order.depth` costs the engine about 30 microseconds of a core (measured, the network included) and takes no lock of the market. 100 busy markets with 4 topics each, 5 times a second, are 0.06 of a core for each instance. It would be one more thing that can fail, for all clients at once, and one more hop.
+
+When there are ten instances or more, it can be put between without a change here: if it offers the two interfaces of the engine, the notification port and `order.depth`, only the addresses in the config of accessws change.
+
+### 5.5 VIP and regular connections
+
+*Not yet.*
 
 - **VIP connections:** The worker thread pushes depth as soon as it receives it.
-- **Regular connections:** Push after a delay of `delay_time` (default 10 ms). The data in `on_hub_post` is valid only during the callback, so the worker thread copies this depth into its own delay queue, and when the time is up, pushes it to this thread's regular subscribers. If a new copy for the same subscription key arrives during the delay, push only the latest one.
-- A connection's level is set at authentication and recorded in privdata. Unauthenticated connections are treated as regular.
+- **Regular connections:** Push after a delay of `delay_time` (default 10 ms): the worker keeps the message until then. Its level is set at authentication; unauthenticated connections are regular.
 
 ---
 
 ## 6. Balances: refresh online users every second
+
+*Not yet.*
 
 Every second, the ws service queries the balances of all online users, and pushes only the ones that changed.
 
@@ -158,30 +137,39 @@ After placing an order, the client can first deduct the available balance locall
 
 ## 7. Slow clients
 
-- In `nw_ws_svr_cfg`, `buf_limit` limits the send buffer of each connection, and `queue_limit` limits the queue handed to each worker thread.
+- `buf_limit` of `nw_ws_svr_cfg` limits what waits for each connection, and `queue_limit` what waits for each worker thread.
 - A connection over the limit is disconnected right away. The client reconnects and subscribes again.
 
 ---
 
 ## 8. Compression
 
-With permessage-deflate enabled, each message is compressed only once, by the publisher (the Kafka thread or the main thread, with `nw_ws_deflate`). The original and the compressed data are handed to the worker threads together. Worker threads send with `nw_ws_send_deflated`: connections that negotiated compression get the compressed data, other connections get the original.
+With permessage-deflate, each update is compressed once, by the main thread (`nw_ws_deflate`), for all. The whole state is compressed for each client that gets it (by `nw_ws_send_text`), as that is rare. Measured: an update of the depth is 1425 bytes, and 500 compressed.
 
 ---
 
-## 9. Kafka
+## 9. Failures
 
-- Every ws instance needs all messages: each instance uses its own consumer group, or manually assigns all partitions. On startup, it reads from the latest offset.
-- The Kafka thread is a separate thread, so its blocking reads do not affect the event loop.
-- The matching engine writes an event to its output only after the binlog holds its request (matchengine_design.md 9.5), so an event pushed to clients is not undone by a process crash. With `binlog_fsync` off (the default), a power loss can still lose the last binlog writes, and with them events already pushed. For balances, the periodic query in section 6 is authoritative.
+- **The engine is away:** no depth comes. When it is back, all topics in use are asked for, and the clients get what has changed since: they notice a pause and nothing else. The trades and tickers go on as far as there are any.
+- **The K-line reader is away:** no tickers; **Kafka is away:** no trades. The rest goes on.
+- **accessws is restarted:** the clients connect again, to any instance, and subscribe again.
+- The matching engine writes an event to its output only after the binlog holds its request (`matchengine_design.md`, section 9.5), so an event pushed to clients is not undone by a process crash. With `binlog_fsync` off (the default), a power loss can still lose the last binlog writes, and with them events already pushed.
 
 ---
 
-## 10. To be decided
+## 10. Measured
 
-- Message format: the JSON structure of authentication, subscribe, unsubscribe and push messages.
-- Depth: cachecenter's resend interval, the maximum number of levels, the allowed merge precisions; whether to split it into multiple processes by market.
+On 4 cores, with the engine, Kafka and the clients on them too, 2 worker threads, 2000 orders and cancels a second in one market, all clients on its depth:
+
+| Clients | Messages a second | accessws | From the depth of the engine to the client |
+|---|---|---|---|
+| 1,000 | 5,000 | 0.04 of a core | 3 ms (half), 6 ms (99%) |
+| 10,000 | 50,000 | 0.35 of a core, 0.41 with compression | 19 ms (half), 43 ms (99%) |
+
+---
+
+## 11. To be decided
+
+- Authentication, for the private channels: a token of the web login, or a signature with an API key.
 - Where the user level comes from; whether `delay_time` has multiple tiers by level.
-- Whether latest trades and market status also go through cachecenter.
-- cachecenter is a single point of failure; whether to add a primary and a standby.
-- Benchmark: the cost of each batch `nw_hub_post`, how many connections a single worker thread can push to, the memory limit for slow clients.
+- Limits by address: connections, and requests a second.

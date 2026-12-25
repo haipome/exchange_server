@@ -1,0 +1,65 @@
+/*
+ * The topics: everything that can be subscribed to.
+ *
+ * They are made once, from the list of markets of the engine, before the
+ * worker threads: then all is only read, but for the count of the users of a
+ * topic. A topic is known by its number, 0 to topic_count() - 1.
+ */
+
+# ifndef _AW_TOPIC_H_
+# define _AW_TOPIC_H_
+
+# include <stdbool.h>
+# include <stdint.h>
+
+# include "ut_json.h"
+
+typedef enum topic_kind {
+    TOPIC_DEPTH,                    /* of a market, merged by a price step */
+    TOPIC_TRADES,                   /* of a market */
+    TOPIC_TICKER,                   /* of a market */
+    TOPIC_TICKERS,                  /* of all markets */
+} topic_kind;
+
+typedef struct topic_t {
+    topic_kind  kind;
+    uint32_t    market_id;          /* 0 for TOPIC_TICKERS */
+    char       *step;               /* of TOPIC_DEPTH: "0" for not merged */
+} topic_t;
+
+/* the topics of a market */
+typedef struct market_topics {
+    uint32_t    market_id;
+    uint32_t    depth;              /* the first of depth_count, one for each step */
+    uint32_t    depth_count;
+    uint32_t    trades;
+    uint32_t    ticker;
+} market_topics;
+
+/* no topic of that kind */
+# define TOPIC_NONE     UINT32_MAX
+
+/* from the result of market.list. -1 if it is not that, or without memory */
+int init_topic(const json_val *market_list);
+void fini_topic(void);
+
+uint32_t topic_count(void);
+const topic_t *topic_at(uint32_t topic);
+/* TOPIC_NONE if there is no such market, or step */
+uint32_t topic_find_depth(uint32_t market_id, const char *step);
+uint32_t topic_tickers(void);
+
+uint32_t topic_market_count(void);
+const market_topics *topic_market_at(uint32_t index);
+const market_topics *topic_find_market(uint32_t market_id);
+
+/*
+ * How many worker threads have connections on a topic. A worker says when it
+ * has the first, and when it has none left; the main thread asks, and gets
+ * for the topics that are used only what it publishes. Any thread.
+ */
+void topic_enter(uint32_t topic);
+void topic_leave(uint32_t topic);
+bool topic_used(uint32_t topic);
+
+# endif
