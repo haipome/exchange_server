@@ -8,7 +8,7 @@ The history of every user: finished orders, trades and balance changes, from the
 
 Why MySQL and not PostgreSQL: section 9.
 
-Status: **in design, not implemented**. Numbers marked "estimate" have not been measured.
+Status: the writer (`historywriter/`) and the reader (`historyreader/`) are **implemented**, without what is marked *not yet*: the time to id (section 4.4) and with it the queries of a range of time, the cleaner, the columnar database, and a few filters (section 5.1). Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -40,7 +40,7 @@ clients ◀── gateway ◀── history readers (no state) ◀── MySQL (
                         history cleaner ──────────────▶ MySQL (primary)
 ```
 
-The engine sends its events to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`): orders and balance history keyed by user, trades by market. A message is never written twice by the engine; the writer may still read one twice (after a restart, from the last offsets its group committed: section 6.2), and `INSERT IGNORE` writes it once (section 6.1).
+The engine sends its events to Kafka, in the topics `orders`, `trades` and `balances` (see `matchengine/README.md`): orders and balance history keyed by user, trades by market. A message is never written twice by the engine; the writer may still read one twice (after a restart, from the last offsets its group committed: section 6.2), and its row is written once (section 6.1).
 
 ---
 
@@ -61,7 +61,7 @@ The engine sends its events to Kafka, in the topics `orders`, `trades` and `bala
 
 If one database is not enough, then congratulations: the exchange is a success, and the history can be split over several.
 
-**Partitions.** Each table is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
+**Partitions.** The tables are in `historywriter/schema.sql`. Each is one partitioned table, `PARTITION BY HASH (user_id) PARTITIONS 100`: a row goes to partition `user_id % 100`, and a query or a delete with `user_id = ?` reads only that partition (partition pruning). Each partition is a table of its own on disk, with its own indexes. The application names the table, never a partition. MySQL asks that every unique key of a partitioned table holds the column it is partitioned by: every primary key here begins with `user_id`.
 
 ### 4.1 Finished orders
 
@@ -81,7 +81,7 @@ CREATE TABLE order_history (
     filled_money  DECIMAL(38,18)   NOT NULL,
     money_fee     DECIMAL(38,18)   NOT NULL,
     stock_fee     DECIMAL(38,18)   NOT NULL,
-    source        VARCHAR(31) CHARACTER SET ascii NOT NULL,   -- SOURCE_MAX_LEN of the engine
+    source        VARCHAR(31)      NOT NULL,   -- SOURCE_MAX_LEN of the engine
     PRIMARY KEY (user_id, order_id),
     KEY idx_user_market (user_id, market_id, order_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
@@ -124,12 +124,12 @@ CREATE TABLE balance_history (
     user_id    INT UNSIGNED     NOT NULL,
     balance_id BIGINT UNSIGNED  NOT NULL,   -- from the engine
     asset_id   INT UNSIGNED     NOT NULL,
-    business   VARCHAR(31) CHARACTER SET ascii NOT NULL,   -- BUSINESS_NAME_MAX_LEN of the engine
+    business   VARCHAR(31)      NOT NULL,   -- BUSINESS_NAME_MAX_LEN of the engine
     business_id BIGINT UNSIGNED NOT NULL,   -- `bi`: of asset.update, or the trade id
     time       BIGINT UNSIGNED  NOT NULL,
     `change`   DECIMAL(38,18)   NOT NULL,
     balance    DECIMAL(38,18)   NOT NULL,   -- the total after the change, available + frozen (`bl`)
-    detail     VARCHAR(4096)    NOT NULL DEFAULT '',   -- JSON, at most 4096 bytes in the engine
+    detail     VARCHAR(4096)    NOT NULL,   -- JSON, at most 4096 bytes in the engine; '' for none
     PRIMARY KEY (user_id, balance_id),
     KEY idx_user_asset    (user_id, asset_id, balance_id),
     KEY idx_user_business (user_id, business, balance_id)
@@ -144,6 +144,8 @@ CREATE TABLE balance_history (
 `detail` is the `detail` of `asset.update`, as the request gave it, or for a trade or a fee `{"mi", "m", "o"}`: the market and the order (the trade is `business_id`).
 
 ### 4.4 Time to id
+
+*Not yet.*
 
 ```sql
 CREATE TABLE id_by_minute (
@@ -185,10 +187,14 @@ The queries of the web site, the app and the API, each of one user, the one who 
 | **Balances:** the balance changes of a user, of a range of time | none, time | primary key | |
 | … of an asset | asset | `idx_user_asset` | |
 | … of a business (`deposit`, `withdraw`, `trade`, `fee`) | business | `idx_user_business` | without it, the deposits of a user who trades much are far apart among the trades and fees |
-| … of an asset and a business | both | one of the two, and a filter on the other | |
+| … of an asset and a business | both | `idx_user_business`, and a filter on the asset | the deposits of a user are few, the changes of an asset it trades are many |
 | A change by the caller's id: the wallet, or support, checks a deposit or a withdrawal | business, `business_id` | `idx_user_business`, and a filter on `business_id` | the deposits of a user are few; with the asset too, it is one row |
 
 Every one is a range of ids of one user, on an index that begins with `user_id`: a page costs a few pages of the index, however deep (section 3), and a query reads the partition of its user only.
+
+Implemented are the filters by market and side (orders, trades), by asset and business (balances), an order by its id and the trades of an order. *Not yet:* `type`, `finish`, `role`, a range of time, oldest first, and `business_id`.
+
+**A user who trades with itself** has two rows of one trade. A page that ended between them would lose the second, as the next page begins below the id: a page ends between two ids, and may have one row more than was asked.
 
 The readers send every query with the index named (`FORCE INDEX`), as they know which one fits, and the plan does not change with the statistics of a table.
 
@@ -204,6 +210,8 @@ The readers send every query with the index named (`FORCE INDEX`), as they know 
 | Statistics over all users, rankings | Over every user | The columnar database |
 
 ### 5.3 A range of time
+
+*Not yet.*
 
 Ids grow with time, so a range of time is a range of ids: the reader takes the `first_id` of the minute of the start and of the minute after the end, and scans that range of ids on the index of the query, with `time >= ? AND time < ?` as well for the edges. Ids of different markets can be out of the order of time by a few milliseconds, as several writer threads of the engine make them: the range of ids is taken a minute wider, and the condition on time is exact.
 
@@ -222,20 +230,23 @@ No index on time is needed for this.
 
 ### 6.1 Batches
 
-- Events are read from Kafka, and put into one multi-row `INSERT IGNORE` for each table. A statement goes to MySQL when it reaches 1 MB, or every 0.5 s, on a pool of a few connections of `as_mysql`, asynchronously (section 6.5): the main thread reads Kafka, makes the statements and keeps the offsets, and never waits for MySQL.
-- **`INSERT IGNORE`:** a row already there (same primary key) is passed over, and the other rows of the statement are written. So reading an event twice writes it once.
-- Trades also go, in batches, to the columnar database. A message of a trade counts as written (section 6.2) once its rows are in both: in MySQL and in the columnar database.
+- Events are read from Kafka, and put into one multi-row `INSERT` for each table. A statement goes to MySQL when it reaches 1 MB, or after 0.5 s, with `as_mysql`, asynchronously (section 6.5): the main thread reads Kafka, makes the statements and keeps the offsets, and never waits for MySQL.
+- **One statement of a table runs at a time,** while the next one fills. The statements of a table then end in the order of their messages, which makes the offsets simple (section 6.2), and never wait for the locks of each other. When MySQL is slow the statements get bigger, up to a limit (section 6.3). When one writer is not enough, more join its group, and Kafka shares the partitions out.
+- **`ON DUPLICATE KEY UPDATE time = time`:** a row already there (same primary key) stays as it is, and the other rows of the statement are written. So reading an event twice writes it once. Not `INSERT IGNORE`, which does that too, but makes warnings of all other errors: a number that does not fit is written as the biggest that does. The two are equally fast (measured: 47,000 to 53,000 rows a second each, on 4 cores with Kafka and the writer on them too).
+- **Strings** (`source`, `business`, `detail`) come from requests, and are parameters, escaped by `as_mysql`; numbers are checked to be numbers, and go into the statement as they are.
+- *Not yet:* trades also go, in batches, to the columnar database. A message of a trade counts as written (section 6.2) once its rows are in both: in MySQL and in the columnar database.
 
 ### 6.2 The place of reading
 
-The writer is a consumer of a group of Kafka (asnw's `as_kafka`, without `auto_ack`), on the three topics. Kafka keeps where a group is in each partition: what was acked is committed every few seconds. A message is acked (`as_kafka_ack`) **only once every statement with a row of it has been written (and its batch of the columnar database, for a trade), and every message before it in its partition**: for each partition, the writer keeps the offsets of its statements in flight, and acks the highest one below which none is still waiting or failing. After a crash, or when a rebalance gives a partition to another writer, it is read again from the last commit; what was written already is passed over by `INSERT IGNORE`.
+The writer is a consumer of a group of Kafka (asnw's `as_kafka`, without `auto_ack`), on the three topics. Kafka keeps where a group is in each partition: what was acked is committed every few seconds. A message is acked (`as_kafka_ack`) **only once its rows have been written, and those of every message before it in its partition**. A topic goes to one table, and the statements of a table run one after the other: so when a statement is written, the last offset it has of each partition is acked. After a crash, or when a rebalance gives a partition to another writer, it is read again from the last commit; the rows written already stay as they are.
 
 The order of the messages does not matter here: each row has its own key, from the engine, and the tables are not changed but by inserts. The topics are split by user (orders, balances) and by market (trades) for the other services.
 
 ### 6.3 Failures and back pressure
 
-- A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again, and `INSERT IGNORE` passes over the rows it wrote. One refused (an error of MySQL) is retried after a pause, and logged. It is never dropped: the offset can't move past it.
-- When the statements waiting pass a limit, the writer stops reading Kafka (`as_kafka_consumer_pause`), and goes on (`as_kafka_consumer_resume`) once every queue is below the limit again; it stays in its group meanwhile.
+- A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again a second later, and the rows it wrote stay as they are. One refused (an error of MySQL) is sent again too, and logged. It is never dropped: the offset can't move past it.
+- When the statement of a table that fills reaches a limit (8 MB), as the one before still runs, the writer stops reading Kafka (`as_kafka_consumer_pause`), and goes on (`as_kafka_consumer_resume`) once every table is below the limit again; it stays in its group meanwhile.
+- A message that is not what the engine writes ends the writer, with its place in the log. To pass over it would lose a row and tell nobody.
 - While the writer is stopped, or behind, the events wait in Kafka. They must be kept longer than the writer may be away: the retention of the three topics (7 days, say) is the longest the history can be behind and still come back whole.
 
 ### 6.4 Indexes and writing
@@ -247,12 +258,14 @@ A row of `order_history` updates two B+ trees, the primary key and one index; of
 The reader and the writer both use `as_mysql`, asynchronously, rather than the blocking calls on the threads of a `nw_job`. Either way MySQL runs one statement at a time on a connection, so how many run at once is the number of connections; what changes is the program:
 
 - **Reader:** many small queries, each one statement, mostly waiting for MySQL. Blocking, a query in flight takes a thread, and a slow replica takes them all. Asynchronous, a thread has as many in flight as its connections take, each with a timeout, and with a limit on the queries that wait for a connection, so that a slow replica is answered with errors soon, not with a queue that grows. A query is one statement, so its callback is one step, not a chain.
-- **Writer:** few, big statements; a pool of blocking threads would do as well. Asynchronous keeps all its state on one thread: what was read from Kafka, the statements in flight and their offsets, what was acked. And the cases of `as_mysql` are the ones of section 6.3: refused, or not known, which is sent again.
-- **The cost:** the statements are made on the main thread of the writer (rows escaped into the text: `as_mysql` has no prepared statements). At thousands of trades a second that is little (estimate); if it is not, they can be made on `nw_job` threads and only sent from the main thread. The calls of Connector/C that do not block switch between coroutines, which costs a little on each call; not measured.
+- **Writer:** few, big statements, one for each table at a time; blocking threads would do as well. Asynchronous keeps all its state on one thread: what was read from Kafka, the statements in flight and their offsets, what was acked. And the cases of `as_mysql` are the ones of section 6.3: refused, or not known, which is sent again.
+- **The cost:** the statements are made on the main thread of the writer (rows escaped into the text: `as_mysql` has no prepared statements). That is little: 0.2 of a core at 50,000 rows a second. The calls of Connector/C that do not block switch between coroutines, which costs a little on each call; not measured.
 
 ---
 
 ## 7. What a user keeps
+
+*Not yet.*
 
 Each user keeps, in each table:
 
@@ -263,7 +276,7 @@ A row is deleted only when it is beyond both. Most users never reach `keep_rows`
 
 The cleaner:
 
-1. Finds the users over `keep_rows` in a table: the writer adds the rows it writes to a count for each user and table (in Redis), and the cleaner reads the counts. A count can be too high: rows read again after a restart are counted though `INSERT IGNORE` passes over them. That costs one scan in step 2, which finds fewer rows and deletes nothing, and step 4 sets it right.
+1. Finds the users over `keep_rows` in a table: the writer adds the rows it writes to a count for each user and table (in Redis), and the cleaner reads the counts. A count can be too high: rows read again after a restart are counted though they were there. That costs one scan in step 2, which finds fewer rows and deletes nothing, and step 4 sets it right.
 2. For such a user, takes the id of the row at position `keep_rows` from the newest (a scan of the primary key, backward, of `keep_rows` entries) and the first id of `keep_days` days ago (`id_by_minute`). Rows with an id below the smaller of the two are deleted.
 3. Deletes them in batches, with a pause between batches, so that no transaction is long and the replicas keep up:
 
@@ -297,7 +310,7 @@ Every query and every delete here is a range of ids of one user. What decides is
 | Deleting the old rows of a user | One range of the primary key | Rows spread over the heap, and room taken until vacuum frees it; the cleaner deletes all the time |
 | Keeping the rows of a user together | Needs nothing | Rewrite each partition from time to time in key order (`pg_repack --order-by`), or a covering primary key that doubles the data |
 | Writing a row | Into the place of its user in the primary key | At the end of the heap, cheaper; the indexes as in MySQL |
-| Writing a row twice | `INSERT IGNORE` | `INSERT … ON CONFLICT DO NOTHING`: the same |
+| Writing a row twice | `INSERT … ON DUPLICATE KEY UPDATE`, with nothing changed | `INSERT … ON CONFLICT DO NOTHING`: the same |
 | Partitions by user | `PARTITION BY HASH (user_id)`, partition `user_id % 100` | `PARTITION BY HASH (user_id)`, with its own hash function: the same |
 | Amounts | `DECIMAL` of fixed size | `numeric`, by the digits a value has: usually smaller |
 | Index hints | `FORCE INDEX` | None; the planner chooses (`pg_hint_plan` as an extension) |

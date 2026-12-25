@@ -64,6 +64,11 @@ static method_t method_list[] = {
     { "order.pending_detail",  "matchengine", CMD_ORDER_PENDING_DETAIL, 0 },
     { "market.list",           "matchengine", CMD_MARKET_LIST, 0 },
     { "market.status",         "matchengine", CMD_MARKET_STATUS, 0 },
+    { "history.orders",        "historyreader", CMD_HISTORY_ORDERS, 0 },
+    { "history.order_detail",  "historyreader", CMD_HISTORY_ORDER_DETAIL, 0 },
+    { "history.trades",        "historyreader", CMD_HISTORY_TRADES, 0 },
+    { "history.order_trades",  "historyreader", CMD_HISTORY_ORDER_TRADES, 0 },
+    { "history.balances",      "historyreader", CMD_HISTORY_BALANCES, 0 },
 };
 
 # define METHOD_COUNT (sizeof(method_list) / sizeof(method_list[0]))

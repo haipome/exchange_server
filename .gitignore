@@ -9,5 +9,7 @@ utils/test/*
 !utils/test/makefile
 matchengine/matchengine
 accesshttp/accesshttp
+historywriter/historywriter
+historyreader/historyreader
 test/__pycache__/
 test/me_bench

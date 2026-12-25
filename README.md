@@ -116,6 +116,7 @@ Commands:
 - **Persistence:** a binlog of every state change, plus periodic snapshots. A restart loads the last snapshot and replays the binlog after it. Each snapshot comes with a summary file for reconciliation: the total of each asset over all users, a check that the frozen balances are what the resting orders hold, and for each market its last price, best prices, and the orders, amounts and frozen assets of each side. The reply to a write request is sent only after the binlog is written, so a change whose reply says success survives a process crash; a request with no reply may be lost. By default there is no fsync, so a power loss also loses what the OS has not put on disk yet; with `binlog_fsync` on, replies wait for `fdatasync`.
 - **Output:** orders, trades and balance history are sent to Kafka as JSON, trades keyed by market and the rest by user, so each keeps its order; a message is never written twice.
 - **HTTP:** `accesshttp` takes JSON-RPC over HTTP from the programs inside the network and passes it to the engine.
+- **History:** `historywriter` writes finished orders, trades and balance changes from Kafka to MySQL, and `historyreader` answers the queries of users.
 - **Operations:** a command-line interface to view status, suspend or resume a market, reload fee rates, take a snapshot now, and change the log level.
 
 ## Not implemented
@@ -123,7 +124,7 @@ Commands:
 - Order types such as stop orders, maker-only, IOC/FOK; self-trade prevention;
 - Margin, futures, options;
 - Hot primary/standby failover (it is a single machine now, and recovers by restarting);
-- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), the history of users (a design draft: [`doc/history_design.md`](doc/history_design.md)), the gateway for customers, with authentication and limits (a design draft: [`doc/gateway_design.md`](doc/gateway_design.md)), index prices (a design draft: [`doc/index_design.md`](doc/index_design.md));
+- Market data and WebSocket push (a design draft exists, see [`doc/websocket_design.md`](doc/websocket_design.md)), K-lines (a design draft: [`doc/kline_design.md`](doc/kline_design.md)), history by a range of time, and its cleaning (see [`doc/history_design.md`](doc/history_design.md)), the gateway for customers, with authentication and limits (a design draft: [`doc/gateway_design.md`](doc/gateway_design.md)), index prices (a design draft: [`doc/index_design.md`](doc/index_design.md));
 - Monitoring metrics, reconciliation tools.
 
 ## Quick start
@@ -153,8 +154,10 @@ For the interface, config and command line, see [`matchengine/README.md`](matche
 asnw/          Network framework: multithreaded server, client, task queue, WebSocket, log, etc., based on libev; and asynchronous clients of Kafka, MySQL and Redis (as_kafka, as_mysql, as_redis, each a library of its own)
 utils/         Common components: fixed-point numbers, dictionary, skip list, JSON, config, rpc protocol, read-write lock (the log and the crash handler are asnw's nw_log)
 matchengine/   Matching engine
-accesshttp/    HTTP JSON-RPC to the rpc of the engine
-test/          Functional tests (me_test.py, and ah_test.py of accesshttp), crash test (me_crash_test.py), the benchmark tool (me_bench.c) and its prices (prices.json)
+accesshttp/    HTTP JSON-RPC to the rpc of the engine and the history reader
+historywriter/ Kafka to MySQL: finished orders, trades and balance changes
+historyreader/ The history of a user, from MySQL, over rpc
+test/          Functional tests (me_test.py, ah_test.py of accesshttp, history_test.py of the history), crash test (me_crash_test.py), the benchmark tool (me_bench.c) and its prices (prices.json)
 doc/           Design documents
 ```
 

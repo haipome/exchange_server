@@ -1,0 +1,28 @@
+{
+    "log": {
+        "path": "/var/lib/historywriter/log/hw",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
+        "keep": 7
+    },
+    "kafka": {
+        "brokers": "127.0.0.1:9092",
+        "group": "historywriter",
+        "topics": {
+            "orders": "orders",
+            "trades": "trades",
+            "balances": "balances"
+        }
+    },
+    "mysql": {
+        "host": "127.0.0.1",
+        "port": 3306,
+        "user": "history",
+        "password": "history",
+        "database": "history",
+        "timeout": 30
+    },
+    "flush_interval": 0.5,
+    "batch_size": 1048576,
+    "batch_max": 8388608
+}

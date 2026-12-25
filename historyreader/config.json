@@ -1,0 +1,23 @@
+{
+    "log": {
+        "path": "/var/lib/historyreader/log/hr",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
+        "keep": 7
+    },
+    "svr": {
+        "bind": "tcp@127.0.0.1:7416",
+        "max_pkg_size": 65536,
+        "thread_count": 2
+    },
+    "mysql": {
+        "host": "127.0.0.1",
+        "port": 3306,
+        "user": "history",
+        "password": "history",
+        "database": "history",
+        "pool_size": 4,
+        "max_waiting": 1000,
+        "timeout": 3
+    }
+}

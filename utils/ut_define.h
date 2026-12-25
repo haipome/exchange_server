@@ -25,6 +25,13 @@
 # define CMD_MARKET_LIST            301
 # define CMD_MARKET_STATUS          303
 
+/* of the history reader */
+# define CMD_HISTORY_ORDERS         401
+# define CMD_HISTORY_ORDER_DETAIL   402
+# define CMD_HISTORY_TRADES         403
+# define CMD_HISTORY_ORDER_TRADES   404
+# define CMD_HISTORY_BALANCES       405
+
 /*
  * Error codes, in the "code" of the error of a reply.
  */

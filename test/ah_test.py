@@ -19,7 +19,8 @@ import tempfile
 import threading
 import time
 
-os.environ["ME_TEST_KAFKA"] = "off"
+if __name__ == "__main__":
+    os.environ["ME_TEST_KAFKA"] = "off"
 import me_test as T
 from me_client import ASK, BID
 
@@ -55,7 +56,8 @@ class Http:
 
 
 class Access:
-    def __init__(self, binary, workdir):
+    def __init__(self, binary, workdir, history_port=17416):
+        """history_port: of a history reader, or of nothing"""
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "accesshttp", "config.json")
         cfg = json.load(open(path))
         cfg["log"]["path"] = os.path.join(workdir, "ah_log", "ah")
@@ -65,6 +67,7 @@ class Access:
         engine["addr"] = f"tcp@127.0.0.1:{T.PORT}"
         engine["reconnect_timeout"] = 0.2
         engine["timeout"] = TIMEOUT
+        cfg["services"]["historyreader"]["addr"] = f"tcp@127.0.0.1:{history_port}"
         self.config = os.path.join(workdir, "accesshttp.json")
         json.dump(cfg, open(self.config, "w"))
         self.proc = subprocess.Popen([binary, self.config])

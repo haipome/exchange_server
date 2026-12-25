@@ -1,6 +1,6 @@
 # accesshttp
 
-HTTP JSON-RPC to the rpc of the services: it finds the service and the command of a method by its name, sends the params on, and gives the service's reply back as it is. The matching engine is the only service for now. It is the web gateway of [`doc/gateway_design.md`](../doc/gateway_design.md), for the programs inside the network.
+HTTP JSON-RPC to the rpc of the services: it finds the service and the command of a method by its name, sends the params on, and gives the service's reply back as it is. The services are the matching engine and the history reader. It is the web gateway of [`doc/gateway_design.md`](../doc/gateway_design.md), for the programs inside the network.
 
 **It checks no one, and passes on `asset.update`, which gives a user money. Never open it to the internet.** The shipped config listens on 127.0.0.1 only.
 
@@ -23,7 +23,7 @@ curl -d '{"id": 7, "method": "order.put_limit", "params": [1, 1, 2, "0.5", "6000
 ```
 
 - `POST` with a JSON-RPC 1.0 request: `id` an integer of 0 or more, `method` a name, `params` an array. The path is not looked at. A `GET` answers `ok`, for the check of a load balancer.
-- Methods, all of the matching engine: `asset.list`, `asset.query`, `asset.update`, `order.put_limit`, `order.put_market`, `order.cancel`, `order.depth`, `order.pending`, `order.pending_detail`, `market.list`, `market.status`. Their params and results are those of the engine, see [`matchengine/README.md`](../matchengine/README.md), section rpc.
+- Methods of the matching engine: `asset.list`, `asset.query`, `asset.update`, `order.put_limit`, `order.put_market`, `order.cancel`, `order.depth`, `order.pending`, `order.pending_detail`, `market.list`, `market.status`. Their params and results are those of the engine, see [`matchengine/README.md`](../matchengine/README.md), section rpc. Of the history reader: `history.orders`, `history.order_detail`, `history.trades`, `history.order_trades`, `history.balances`, see [`historyreader/README.md`](../historyreader/README.md).
 - One request at a time on a connection; keep connections open, and use several for requests at once. Requests on different connections can reach a service in any order: when one depends on another, wait for the reply of the first.
 
 ## Errors
@@ -61,7 +61,7 @@ With several servers in `addr`, give each thread several connections (`pool_size
 2. Its methods in `method_list` of `ah_server.c`, a line each: `{ "kline.query", "kline", CMD_KLINE_QUERY, 0 }`.
 3. Its section in `services` of the config, under the name the lines have: `"kline": { "addr": …, "max_pkg_size": … }`.
 
-accesshttp does not start when a service of `method_list` is not in the config. One that is down, or slow, holds up only its own requests: each has its own connections and its own timeout. What a service has to do is what the engine does: take the params as the body of the request, and answer with a JSON-RPC response whose `id` is the `req_id`.
+accesshttp does not start when a service of `method_list` is not in the config. One that is down, or not there at all, or slow, holds up only its own requests: each has its own connections and its own timeout. What a service has to do is what the engine does: take the params as the body of the request, and answer with a JSON-RPC response whose `id` is the `req_id`.
 
 ## Test
 

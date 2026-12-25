@@ -18,6 +18,12 @@
             "max_pkg_size": 4194304,
             "pool_size": 1,
             "timeout": 5
+        },
+        "historyreader": {
+            "addr": "tcp@127.0.0.1:7416",
+            "max_pkg_size": 4194304,
+            "pool_size": 1,
+            "timeout": 5
         }
     }
 }
