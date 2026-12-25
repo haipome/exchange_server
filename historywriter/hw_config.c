@@ -33,7 +33,7 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(read_kafka(root));
     ERR_RET_LN(load_cfg_mysql(root, "mysql", &settings.mysql));
     settings.mysql.size = MYSQL_POOL_SIZE;
-    ERR_RET_LN(read_cfg_real(root, "flush_interval", &settings.flush_interval, false, 0.5));
+    ERR_RET_LN(read_cfg_real(root, "flush_interval", &settings.flush_interval, false, 0.1));
     ERR_RET_LN(read_cfg_uint32(root, "batch_size", &settings.batch_size, false, 1 << 20));
     ERR_RET_LN(read_cfg_uint32(root, "batch_max", &settings.batch_max, false, 8 << 20));
     return 0;

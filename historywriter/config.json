@@ -17,7 +17,7 @@
         "database": "history",
         "timeout": 30
     },
-    "flush_interval": 0.5,
+    "flush_interval": 0.1,
     "batch_size": 1048576,
     "batch_max": 8388608
 }

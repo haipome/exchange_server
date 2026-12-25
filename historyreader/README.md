@@ -31,7 +31,7 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 - A trade: `id, time, market_id, side, role, order_id, price, amount, money, fee, fee_asset_id`; `role` is 1 maker, 2 taker.
 - A balance change: `id, time, asset_id, business, business_id, change, balance, detail`; see the output `balances` in [`matchengine/README.md`](../matchengine/README.md).
 - Markets and assets have their ids only; `market.list` and `asset.list` of the engine have the names. Amounts have no zeros at their end.
-- What has just happened is here about a second later: ask the engine for it (`order.pending_detail`).
+- What has just happened is here some tenths of a second later: ask the engine for it (`order.pending_detail`).
 
 Errors: 1 invalid argument; 3 service unavailable (MySQL is away, or too many queries wait for it); 5 service timeout; 2 internal error (MySQL refused the query, the log says why). Any of them can be asked again.
 

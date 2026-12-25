@@ -355,7 +355,6 @@ def main():
         cfg["mysql"]["port"] = MYSQL_PORT
         cfg["kafka"].update(brokers=T.KAFKA, group=group,
                             config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
-        cfg["flush_interval"] = 0.1
         # small: a table is full, and Kafka is not read on, while MySQL is away
         cfg["batch_size"], cfg["batch_max"] = 50000, 200000
 

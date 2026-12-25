@@ -224,7 +224,7 @@ The time of an order is that of its creation (`create_time`), as its id is given
 
 - Asynchronous, with asnw's `as_mysql` (the calls of MariaDB Connector/C that do not block): on each worker thread of the reader's `nw_hub`, a pool of a few connections to a replica. A query waits for MySQL without holding its thread (section 6.5).
 - They read the replicas: a row is there a moment later than on the primary, as the history is a moment behind the engine anyway.
-- That moment is about a second: a batch of up to 0.5 s (section 6.1), and the replication. An order that has just ended may not be here yet; the engine keeps the orders that ended in the last `finished_keep_seconds` (10 by default) for `order.pending_detail`, which covers it (section 1). The client asks the engine for an order it has just seen end, and the history for the rest.
+- That moment is some tenths of a second: the output of the engine, a batch of up to 0.1 s (section 6.1), and the replication. An order that has just ended may not be here yet; the engine keeps the orders that ended in the last `finished_keep_seconds` (10 by default) for `order.pending_detail`, which covers it (section 1). The client asks the engine for an order it has just seen end, and the history for the rest.
 - A reply carries the cursor of the next page: the last id of the page.
 
 ---
@@ -233,7 +233,7 @@ The time of an order is that of its creation (`create_time`), as its id is given
 
 ### 6.1 Batches
 
-- Events are read from Kafka, and put into one multi-row `INSERT` for each table. A statement goes to MySQL when it reaches 1 MB, or after 0.5 s, with `as_mysql`, asynchronously (section 6.5): the main thread reads Kafka, makes the statements and keeps the offsets, and never waits for MySQL.
+- Events are read from Kafka, and put into one multi-row `INSERT` for each table. A statement goes to MySQL when it reaches 1 MB, or after 0.1 s, with `as_mysql`, asynchronously (section 6.5): the main thread reads Kafka, makes the statements and keeps the offsets, and never waits for MySQL.
 - **One statement of a table runs at a time,** while the next one fills. The statements of a table then end in the order of their messages, which makes the offsets simple (section 6.2), and never wait for the locks of each other. When MySQL is slow the statements get bigger, up to a limit (section 6.3). When one writer is not enough, more join its group, and Kafka shares the partitions out.
 - **`ON DUPLICATE KEY UPDATE time = time`:** a row already there (same primary key) stays as it is, and the other rows of the statement are written. So reading an event twice writes it once. Not `INSERT IGNORE`, which does that too, but makes warnings of all other errors: a number that does not fit is written as the biggest that does. The two are equally fast (measured: 47,000 to 53,000 rows a second each, on 4 cores with Kafka and the writer on them too).
 - **Strings** (`source`, `business`, `detail`) come from requests, and are parameters, escaped by `as_mysql`; numbers are checked to be numbers, and go into the statement as they are.

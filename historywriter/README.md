@@ -38,7 +38,7 @@ On a machine of 4 cores, with Kafka and MySQL on it too: about 50,000 rows a sec
 | `kafka.config` | More properties of librdkafka |
 | `mysql.host`, `port`, `user`, `password`, `database` | The primary |
 | `mysql.timeout` | Seconds a statement may take, default 10; 30 in the config that comes with it, as a statement can be big |
-| `flush_interval` | Seconds a row waits for others, default 0.5 |
+| `flush_interval` | Seconds a row waits for others, default 0.1 |
 | `batch_size` | Bytes of a statement that is sent at once, default 1 MB |
 | `batch_max` | Bytes at which a statement that fills makes the writer stop reading Kafka, default 8 MB. With its strings escaped it may be up to twice as big for MySQL: keep `max_allowed_packet` (64 MB by default) well above |
 
