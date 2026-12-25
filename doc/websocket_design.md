@@ -37,7 +37,7 @@ K-line reader ── kline.tickers ───────────────
 | Trades | Every trade | The matching engine's output, via Kafka |
 | Tickers | The last 24 hours of every market | `kline.tickers` of the K-line reader, every second |
 
-Any thing that can be subscribed to is a **topic**: the depth of a market and a step, the trades of a market, the ticker of a market, the tickers of all. The list is made at the start, from `market.list` of the engine, with the `depth_steps` of each market, and does not change: so a topic is a number, and tables are arrays. A market can be added only with a restart of the engine, and accessws is restarted with it.
+Any thing that can be subscribed to is a **topic**: the depth of a market, a number of levels and a step, the trades of a market, the ticker of a market, the tickers of all. The list is made at the start, from `market.list` of the engine, with the `depth_steps` of each market, and does not change: so a topic is a number, and tables are arrays. A market can be added only with a restart of the engine, and accessws is restarted with it.
 
 ---
 
@@ -67,9 +67,9 @@ So the first on a topic waits up to 0.1 s longer for the first depth.
 
 | Channel | Topic | Pushed |
 |---|---|---|
-| Depth | Market, step | At once the whole; then what changes, at most every `depth_interval_ms` of the engine (200 ms) |
-| Trades | Market | Every trade, gathered for `trades_interval` (100 ms) |
-| Ticker | Market, or all | At once; then every `ticker_interval` (1 s) those that have changed |
+| Depth | Market, levels, step | At once the whole; then what changes, at most every `depth_interval_ms` of the engine (200 ms) |
+| Trades | Market (a request may name several) | Every trade, gathered for `trades_interval` (100 ms) |
+| Ticker | Market (a request may name several), or all | At once; then every `ticker_interval` (1 s) those that have changed |
 | *Not yet:* my orders, my trades | User | From Kafka: `au` (ask user) and `bu` (bid user) in `trades`, finished orders in `orders` |
 | *Not yet:* my balances | User | Section 6 |
 
@@ -84,15 +84,25 @@ The protocol is in `accessws/README.md`.
 
 ### 5.1 Getting it
 
-The matching engine makes the depth of a market anew every `depth_interval_ms`, if its book has changed, and says so on its depth notification port (`matchengine_design.md`, section 13). accessws then asks `order.depth` for each topic of that market that somebody is on. One query of a topic runs at a time; if a notification comes meanwhile, one more follows. After the port is connected again, all topics in use are asked for.
+The matching engine makes the depth of a market anew every `depth_interval_ms`, if its book has changed, and says so on its depth notification port (`matchengine_design.md`, section 13). accessws then asks `order.depth` once for each step of that market that somebody is on. One query of a step runs at a time; if a notification comes meanwhile, one more follows. After the port is connected again, all topics in use are asked for.
+
+**The number of levels** is the client's to choose, of those in the config (`depth_levels`, 10, 20 and 50): few levels are less traffic. The engine is asked for the most, once, and the topics of fewer take the first of them: so the choice costs the engine nothing. For each number that is in use, accessws compares, writes and compresses once.
 
 Only `"0"` (not merged) and the `depth_steps` of a market can be subscribed to: any other step would be one more query of the engine for each depth, and a client could ask for thousands.
 
 ### 5.2 Whole, and what changes
 
-The main thread keeps the depth of each topic as it was published last, and compares: both are in the order of the price, so it is one walk over the two. A level that is new or has another amount is sent, one that is gone, or has fallen out of the levels that are shown, with the amount `"0"`. Nothing is sent if none has changed, as when the book changed only below them.
+The main thread keeps the depth of each topic as it was published last, and compares: both are in the order of the price, so it is one walk over the two. A level that is new or has another amount is sent, one that is gone, or has fallen out of the levels that are shown, with the amount `"0"`. Nothing is sent if none has changed, as when the book changed only below them. If the whole is shorter than what has changed, it is sent instead.
 
-How much smaller an update is depends on how much of the book moves in 200 ms. With orders all over the book, 2000 a second: half of the whole for a depth that is not merged; for one that is merged so far that every level changes, nothing is gained.
+How much smaller an update is depends on how much of the book moves in 200 ms. Measured with 2000 orders and cancels a second all over the book of one market, 5 updates a second, for one client, compressed:
+
+| Levels | Whole | Update, not merged | Update, merged so far that nearly every level changes | Traffic |
+|---|---|---|---|---|
+| 10 | 276 bytes | 269 | 267 | 1.4 KB/s |
+| 20 | 415 | 334 | 395 | 1.7 to 2.0 KB/s |
+| 50 | 847 | 484 | 756 | 2.5 to 3.8 KB/s |
+
+So fewer levels save more than the updates do, when the whole book moves. A real market changes mostly near the best prices, which is not measured here.
 
 ### 5.3 No update is ever lost
 
@@ -104,7 +114,7 @@ How much smaller an update is depends on how much of the book moves in 200 ms. W
 
 ### 5.4 Why there is no service between the engine and accessws
 
-A service that gets the depth once and gives it to all instances (a "cachecenter") would keep the load of the engine the same for any number of them. It is not needed for a few: `order.depth` costs the engine about 30 microseconds of a core (measured, the network included) and takes no lock of the market. 100 busy markets with 4 topics each, 5 times a second, are 0.06 of a core for each instance. It would be one more thing that can fail, for all clients at once, and one more hop.
+A service that gets the depth once and gives it to all instances (a "cachecenter") would keep the load of the engine the same for any number of them. It is not needed for a few: `order.depth` costs the engine about 30 microseconds of a core (measured, the network included) and takes no lock of the market. 100 busy markets with 4 steps each, 5 times a second, are 0.06 of a core for each instance. It would be one more thing that can fail, for all clients at once, and one more hop.
 
 When there are ten instances or more, it can be put between without a change here: if it offers the two interfaces of the engine, the notification port and `order.depth`, only the addresses in the config of accessws change.
 

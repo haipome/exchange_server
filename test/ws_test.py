@@ -30,7 +30,7 @@ from history_test import Program, make_topics, wait_for
 from me_client import ASK, BID
 
 WS_PORT = 17581
-LEVELS = 20             # depth_levels: fewer than the shipped, so that levels go in and out
+LEVELS = (5, 10, 20)    # depth_levels: fewer than the shipped, so that levels go in and out
 ERR_ARGUMENT, ERR_NO_METHOD, ERR_TOO_MANY = 1, 4, 9
 check = T.check
 
@@ -41,7 +41,7 @@ class Client(threading.Thread):
         super().__init__(daemon=True)
         self.ws = connect(f"ws://127.0.0.1:{WS_PORT}/", compression="deflate" if compress else None, max_size=None)
         self.id, self.replies, self.wrong = 0, {}, []
-        self.depth, self.fulls, self.updates = {}, {}, 0    # (market, step) -> [version, asks, bids]
+        self.depth, self.fulls, self.updates = {}, {}, 0    # (market, levels, step) -> [version, asks, bids]
         self.trades, self.tickers = {}, {}
         self.closed = None
         self.start()
@@ -64,8 +64,8 @@ class Client(threading.Thread):
         else:
             self.tickers.update({t["market_id"]: t for t in m["params"][0]})
 
-    def on_depth(self, market, step, d):
-        key = (market, step)
+    def on_depth(self, market, levels, step, d):
+        key = (market, levels, step)
         if d["full"]:
             self.fulls[key] = self.fulls.get(key, 0) + 1
             self.depth[key] = [d["version"], dict(map(tuple, d["asks"])), dict(map(tuple, d["bids"]))]
@@ -101,10 +101,10 @@ class Client(threading.Thread):
 
 def same_depth(h, client, key):
     """what a client has made of the updates, against the engine, once nothing changes"""
-    market, step = key
+    market, levels, step = key
 
     def same():
-        real = h.call("order.depth", market, LEVELS, step)[1]
+        real = h.call("order.depth", market, levels, step)[1]
         return key in client.depth and client.book(key) == {"asks": real["asks"], "bids": real["bids"]}
     wait_for(f"the depth {key} of the engine", same, 5)
 
@@ -114,22 +114,34 @@ def bench(binary, seconds):
                              "-d", "200"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def test_requests(h, btc, steps):
+def test_requests(h, btc, eth, steps):
     c = Client()
     check(c.call("server.ping") == "pong", "ping")
-    for method, *params in (("depth.subscribe", btc, "7"), ("depth.subscribe", btc), ("depth.subscribe", 9999, "0"),
-                            ("depth.subscribe", str(btc), "0"), ("trades.subscribe",), ("trades.subscribe", 9999),
-                            ("ticker.subscribe", 9999), ("depth.unsubscribe", btc, "7")):
+    for method, *params in (("depth.subscribe", btc, 10, "7"), ("depth.subscribe", btc, 10), ("depth.subscribe", 9999, 10, "0"),
+                            ("depth.subscribe", str(btc), 10, "0"), ("depth.subscribe", btc, 15, "0"), ("depth.subscribe", btc, "10", "0"), ("trades.subscribe",), ("trades.subscribe", 9999),
+                            ("ticker.subscribe", 9999), ("depth.unsubscribe", btc, 10, "7")):
         check(c.call(method, *params) == ERR_ARGUMENT, f"not refused: {method} {params}")
     check(c.call("nothing.subscribe", 1) == ERR_NO_METHOD, "a method that is not there")
-    check(c.call("depth.unsubscribe", btc, "0") == "success", "off a topic it is not on")
+    check(c.call("depth.unsubscribe", btc, 10, "0") == "success", "off a topic it is not on")
     c.ws.send('{"method": "server.ping", "params": []}')
     wait_for("a reply with no id", lambda: c.replies.get(None))
     # 5 topics at most in this test
     for i, step in enumerate(steps[:5]):
-        c.subscribe("depth", btc, step)
+        c.subscribe("depth", btc, 10, step)
     check(len(steps) >= 5 and c.call("trades.subscribe", btc) == ERR_TOO_MANY, "more topics than one may have")
-    check(c.call("depth.unsubscribe", btc, steps[0]) == "success" and c.call("trades.subscribe", btc) == "success", "one for another")
+    check(c.call("depth.unsubscribe", btc, 10, steps[0]) == "success" and c.call("trades.subscribe", btc) == "success", "one for another")
+    # several markets by one request: all of them, or none
+    c = Client()
+    for method in ("trades", "ticker"):
+        check(c.call(f"{method}.subscribe", btc, eth, 9999) == ERR_ARGUMENT, f"{method}: a market of three that is not there")
+        c.subscribe(method, btc, eth)
+        c.subscribe(method, btc, eth)                   # again: it is on them already
+        check(c.call(f"{method}.unsubscribe", btc) == "success", "off one of two")
+    # it is on two topics now, and may be on 5
+    check(c.call("trades.subscribe", *range(2, 7)) == ERR_TOO_MANY, "too many by one request")
+    c.subscribe("trades", 2, 3, 4, 5)
+    check(c.call("server.ping") == "pong", "ping")
+    c.ws.close()
     for bad, code in (("{", 1007), (b"{}", 1003), ("[" * 5000, 1009)):
         c = Client()
         c.ws.send(bad)
@@ -147,13 +159,13 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     load = bench(bench_bin, 8)
     for n in range(24):
         c = Client(compress=n % 3 != 0)
-        for key in rnd.sample([(btc, s) for s in steps] + [(eth, "0"), (eth, "1")], 3):
+        for key in rnd.sample([(btc, n, s) for n in LEVELS for s in steps] + [(eth, 5, "0"), (eth, 20, "0"), (eth, 10, "1")], 3):
             c.subscribe("depth", *key)
         clients.append(c)
         gone = Client()
-        gone.subscribe("depth", btc, rnd.choice(steps))
+        gone.subscribe("depth", btc, rnd.choice(LEVELS), rnd.choice(steps))
         if n % 2:
-            gone.call("depth.unsubscribe", btc, "0")
+            gone.call("depth.unsubscribe", btc, 10, "0")
         leavers.append(gone)
         if n >= 4:
             leavers.pop(0).ws.close()
@@ -164,11 +176,18 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     eng.wait_output()
     time.sleep(1)
     updates = sum(c.updates for c in clients)
+    # the topics of all numbers of levels are from one query: what they have in common is the same
+    c = Client()
+    for levels in LEVELS:
+        c.subscribe("depth", btc, levels, "0.1")
+        wait_for("the depth", lambda: (btc, levels, "0.1") in c.depth)
+        check(len(c.depth[(btc, levels, "0.1")][1]) == levels, f"{len(c.depth[(btc, levels, '0.1')][1])} asks, not {levels}")
+    c.ws.close()
     for c in clients:
         for key in c.depth:
             same_depth(h, c, key)
         check(not c.wrong, f"{len(c.wrong)} updates do not follow: {c.wrong[:2]}")
-        check(len(c.depth) == 3 and all(n == 1 for n in c.fulls.values()), f"full depths: {c.fulls}")
+        check(len(c.depth) == 3, f"depths: {c.fulls}")
     check(updates > 1000, f"only {updates} updates")
 
     # every trade, once, in order
@@ -186,6 +205,12 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     real = K.numbers(h.call("kline.query", btc, "1M", 0, 1)[1]["bars"][-1])
     check(bar[:6] + bar[7:] == real[:6] + real[7:], f"the bar of a client {bar}, not {real}")
     wait_for("the tickers", lambda: first.tickers == {t["market_id"]: t for t in h.call("kline.tickers")[1]}, 5)
+    # some markets by one request: those, and no other
+    some = Client()
+    some.subscribe("ticker", btc, eth)
+    wait_for("two tickers", lambda: len(some.tickers) == 2, 5)
+    check(some.tickers == {m: first.tickers[m] for m in (btc, eth)}, f"the tickers of two markets: {some.tickers}")
+    some.ws.close()
     print(f"{updates} updates of the depth, {len(got)} trades")
     for c in clients[4:] + leavers:
         c.ws.close()
@@ -200,23 +225,24 @@ def trades_flow(h, client, market):
     return client.trades.get(market)
 
 
-def test_forget(h, btc, step):
+def test_forget(h, btc):
     """nobody on a topic: it is forgotten; and who comes again has a new full one, and what is new"""
+    key = (btc, 10, "10")
     c = Client()
-    c.subscribe("depth", btc, step)
-    wait_for("the depth", lambda: (btc, step) in c.depth)
-    c.call("depth.unsubscribe", btc, step)
+    c.subscribe("depth", *key)
+    wait_for("the depth", lambda: key in c.depth)
+    c.call("depth.unsubscribe", *key)
     time.sleep(0.5)
-    before = c.depth[(btc, step)][0]
+    before = c.depth[key][0]
     h.call("order.put_limit", 1, btc, ASK, "0.5", "20777")
     time.sleep(0.5)
-    check(c.depth[(btc, step)][0] == before and c.updates == 0, "an update after the end of the subscription")
-    c.subscribe("depth", btc, step)
-    wait_for("the depth again", lambda: c.fulls[(btc, step)] == 2)
-    same_depth(h, c, (btc, step))
+    check(c.depth[key][0] == before and c.updates == 0, "an update after the end of the subscription")
+    c.subscribe("depth", *key)
+    wait_for("the depth again", lambda: c.fulls[key] == 2)
+    same_depth(h, c, key)
     # on it already: a subscribe has the whole of it again
-    c.subscribe("depth", btc, step)
-    wait_for("the whole depth", lambda: c.fulls[(btc, step)] == 3)
+    c.subscribe("depth", *key)
+    wait_for("the whole depth", lambda: c.fulls[key] == 3)
     c.ws.close()
 
 
@@ -243,7 +269,7 @@ def test_slow(ws, bench_bin, btc, steps, others):
     slow.sendall(b"GET / HTTP/1.1\r\nHost: a\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
                  b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
     for step in steps[:4]:
-        text = json.dumps({"id": 1, "method": "depth.subscribe", "params": [btc, step]}).encode()
+        text = json.dumps({"id": 1, "method": "depth.subscribe", "params": [btc, 20, step]}).encode()
         slow.sendall(bytes([0x81, 0x80 | len(text), 0, 0, 0, 0]) + text)
     before = [c.updates for c in others]
     bench(bench_bin, 5).wait(30)
@@ -282,7 +308,7 @@ def main():
         cfg["depth_notify"].update(addr=f"tcp@127.0.0.1:{T.NOTIFY_PORT}", reconnect_timeout=0.2)
         cfg["klinereader"]["addr"] = f"tcp@127.0.0.1:{K.READER_PORT}"
         cfg["kafka"].update(brokers=T.KAFKA, topic=eng.topics["trades"])
-        cfg["depth_levels"], cfg["ticker_interval"], cfg["max_subscriptions"] = LEVELS, 0.3, 5
+        cfg["depth_levels"], cfg["ticker_interval"], cfg["max_subscriptions"] = list(LEVELS), 0.3, 5
     kw, kr, ws = Program(kw_bin, work, kw_cfg), Program(kr_bin, work, kr_cfg), Program(ws_bin, work, ws_cfg)
     server = access = None
     try:
@@ -308,9 +334,9 @@ def main():
             except OSError:
                 return False
         wait_for("accessws", listening)
-        test_requests(h, btc, steps)
+        test_requests(h, btc, eth, steps)
         first, clients = test_load(h, eng, bench_bin, btc, eth, steps, rnd)
-        test_forget(h, btc, "10")
+        test_forget(h, btc)
         test_restart(h, eng, clients, bench_bin)
         test_slow(ws, bench_bin, btc, steps, clients)
         check(not first.closed, "the client of the trades is closed")

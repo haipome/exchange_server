@@ -5,6 +5,7 @@
 # include <stdlib.h>
 # include <string.h>
 
+# include "aw_config.h"
 # include "aw_topic.h"
 # include "ut_misc.h"
 
@@ -18,15 +19,26 @@ static uint32_t       all_tickers;
 /* of each topic, changed by the workers and read by the main thread: atomic */
 static uint32_t      *users;
 
-static uint32_t add_topic(topic_kind kind, uint32_t market_id, const char *step)
+static uint32_t add_topic(topic_kind kind, uint32_t market_id)
 {
-    topic_t *topic = &topics[count];
-    topic->kind = kind;
-    topic->market_id = market_id;
-    if (step != NULL)
-        topic->step = strdup(step);
+    topics[count].kind = kind;
+    topics[count].market_id = market_id;
     count++;
     return count - 1;
+}
+
+/* a depth of every number of levels */
+static int add_step(market_topics *market, const char *step)
+{
+    for (uint32_t i = 0; i < settings.depth_levels_count; i++) {
+        topic_t *topic = &topics[add_topic(TOPIC_DEPTH, market->market_id)];
+        topic->levels = settings.depth_levels[i];
+        topic->step = strdup(step);
+        if (topic->step == NULL)
+            return -1;
+    }
+    market->step_count++;
+    return 0;
 }
 
 static int add_market(const json_val *node)
@@ -39,16 +51,15 @@ static int add_market(const json_val *node)
     market_topics *market = &markets[market_count];
     market_count++;
     market->market_id = (uint32_t)id;
-    market->depth = add_topic(TOPIC_DEPTH, market->market_id, "0");
-    market->depth_count = 1;
+    market->depth = count;
+    ERR_RET_LN(add_step(market, "0"));
     for (size_t i = 0; i < json_arr_size(steps); i++) {
         const char *step;
         ERR_RET_LN(json_arr_get_str(steps, i, &step));
-        add_topic(TOPIC_DEPTH, market->market_id, step);
-        market->depth_count++;
+        ERR_RET_LN(add_step(market, step));
     }
-    market->trades = add_topic(TOPIC_TRADES, market->market_id, NULL);
-    market->ticker = add_topic(TOPIC_TICKER, market->market_id, NULL);
+    market->trades = add_topic(TOPIC_TRADES, market->market_id);
+    market->ticker = add_topic(TOPIC_TICKER, market->market_id);
     return 0;
 }
 
@@ -58,8 +69,10 @@ int init_topic(const json_val *market_list)
         return -1;
     size_t market_total = json_arr_size(market_list);
     size_t topic_total = 1;
-    for (size_t i = 0; i < market_total; i++)
-        topic_total += 3 + json_arr_size(json_obj_get(json_arr_get(market_list, i), "depth_steps"));
+    for (size_t i = 0; i < market_total; i++) {
+        size_t steps = 1 + json_arr_size(json_obj_get(json_arr_get(market_list, i), "depth_steps"));
+        topic_total += steps * settings.depth_levels_count + 2;
+    }
     topics = calloc(topic_total, sizeof(topic_t));
     users = calloc(topic_total, sizeof(uint32_t));
     markets = calloc(market_total + 1, sizeof(market_topics));
@@ -69,7 +82,7 @@ int init_topic(const json_val *market_list)
         if (add_market(json_arr_get(market_list, i)) < 0)
             return -1;
     }
-    all_tickers = add_topic(TOPIC_TICKERS, 0, NULL);
+    all_tickers = add_topic(TOPIC_TICKERS, 0);
     return 0;
 }
 
@@ -117,13 +130,14 @@ const market_topics *topic_find_market(uint32_t market_id)
     return NULL;
 }
 
-uint32_t topic_find_depth(uint32_t market_id, const char *step)
+uint32_t topic_find_depth(uint32_t market_id, uint32_t levels, const char *step)
 {
     const market_topics *market = topic_find_market(market_id);
     if (market == NULL)
         return TOPIC_NONE;
-    for (uint32_t i = market->depth; i < market->depth + market->depth_count; i++) {
-        if (strcmp(topics[i].step, step) == 0)
+    uint32_t end = market->depth + market->step_count * settings.depth_levels_count;
+    for (uint32_t i = market->depth; i < end; i++) {
+        if (topics[i].levels == levels && strcmp(topics[i].step, step) == 0)
             return i;
     }
     return TOPIC_NONE;

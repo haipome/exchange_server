@@ -37,7 +37,7 @@
         "brokers": "127.0.0.1:9092",
         "topic": "trades"
     },
-    "depth_levels": 50,
+    "depth_levels": [10, 20, 50],
     "trades_interval": 0.1,
     "ticker_interval": 1,
     "max_subscriptions": 100

@@ -3,6 +3,7 @@
  */
 
 # include <stdio.h>
+# include <string.h>
 
 # include "aw_config.h"
 # include "ut_config.h"
@@ -31,6 +32,38 @@ static int read_kafka(const json_val *root)
     return 0;
 }
 
+/*
+ *     "depth_levels": [10, 20, 50]      the default
+ */
+static int read_depth_levels(const json_val *root)
+{
+    static const uint32_t defaults[] = { 10, 20, 50 };
+    const json_val *list = json_obj_get(root, "depth_levels");
+    if (list == NULL) {
+        memcpy(settings.depth_levels, defaults, sizeof(defaults));
+        settings.depth_levels_count = sizeof(defaults) / sizeof(defaults[0]);
+        return 0;
+    }
+    size_t count = json_arr_size(list);
+    if (!json_is_arr(list) || count < 1 || count > DEPTH_LEVELS_COUNT_MAX) {
+        fprintf(stderr, "config: depth_levels: an array of 1 to %d numbers\n", DEPTH_LEVELS_COUNT_MAX);
+        return -1;
+    }
+    uint64_t last = 0;
+    for (size_t i = 0; i < count; i++) {
+        uint64_t levels;
+        if (json_arr_get_uint(list, i, &levels) < 0 || levels <= last || levels > DEPTH_LEVELS_MAX) {
+            fprintf(stderr, "config: depth_levels: item %zu: a number of 1 to %d, above the one before\n", i,
+                    DEPTH_LEVELS_MAX);
+            return -1;
+        }
+        settings.depth_levels[i] = (uint32_t)levels;
+        last = levels;
+    }
+    settings.depth_levels_count = (uint32_t)count;
+    return 0;
+}
+
 static int read_settings(const json_val *root)
 {
     ERR_RET_LN(load_cfg_log(root, "log", &settings.log, &settings.log_levels));
@@ -39,7 +72,7 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(load_cfg_rpc_clt(root, "depth_notify", &settings.depth_notify));
     ERR_RET_LN(load_cfg_rpc_pool(root, "klinereader", &settings.klinereader));
     ERR_RET_LN(read_kafka(root));
-    ERR_RET_LN(read_cfg_uint32(root, "depth_levels", &settings.depth_levels, false, 50));
+    ERR_RET_LN(read_depth_levels(root));
     ERR_RET_LN(read_cfg_real(root, "trades_interval", &settings.trades_interval, false, 0.1));
     ERR_RET_LN(read_cfg_real(root, "ticker_interval", &settings.ticker_interval, false, 1));
     ERR_RET_LN(read_cfg_uint32(root, "max_subscriptions", &settings.max_subscriptions, false, 100));
@@ -51,10 +84,6 @@ static int check_settings(void)
     /* 0 is no worker threads, which have the subscriptions (aw_server.c) */
     if (settings.svr.thread_count == 0) {
         fprintf(stderr, "config: svr.thread_count: at least 1\n");
-        return -1;
-    }
-    if (settings.depth_levels < 1 || settings.depth_levels > DEPTH_LEVELS_MAX) {
-        fprintf(stderr, "config: depth_levels: 1 to %d\n", DEPTH_LEVELS_MAX);
         return -1;
     }
     if (settings.trades_interval <= 0 || settings.ticker_interval <= 0) {

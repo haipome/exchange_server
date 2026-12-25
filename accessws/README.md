@@ -18,30 +18,32 @@ It gets the depth from the matching engine, the trades from Kafka and the ticker
 Text messages of JSON. A request, and its reply:
 
 ```
-{"id": 1, "method": "depth.subscribe", "params": [1, "0.1"]}
+{"id": 1, "method": "depth.subscribe", "params": [1, 20, "0.1"]}
 {"error": null, "result": "success", "id": 1}
 ```
 
 | Method | Parameters | |
 |---|---|---|
-| `depth.subscribe`, `depth.unsubscribe` | `market_id, step` | `step` is `"0"` for the depth as it is, or one of the `depth_steps` of the market (`market.list` of the engine) |
-| `trades.subscribe`, `trades.unsubscribe` | `market_id` | |
-| `ticker.subscribe`, `ticker.unsubscribe` | `[market_id]` | none: of all markets |
+| `depth.subscribe`, `depth.unsubscribe` | `market_id, levels, step` | `levels` of each side: 10, 20 or 50, or what `depth_levels` of the config has; `step` is `"0"` for the depth as it is, or one of the `depth_steps` of the market (`market.list` of the engine) |
+| `trades.subscribe`, `trades.unsubscribe` | `market_id, ...` | One market or several |
+| `ticker.subscribe`, `ticker.unsubscribe` | `[market_id, ...]` | One market or several; none: all markets, as one topic |
 | `server.ping` | — | `"pong"` |
+
+A connection can be on many topics, by one request or several; each request does all it names, or nothing. What is pushed is a message for each market, but for the tickers of all, which come together.
 
 Errors: 1 invalid argument, 4 method not found, 9 too many subscriptions. A message that is not JSON closes the connection (1007).
 
 What is pushed has a `method`, and `id` null.
 
-**The depth:** at once the whole of it, the best `depth_levels` (50) of each side, then what changes, at most once in `depth_interval_ms` of the engine:
+**The depth:** at once the whole of it, the best `levels` of each side, then what changes, at most once in `depth_interval_ms` of the engine:
 
 ```
-{"id": null, "method": "depth.update", "params": [1, "0.1", {"full": true, "version": 105, "time": …, "asks": [["100.5", "2"], …], "bids": […]}]}
-{"id": null, "method": "depth.update", "params": [1, "0.1", {"full": false, "version": 108, "time": …, "prev_version": 105, "asks": [["100.5", "2.1"], ["100.9", "0"]], "bids": []}]}
+{"id": null, "method": "depth.update", "params": [1, 20, "0.1", {"full": true, "version": 105, "time": …, "asks": [["100.5", "2"], …], "bids": […]}]}
+{"id": null, "method": "depth.update", "params": [1, 20, "0.1", {"full": false, "version": 108, "time": …, "prev_version": 105, "asks": [["100.5", "2.1"], ["100.9", "0"]], "bids": []}]}
 ```
 
 - `full`: true: put it in place of what you have. False: set the amount of each price; the amount `"0"` takes the price away.
-- `prev_version` is the `version` you have. If it ever is not, subscribe again, which brings the whole depth. (It may also come by itself.)
+- `prev_version` is the `version` you have. If it ever is not, subscribe again, which brings the whole depth. It also comes by itself, when it is shorter than what has changed.
 
 **The trades:** every trade, those of `trades_interval` (0.1 s) in one message, the oldest first:
 
@@ -68,7 +70,7 @@ A client that reads too slowly is closed, and has to connect and subscribe again
 | `matchengine`, `depth_notify` | The rpc port of the engine, and the one that tells of new depth |
 | `klinereader` | The K-line reader |
 | `kafka.brokers`, `kafka.topic` | Required; the topic `trades` of the engine |
-| `depth_levels` | Levels of each side, default 50 |
+| `depth_levels` | The numbers of levels of a side that a client may choose from: 8 at most, from few to many, each 1 to 1000; default `[10, 20, 50]`. The engine is asked once for all of them, for the most |
 | `trades_interval`, `ticker_interval` | Seconds, default 0.1 and 1 |
 | `max_subscriptions` | Of a connection, default 100 |
 

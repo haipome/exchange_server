@@ -11,6 +11,9 @@
 # include "nw_ws_svr.h"
 # include "ut_rpc_pool.h"
 
+/* the numbers of levels of a depth that a client may choose from, at most */
+# define DEPTH_LEVELS_COUNT_MAX     8
+
 typedef struct aw_settings {
     nw_log_cfg    log;
     int           log_levels;           /* NW_LOG_FATAL | ...: nw_log keeps them apart, see ut_config.h */
@@ -20,7 +23,8 @@ typedef struct aw_settings {
     rpc_pool_cfg  klinereader;          /* the tickers */
     char         *kafka_brokers;
     char         *kafka_topic;          /* the trades */
-    uint32_t      depth_levels;         /* of each side */
+    uint32_t      depth_levels[DEPTH_LEVELS_COUNT_MAX];     /* of each side, from few to many */
+    uint32_t      depth_levels_count;
     double        trades_interval;      /* seconds that trades are gathered for one message */
     double        ticker_interval;      /* seconds from a look at the tickers to the next */
     uint32_t      max_subscriptions;    /* of a connection */

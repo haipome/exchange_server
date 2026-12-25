@@ -113,8 +113,6 @@ static int enter_topic(client_t *client, uint32_t topic)
 {
     if (find_subscription(client, topic) >= 0)
         return 0;
-    if (client->count >= settings.max_subscriptions)
-        return ERR_TOO_MANY;
     topic_slot *slot = &slots[topic];
     if (grow_subscriptions(client) < 0)
         return ERR_INTERNAL;
@@ -190,23 +188,30 @@ static void reply(nw_ses *ses, const json_val *id, int code, const char *result)
         nw_ws_send_text(ses, text);
 }
 
-/* the topic of the params of a request, TOPIC_NONE if they are wrong */
-static uint32_t read_topic(topic_kind kind, const json_val *params)
+/* market_id, levels, step */
+static uint32_t read_depth_topic(const json_val *params)
 {
-    /* the tickers of all markets: no market */
-    if (kind == TOPIC_TICKER && json_arr_size(params) == 0)
-        return topic_tickers();
     /* market_id: one of the engine */
     uint64_t market_id;
     if (json_arr_get_uint(params, 0, &market_id) < 0 || market_id > UINT32_MAX)
         return TOPIC_NONE;
-    if (kind == TOPIC_DEPTH) {
-        /* step: "0", or one of the depth_steps of the market */
-        const char *step;
-        if (json_arr_get_str(params, 1, &step) < 0)
-            return TOPIC_NONE;
-        return topic_find_depth((uint32_t)market_id, step);
-    }
+    /* levels: one of settings.depth_levels */
+    uint64_t levels;
+    if (json_arr_get_uint(params, 1, &levels) < 0 || levels > UINT32_MAX)
+        return TOPIC_NONE;
+    /* step: "0", or one of the depth_steps of the market */
+    const char *step;
+    if (json_arr_get_str(params, 2, &step) < 0)
+        return TOPIC_NONE;
+    return topic_find_depth((uint32_t)market_id, (uint32_t)levels, step);
+}
+
+/* the topic of the market that is item i of the params */
+static uint32_t read_market_topic(topic_kind kind, const json_val *params, uint32_t i)
+{
+    uint64_t market_id;
+    if (json_arr_get_uint(params, i, &market_id) < 0 || market_id > UINT32_MAX)
+        return TOPIC_NONE;
     const market_topics *market = topic_find_market((uint32_t)market_id);
     if (market == NULL)
         return TOPIC_NONE;
@@ -215,36 +220,80 @@ static uint32_t read_topic(topic_kind kind, const json_val *params)
     return market->ticker;
 }
 
-/* the state comes right after the reply, if there is one: so also to who is
- * on the topic already, and asks for it again. If there is none yet the main
- * thread sees that the topic is used now, and publishes it */
+/* how many topics the params of a request name: a depth is one, trades and
+ * tickers have a market each, and no market at all is the tickers of all */
+static uint32_t count_topics(topic_kind kind, const json_val *params)
+{
+    if (kind == TOPIC_DEPTH)
+        return 1;
+    if (kind == TOPIC_TICKER && json_arr_size(params) == 0)
+        return 1;
+    return (uint32_t)json_arr_size(params);
+}
+
+/* topic i of the params, TOPIC_NONE if it is wrong */
+static uint32_t read_topic(topic_kind kind, const json_val *params, uint32_t i)
+{
+    if (kind == TOPIC_DEPTH)
+        return read_depth_topic(params);
+    if (kind == TOPIC_TICKER && json_arr_size(params) == 0)
+        return topic_tickers();
+    return read_market_topic(kind, params, i);
+}
+
+/* 0, or the code of the error. added: the topics it is not on yet, one that
+ * is named twice counted twice */
+static int check_topics(const client_t *client, topic_kind kind, const json_val *params, uint32_t *added)
+{
+    uint32_t count = count_topics(kind, params);
+    if (count == 0)
+        return ERR_INVALID_ARGUMENT;
+    *added = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t topic = read_topic(kind, params, i);
+        if (topic == TOPIC_NONE)
+            return ERR_INVALID_ARGUMENT;
+        if (find_subscription(client, topic) < 0)
+            (*added)++;
+    }
+    return 0;
+}
+
+/* all the topics of a request, or none of them. The state of each comes right
+ * after the reply, if there is one: so also to who is on the topic already,
+ * and asks for it again. If there is none yet the main thread sees that the
+ * topic is used now, and publishes it */
 static void do_subscribe(nw_ses *ses, const json_val *id, topic_kind kind, const json_val *params)
 {
     client_t *client = nw_ws_privdata(ses);
     client->ses = ses;
-    uint32_t topic = read_topic(kind, params);
-    if (topic == TOPIC_NONE) {
-        reply(ses, id, ERR_INVALID_ARGUMENT, NULL);
-        return;
-    }
-    int code = enter_topic(client, topic);
+    uint32_t added;
+    int code = check_topics(client, kind, params, &added);
+    if (code == 0 && client->count + added > settings.max_subscriptions)
+        code = ERR_TOO_MANY;
+    uint32_t count = count_topics(kind, params);
+    for (uint32_t i = 0; code == 0 && i < count; i++)
+        code = enter_topic(client, read_topic(kind, params, i));
     reply(ses, id, code, "success");
-    if (code == 0 && slots[topic].full != NULL)
-        nw_ws_send_text(ses, slots[topic].full);
+    for (uint32_t i = 0; code == 0 && i < count; i++) {
+        const topic_slot *slot = &slots[read_topic(kind, params, i)];
+        if (slot->full != NULL)
+            nw_ws_send_text(ses, slot->full);
+    }
 }
 
 static void do_unsubscribe(nw_ses *ses, const json_val *id, topic_kind kind, const json_val *params)
 {
     client_t *client = nw_ws_privdata(ses);
-    uint32_t topic = read_topic(kind, params);
-    if (topic == TOPIC_NONE) {
-        reply(ses, id, ERR_INVALID_ARGUMENT, NULL);
-        return;
+    uint32_t added;
+    int code = check_topics(client, kind, params, &added);
+    uint32_t count = count_topics(kind, params);
+    for (uint32_t i = 0; code == 0 && i < count; i++) {
+        int index = find_subscription(client, read_topic(kind, params, i));
+        if (index >= 0)
+            leave_topic(client, index);
     }
-    int index = find_subscription(client, topic);
-    if (index >= 0)
-        leave_topic(client, index);
-    reply(ses, id, 0, "success");
+    reply(ses, id, code, "success");
 }
 
 static void on_request(nw_ses *ses, const json_val *id, const char *method, const json_val *params)

@@ -2,10 +2,12 @@
  * The depth: from the engine, whole and as what has changed.
  *
  * The engine makes the depth of a market anew every depth_interval_ms, if its
- * book has changed, and says so on a port of its own. The depth of each topic
- * of that market that is used is then asked for (order.depth), compared with
- * what was published last, and published: the whole of it, for who comes
- * later, and the levels that have changed.
+ * book has changed, and says so on a port of its own. The depth of that market
+ * is then asked for (order.depth), once for each step that is used, with the
+ * most levels that a client can have: the topics of fewer have the first of
+ * them. For each topic that is used it is compared with what was published
+ * last, and published: the whole of it, for who comes later, and the levels
+ * that have changed.
  *
  * A topic that has got its first user is found by a look at all of them, every
  * SCAN_INTERVAL, and asked for at once. One that has lost the last is
@@ -36,7 +38,7 @@ typedef struct level_t {
 
 /* a side of the depth, from the best price on */
 typedef struct side_t {
-    level_t    *levels;             /* room for settings.depth_levels */
+    level_t    *levels;
     uint32_t    count;
 } side_t;
 
@@ -50,21 +52,31 @@ typedef struct depth_t {
 typedef struct depth_topic {
     uint32_t    topic;
     bool        active;             /* it is used, and kept up to date */
-    bool        asked;              /* a query is under way */
-    bool        again;              /* and there is newer already: ask again */
     depth_t     last;               /* as it was published last */
 } depth_topic;
+
+/* the depth of a market and a step: one query, for the topics of all numbers
+ * of levels */
+typedef struct depth_source {
+    depth_topic *topics;            /* settings.depth_levels_count of them */
+    bool         active;            /* one of them is */
+    bool         asked;             /* a query is under way */
+    bool         again;             /* and there is newer already: ask again */
+} depth_source;
 
 static rpc_pool    *engine_pool;
 static rpc_clt     *notify_clt;
 static void       (*on_notify_connected)(void);
 static nw_timer     scan_timer;
-static depth_topic **depth_topics;  /* by topic, NULL for those of other kinds */
-static depth_t      next;           /* the one that is being read */
+static depth_source *sources;       /* those of a market one after the other */
+static uint32_t      source_count;
+static uint32_t     *market_sources;    /* the first of each market, by its index in the topics */
+static uint32_t      max_levels;    /* that a client can have */
+static depth_t       next;          /* the one that is being read */
 static json_writer  full_json;
 static json_writer  update_json;
 
-static void ask_depth(depth_topic *depth);
+static void ask_depth(depth_source *source);
 
 /*
  * Reading a depth.
@@ -73,7 +85,7 @@ static void ask_depth(depth_topic *depth);
 static int read_side(const json_val *list, side_t *side)
 {
     side->count = 0;
-    if (!json_is_arr(list) || json_arr_size(list) > settings.depth_levels)
+    if (!json_is_arr(list) || json_arr_size(list) > max_levels)
         return -1;
     for (size_t i = 0; i < json_arr_size(list); i++) {
         const json_val *item = json_arr_get(list, i);
@@ -166,7 +178,7 @@ static uint32_t put_changes(json_writer *json, const side_t *before, const side_
     return changes;
 }
 
-/* {"id": null, "method": "depth.update", "params": [market, step, {full, version ... */
+/* {"id": null, "method": "depth.update", "params": [market, levels, step, {full, version ... */
 static void begin_message(json_writer *json, const topic_t *topic, bool full, uint64_t version, double time)
 {
     json_writer_reset(json);
@@ -175,6 +187,7 @@ static void begin_message(json_writer *json, const topic_t *topic, bool full, ui
     json_add_str(json, "method", "depth.update");
     json_add_arr(json, "params");
     json_put_uint(json, topic->market_id);
+    json_put_uint(json, topic->levels);
     json_put_str(json, topic->step);
     json_begin_obj(json);
     json_add_bool(json, "full", full);
@@ -189,23 +202,33 @@ static void end_message(json_writer *json)
     json_end_obj(json);
 }
 
-static void swap_depth(depth_t *a, depth_t *b)
+/* the first levels of a side */
+static side_t first_levels(const side_t *side, uint32_t levels)
 {
-    depth_t tmp = *a;
-    *a = *b;
-    *b = tmp;
+    side_t first = *side;
+    if (first.count > levels)
+        first.count = levels;
+    return first;
 }
 
-/* next is the depth of a topic now */
+static void copy_side(side_t *to, const side_t *from)
+{
+    memcpy(to->levels, from->levels, from->count * sizeof(level_t));
+    to->count = from->count;
+}
+
+/* next is the depth now, of as many levels as a topic can have, or more */
 static void publish_depth(depth_topic *depth, double time)
 {
     const topic_t *topic = topic_at(depth->topic);
+    side_t asks = first_levels(&next.asks, topic->levels);
+    side_t bids = first_levels(&next.bids, topic->levels);
     begin_message(&update_json, topic, false, next.version, time);
     json_add_uint(&update_json, "prev_version", depth->last.version);
     json_put_key(&update_json, "asks");
-    uint32_t changes = put_changes(&update_json, &depth->last.asks, &next.asks, 1);
+    uint32_t changes = put_changes(&update_json, &depth->last.asks, &asks, 1);
     json_put_key(&update_json, "bids");
-    changes += put_changes(&update_json, &depth->last.bids, &next.bids, -1);
+    changes += put_changes(&update_json, &depth->last.bids, &bids, -1);
     end_message(&update_json);
     /* the book has changed below the levels that are shown */
     if (changes == 0 && depth->last.version != 0)
@@ -213,9 +236,9 @@ static void publish_depth(depth_topic *depth, double time)
 
     begin_message(&full_json, topic, true, next.version, time);
     json_put_key(&full_json, "asks");
-    put_side(&full_json, &next.asks);
+    put_side(&full_json, &asks);
     json_put_key(&full_json, "bids");
-    put_side(&full_json, &next.bids);
+    put_side(&full_json, &bids);
     end_message(&full_json);
 
     message_t message;
@@ -229,8 +252,15 @@ static void publish_depth(depth_topic *depth, double time)
         log_error("no memory for a depth");
         return;
     }
+    /* most levels have moved: the whole is shorter than what has changed */
+    if (message.full_size <= message.update_size) {
+        message.update = message.full;
+        message.update_size = message.full_size;
+    }
     server_publish(&message);
-    swap_depth(&depth->last, &next);
+    depth->last.version = next.version;
+    copy_side(&depth->last.asks, &asks);
+    copy_side(&depth->last.bids, &bids);
 }
 
 /*
@@ -239,73 +269,88 @@ static void publish_depth(depth_topic *depth, double time)
 
 static void on_depth(rpc_pool_reply *reply, void *privdata)
 {
-    depth_topic *depth = privdata;
+    depth_source *source = privdata;
     if (reply->status == RPC_POOL_SHUTDOWN)
         return;
-    depth->asked = false;
-    double time;
+    source->asked = false;
     if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
-        const topic_t *topic = topic_at(depth->topic);
+        const topic_t *topic = topic_at(source->topics[0].topic);
         log_error("the depth of market %u, step %s, can't be had: %s", topic->market_id, topic->step, reply->message);
         /* the scan asks again */
-        depth->again = true;
+        source->again = true;
         return;
     }
+    double time;
     if (read_depth(reply->pkg, &next, &time) < 0) {
         log_error("a depth of the engine that can't be read");
         return;
     }
-    if (depth->active && next.version != depth->last.version)
-        publish_depth(depth, time);
-    if (depth->active && depth->again)
-        ask_depth(depth);
+    for (uint32_t i = 0; i < settings.depth_levels_count; i++) {
+        depth_topic *depth = &source->topics[i];
+        if (depth->active && next.version != depth->last.version)
+            publish_depth(depth, time);
+    }
+    if (source->active && source->again)
+        ask_depth(source);
 }
 
 /* order.depth: market_id, limit, interval */
-static void ask_depth(depth_topic *depth)
+static void ask_depth(depth_source *source)
 {
-    if (depth->asked) {
-        depth->again = true;
+    if (source->asked) {
+        source->again = true;
         return;
     }
-    const topic_t *topic = topic_at(depth->topic);
+    const topic_t *topic = topic_at(source->topics[0].topic);
     char body[64];
-    snprintf(body, sizeof(body), "[%u,%u,\"%s\"]", topic->market_id, settings.depth_levels, topic->step);
+    snprintf(body, sizeof(body), "[%u,%u,\"%s\"]", topic->market_id, max_levels, topic->step);
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
     pkg.command = CMD_ORDER_DEPTH;
     pkg.body = body;
     pkg.body_size = strlen(body);
-    if (rpc_pool_call(engine_pool, 0, &pkg, on_depth, depth) < 0) {
+    if (rpc_pool_call(engine_pool, 0, &pkg, on_depth, source) < 0) {
         /* the engine is away: the scan asks again */
-        depth->again = true;
+        source->again = true;
         return;
     }
-    depth->asked = true;
-    depth->again = false;
+    source->asked = true;
+    source->again = false;
 }
 
 /* the topics that are used since the last look, and those that are not any
- * more; and those whose query did not go */
-static void on_scan(nw_timer *timer, void *privdata)
+ * more. True if there are any of the first */
+static bool scan_topics(depth_source *source)
 {
-    for (uint32_t i = 0; i < topic_count(); i++) {
-        depth_topic *depth = depth_topics[i];
-        if (depth == NULL)
-            continue;
-        bool used = topic_used(i);
+    bool fresh = false;
+    source->active = false;
+    for (uint32_t i = 0; i < settings.depth_levels_count; i++) {
+        depth_topic *depth = &source->topics[i];
+        bool used = topic_used(depth->topic);
         if (used && !depth->active) {
             depth->active = true;
-            ask_depth(depth);
-        } else if (used && depth->again && !depth->asked) {
-            ask_depth(depth);
+            fresh = true;
         } else if (!used && depth->active) {
             depth->active = false;
             depth->last.version = 0;
             depth->last.asks.count = 0;
             depth->last.bids.count = 0;
-            server_forget(i);
+            server_forget(depth->topic);
         }
+        if (used)
+            source->active = true;
+    }
+    return fresh;
+}
+
+static void on_scan(nw_timer *timer, void *privdata)
+{
+    for (uint32_t i = 0; i < source_count; i++) {
+        depth_source *source = &sources[i];
+        if (scan_topics(source))
+            ask_depth(source);
+        else if (source->active && source->again && !source->asked)
+            ask_depth(source);      /* the query before did not go, or failed */
     }
 }
 
@@ -313,14 +358,12 @@ static void on_scan(nw_timer *timer, void *privdata)
  * The port that says which depth is new.
  */
 
-static void ask_market(uint32_t market_id)
+static void ask_market(const market_topics *market)
 {
-    const market_topics *market = topic_find_market(market_id);
-    if (market == NULL)
-        return;
-    for (uint32_t i = market->depth; i < market->depth + market->depth_count; i++) {
-        if (depth_topics[i]->active)
-            ask_depth(depth_topics[i]);
+    uint32_t first = market_sources[market - topic_market_at(0)];
+    for (uint32_t i = first; i < first + market->step_count; i++) {
+        if (sources[i].active)
+            ask_depth(&sources[i]);
     }
 }
 
@@ -332,8 +375,11 @@ static void on_notify(nw_ses *ses, rpc_pkg *pkg)
     json_val *list = json_parse(pkg->body, pkg->body_size, 0, NULL);
     for (size_t i = 0; i < json_arr_size(list); i++) {
         uint64_t market_id;
-        if (json_arr_get_uint(json_arr_get(list, i), 0, &market_id) == 0)
-            ask_market((uint32_t)market_id);
+        if (json_arr_get_uint(json_arr_get(list, i), 0, &market_id) < 0)
+            continue;
+        const market_topics *market = topic_find_market((uint32_t)market_id);
+        if (market != NULL)
+            ask_market(market);
     }
     json_free(list);
 }
@@ -345,7 +391,7 @@ static void on_notify_connect(nw_ses *ses, bool result)
         return;
     log_info("%s: connected to %s", rpc_clt_of(ses)->name, nw_sock_human_addr(&ses->peer_addr));
     for (uint32_t i = 0; i < topic_market_count(); i++)
-        ask_market(topic_market_at(i)->market_id);
+        ask_market(topic_market_at(i));
     on_notify_connected();
 }
 
@@ -363,10 +409,10 @@ static void on_notify_error(nw_ses *ses, const char *msg)
  * Start and stop.
  */
 
-static int init_sides(depth_t *depth)
+static int init_sides(depth_t *depth, uint32_t levels)
 {
-    depth->asks.levels = calloc(settings.depth_levels, sizeof(level_t));
-    depth->bids.levels = calloc(settings.depth_levels, sizeof(level_t));
+    depth->asks.levels = calloc(levels, sizeof(level_t));
+    depth->bids.levels = calloc(levels, sizeof(level_t));
     if (depth->asks.levels == NULL || depth->bids.levels == NULL)
         return -1;
     return 0;
@@ -378,22 +424,41 @@ static void free_sides(depth_t *depth)
     free(depth->bids.levels);
 }
 
-static int init_depth_topics(void)
+/* first: the topic of the fewest levels, those of more follow it */
+static int init_source(depth_source *source, uint32_t first)
 {
-    depth_topics = calloc(topic_count(), sizeof(depth_topic *));
-    if (depth_topics == NULL)
+    source->topics = calloc(settings.depth_levels_count, sizeof(depth_topic));
+    if (source->topics == NULL)
         return -1;
-    for (uint32_t i = 0; i < topic_count(); i++) {
-        if (topic_at(i)->kind != TOPIC_DEPTH)
-            continue;
-        depth_topics[i] = calloc(1, sizeof(depth_topic));
-        if (depth_topics[i] == NULL)
-            return -1;
-        depth_topics[i]->topic = i;
-        if (init_sides(&depth_topics[i]->last) < 0)
+    for (uint32_t i = 0; i < settings.depth_levels_count; i++) {
+        source->topics[i].topic = first + i;
+        if (init_sides(&source->topics[i].last, settings.depth_levels[i]) < 0)
             return -1;
     }
-    return init_sides(&next);
+    return 0;
+}
+
+static int init_sources(void)
+{
+    max_levels = settings.depth_levels[settings.depth_levels_count - 1];
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < topic_market_count(); i++)
+        total += topic_market_at(i)->step_count;
+    sources = calloc(total + 1, sizeof(depth_source));
+    market_sources = calloc(topic_market_count() + 1, sizeof(uint32_t));
+    if (sources == NULL || market_sources == NULL)
+        return -1;
+    for (uint32_t i = 0; i < topic_market_count(); i++) {
+        const market_topics *market = topic_market_at(i);
+        market_sources[i] = source_count;
+        for (uint32_t j = 0; j < market->step_count; j++) {
+            depth_source *source = &sources[source_count];
+            source_count++;
+            if (init_source(source, market->depth + j * settings.depth_levels_count) < 0)
+                return -1;
+        }
+    }
+    return init_sides(&next, max_levels);
 }
 
 int init_depth(rpc_pool *engine, void (*on_connected)(void))
@@ -402,7 +467,7 @@ int init_depth(rpc_pool *engine, void (*on_connected)(void))
     on_notify_connected = on_connected;
     json_writer_init(&full_json, 0);
     json_writer_init(&update_json, 0);
-    if (init_depth_topics() < 0)
+    if (init_sources() < 0)
         return -1;
 
     rpc_clt_type type;
@@ -427,13 +492,13 @@ void fini_depth(void)
         return;
     nw_timer_stop(&scan_timer);
     rpc_clt_release(notify_clt);
-    for (uint32_t i = 0; i < topic_count(); i++) {
-        if (depth_topics[i] == NULL)
-            continue;
-        free_sides(&depth_topics[i]->last);
-        free(depth_topics[i]);
+    for (uint32_t i = 0; i < source_count; i++) {
+        for (uint32_t j = 0; j < settings.depth_levels_count; j++)
+            free_sides(&sources[i].topics[j].last);
+        free(sources[i].topics);
     }
-    free(depth_topics);
+    free(sources);
+    free(market_sources);
     free_sides(&next);
     json_writer_clear(&full_json);
     json_writer_clear(&update_json);
