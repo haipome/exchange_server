@@ -190,6 +190,20 @@ def test_engine_away(eng, h):
     check(err == 0, f"the engine is back: {err}")
 
 
+def test_stop_waiting(acc, eng):
+    """SIGTERM with a request on its way: accesshttp stops at once"""
+    eng.proc.send_signal(signal.SIGSTOP)
+    with socket.create_connection(("127.0.0.1", HTTP_PORT)) as s:
+        body = b'{"id": 1, "method": "market.list", "params": []}'
+        s.sendall(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        time.sleep(0.3)
+        start = time.time()
+        acc.stop()
+        check(time.time() - start < TIMEOUT - 0.5, "the stop waited for the reply")
+        check(s.recv(100) == b"", "an answer from a stopped accesshttp")
+    eng.proc.send_signal(signal.SIGCONT)
+
+
 def test_bad_config(access, workdir):
     """a service that a method needs is not in the config, or no service is:
     accesshttp refuses to start"""
@@ -233,7 +247,7 @@ def main():
         eng.start()
         acc = Access(access, work)
         run_tests(eng)
-        acc.stop()
+        test_stop_waiting(acc, eng)
         eng.stop()
     finally:
         # an exception of the test leaves no process behind

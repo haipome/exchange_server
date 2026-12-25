@@ -158,7 +158,7 @@ When that one is down, the user goes to `alive[(user_id / M) % alive_count]`, `a
 
 `nw_hub` hands the connections it accepts to its IO threads in turn (`hub->turn++ % thread_count` in `nw_hub.c`). So the connections from a gateway to a limiter, if there are as many as the IO threads of the limiter or more (best a multiple), spread over all of them; with one connection, every request of that gateway would go to one IO thread of the limiter.
 
-- Each worker of a gateway holds its own connections to each limiter, `pool_size` of them, run by its own loop: no lock between workers. The connections of all workers of a gateway to one limiter add up to at least the limiter's IO threads.
+- Each worker of a gateway holds its own connections to each limiter, `pool_size` of them, run by its own loop: no lock between workers. `rpc_pool` (`utils/ut_rpc_pool.h`) is that, with the timeouts and the lost connections; accesshttp uses it. The connections of all workers of a gateway to one limiter add up to at least the limiter's IO threads.
 - The same holds from the limiters, and the web gateway, to the services: to the matching engine as many connections as its `svr.thread_count` or more, and so to each reader.
 - A lost connection connects again, and lands on an IO thread in turn: the spread comes back by itself.
 

@@ -41,13 +41,13 @@ static int read_svr(const json_val *root)
     return 0;
 }
 
-static int read_service(const json_val *services, const char *name, service_cfg *service)
+static int read_service(const json_val *services, const char *name, rpc_pool_cfg *service)
 {
     const json_val *node = json_obj_get(services, name);
     ERR_RET_LN(load_cfg_rpc_clt(services, name, &service->clt));
-    ERR_RET_LN(read_cfg_uint32(node, "pool_size", &service->pool_size, false, 1));
+    ERR_RET_LN(read_cfg_uint32(node, "pool_size", &service->size, false, 1));
     ERR_RET_LN(read_cfg_real(node, "timeout", &service->timeout, false, 5));
-    if (service->pool_size < 1 || service->pool_size > POOL_SIZE_MAX) {
+    if (service->size < 1 || service->size > POOL_SIZE_MAX) {
         fprintf(stderr, "config: services: %s.pool_size: 1 to %d\n", name, POOL_SIZE_MAX);
         return -1;
     }
@@ -80,7 +80,7 @@ static int read_services(const json_val *root)
         return -1;
     }
     size_t count = json_obj_size(node);
-    settings.services = calloc(count, sizeof(service_cfg));
+    settings.services = calloc(count, sizeof(rpc_pool_cfg));
     if (settings.services == NULL)
         return -1;
     settings.service_count = (uint32_t)count;

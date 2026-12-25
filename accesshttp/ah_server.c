@@ -12,10 +12,10 @@
  * "services" of the config. Nothing else here knows one from another.
  *
  * Threads: the main thread accepts, and hands each connection to a worker
- * thread of nw_http_svr. A worker has its own connections to each service
- * and its own table of the requests that wait (nw_state), so a request stays
- * on its thread from the first byte to the reply, with no lock. The table of
- * methods is made before the threads, and only read after.
+ * thread of nw_http_svr. A worker has its own rpc_pool to each service, so a
+ * request stays on its thread from the first byte to the reply, with no
+ * lock. The table of methods is made before the threads, and only read
+ * after.
  */
 
 # include <errno.h>
@@ -25,7 +25,6 @@
 
 # include "ah_config.h"
 # include "ah_server.h"
-# include "nw_state.h"
 # include "ut_define.h"
 # include "ut_dict.h"
 # include "ut_json.h"
@@ -38,26 +37,17 @@ typedef struct method_t {
     uint32_t    service_index;      /* in settings.services, found at the start */
 } method_t;
 
-/* the connections of a worker to a service */
-typedef struct service_pool {
-    rpc_clt   **clts;               /* pool_size of them */
-    uint32_t    next;               /* they take turns */
-} service_pool;
-
-/* a request sent to a service, that waits for its reply. Its key in the
- * nw_state is the sequence of the rpc request */
+/* a request sent to a service, that waits for its reply */
 typedef struct pending_request {
     uint64_t        ses_id;         /* the HTTP connection to answer on */
     uint64_t        id;             /* the id of the JSON-RPC request */
     const method_t *method;
-    rpc_clt        *clt;            /* the connection it was sent on */
 } pending_request;
 
 /* what a worker thread has of its own */
 typedef struct worker {
     nw_http_svr *svr;
-    nw_state    *pending;           /* of pending_request */
-    service_pool *pools;            /* one for each of settings.services */
+    rpc_pool   **pools;             /* one for each of settings.services */
     json_writer  json;
 } worker;
 
@@ -197,77 +187,33 @@ static void reply_error(uint64_t ses_id, uint64_t id, int code)
  * The worker threads: the services.
  */
 
-static void on_service_connect(nw_ses *ses, bool result)
+static void on_service_error(rpc_pool *pool, const char *message)
 {
-    const char *name = rpc_clt_of(ses)->name;
-    if (result)
-        log_info("%s: connected to %s", name, nw_sock_human_addr(&ses->peer_addr));
-    else
-        log_error("%s: can't connect", name);
+    log_error("%s: %s", pool->name, message);
 }
 
-/* the requests sent on this connection get no reply any more. Whether the
- * service did them is not known: they are answered so, not sent again */
-static void on_service_close(nw_ses *ses)
+/* the end of a request: its reply, or none. Without one it is not known
+ * whether the service did it: it is answered so, not sent again */
+static void on_service_reply(rpc_pool_reply *reply, void *privdata)
 {
-    rpc_clt *clt = rpc_clt_of(ses);
-    uint32_t count = 0;
-    nw_state_iterator iter;
-    nw_state_entry *entry;
-    nw_state_iter_init(&iter, self->pending);
-    while ((entry = nw_state_next(&iter)) != NULL) {
-        pending_request *request = entry->data;
-        if (request->clt != clt)
-            continue;
+    pending_request *request = privdata;
+    const char *name = request->method->name;
+    switch (reply->status) {
+    case RPC_POOL_OK:
+        log_debug("%s, id %"PRIu64": error code %u, %u bytes", name, request->id, reply->pkg->result,
+                reply->pkg->body_size);
+        reply_json(request->ses_id, reply->pkg->body, reply->pkg->body_size);
+        break;
+    case RPC_POOL_TIMEOUT:
+    case RPC_POOL_CONN_LOST:
+        log_error("%s, id %"PRIu64": %s: %s", name, request->id, request->method->service, reply->message);
         reply_error(request->ses_id, request->id, ERR_SERVICE_TIMEOUT);
-        nw_state_del(self->pending, entry->id);
-        count++;
+        break;
+    case RPC_POOL_SHUTDOWN:
+        /* the thread ends, its HTTP connections are closed already */
+        break;
     }
-    log_error("%s: connection lost, %u requests without a reply", clt->name, count);
-}
-
-static void on_service_error(nw_ses *ses, const char *msg)
-{
-    log_error("%s: %s", rpc_clt_of(ses)->name, msg);
-}
-
-static void on_service_reply(nw_ses *ses, rpc_pkg *pkg)
-{
-    if (pkg->pkg_type != RPC_PKG_TYPE_REPLY)
-        return;
-    nw_state_entry *entry = nw_state_get(self->pending, pkg->sequence);
-    if (entry == NULL) {
-        log_warn("%s: a reply of command %u came after its timeout", rpc_clt_of(ses)->name, pkg->command);
-        return;
-    }
-    pending_request *request = entry->data;
-    log_debug("%s, id %"PRIu64": error code %u, %u bytes", request->method->name, request->id, pkg->result,
-            pkg->body_size);
-    reply_json(request->ses_id, pkg->body, pkg->body_size);
-    nw_state_del(self->pending, entry->id);
-}
-
-static void on_request_timeout(nw_state_entry *entry)
-{
-    pending_request *request = entry->data;
-    const service_cfg *service = &settings.services[request->method->service_index];
-    log_error("%s, id %"PRIu64": no reply of %s in %.1f s", request->method->name, request->id, service->clt.name,
-            service->timeout);
-    reply_error(request->ses_id, request->id, ERR_SERVICE_TIMEOUT);
-}
-
-/* the next of the connections to a service that is up, NULL if none is */
-static rpc_clt *pick_clt(uint32_t service_index)
-{
-    service_pool *pool = &self->pools[service_index];
-    uint32_t pool_size = settings.services[service_index].pool_size;
-    for (uint32_t i = 0; i < pool_size; i++) {
-        rpc_clt *clt = pool->clts[pool->next];
-        pool->next = (pool->next + 1) % pool_size;
-        if (rpc_clt_connected(clt))
-            return clt;
-    }
-    return NULL;
+    free(request);
 }
 
 /* send a request to its service, to be answered when the reply comes.
@@ -275,10 +221,6 @@ static rpc_clt *pick_clt(uint32_t service_index)
  * not got it then */
 static int forward(uint64_t ses_id, uint64_t id, const method_t *method, const json_val *params)
 {
-    rpc_clt *clt = pick_clt(method->service_index);
-    if (clt == NULL)
-        return ERR_SERVICE_UNAVAILABLE;
-
     json_writer *json = &self->json;
     json_writer_reset(json);
     json_put_val(json, params);
@@ -287,25 +229,22 @@ static int forward(uint64_t ses_id, uint64_t id, const method_t *method, const j
     if (body == NULL)
         return ERR_INTERNAL;
 
-    nw_state_entry *entry = nw_state_add(self->pending, settings.services[method->service_index].timeout, 0);
-    if (entry == NULL)
+    pending_request *request = malloc(sizeof(pending_request));
+    if (request == NULL)
         return ERR_INTERNAL;
-    pending_request *request = entry->data;
     request->ses_id = ses_id;
     request->id = id;
     request->method = method;
-    request->clt = clt;
 
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
     pkg.command = method->command;
-    pkg.pkg_type = RPC_PKG_TYPE_REQUEST;
-    pkg.sequence = entry->id;
     pkg.req_id = id;
     pkg.body = (void *)body;
     pkg.body_size = (uint32_t)size;
-    if (rpc_clt_send(clt, &pkg) < 0) {
-        nw_state_del(self->pending, entry->id);
+    /* key 0: the connections of the pool take turns */
+    if (rpc_pool_call(self->pools[method->service_index], 0, &pkg, on_service_reply, request) < 0) {
+        free(request);
         return ERR_SERVICE_UNAVAILABLE;
     }
     return 0;
@@ -373,53 +312,19 @@ static void on_http_error(nw_ses *ses, const char *msg)
  * The worker threads: start and stop.
  */
 
-static void release_pool(service_pool *pool, uint32_t pool_size)
-{
-    if (pool->clts == NULL)
-        return;
-    for (uint32_t i = 0; i < pool_size; i++) {
-        if (pool->clts[i] != NULL)
-            rpc_clt_release(pool->clts[i]);
-    }
-    free(pool->clts);
-}
-
 /* also after a start that failed half way */
 static void on_thread_stop(nw_http_svr *svr, uint32_t index)
 {
     if (self == NULL)
         return;
-    if (self->pools != NULL) {
-        for (uint32_t i = 0; i < settings.service_count; i++)
-            release_pool(&self->pools[i], settings.services[i].pool_size);
-        free(self->pools);
+    for (uint32_t i = 0; self->pools != NULL && i < settings.service_count; i++) {
+        if (self->pools[i] != NULL)
+            rpc_pool_release(self->pools[i]);
     }
-    if (self->pending != NULL)
-        nw_state_release(self->pending);
+    free(self->pools);
     json_writer_clear(&self->json);
     free(self);
     self = NULL;
-}
-
-static int init_pool(service_pool *pool, service_cfg *service)
-{
-    rpc_clt_type type;
-    memset(&type, 0, sizeof(type));
-    type.on_connect = on_service_connect;
-    type.on_close = on_service_close;
-    type.on_error_msg = on_service_error;
-    type.on_recv_pkg = on_service_reply;
-
-    pool->clts = calloc(service->pool_size, sizeof(rpc_clt *));
-    if (pool->clts == NULL)
-        return -1;
-    for (uint32_t i = 0; i < service->pool_size; i++) {
-        pool->clts[i] = rpc_clt_create(&service->clt, &type, NULL);
-        if (pool->clts[i] == NULL)
-            return -1;
-        rpc_clt_start(pool->clts[i]);
-    }
-    return 0;
 }
 
 static int init_worker(nw_http_svr *svr)
@@ -430,18 +335,14 @@ static int init_worker(nw_http_svr *svr)
     self->svr = svr;
     json_writer_init(&self->json, 0);
 
-    nw_state_type type;
-    memset(&type, 0, sizeof(type));
-    type.on_timeout = on_request_timeout;
-    self->pending = nw_state_create(&type, sizeof(pending_request));
-    if (self->pending == NULL)
-        return -1;
-
-    self->pools = calloc(settings.service_count, sizeof(service_pool));
+    self->pools = calloc(settings.service_count, sizeof(rpc_pool *));
     if (self->pools == NULL)
         return -1;
     for (uint32_t i = 0; i < settings.service_count; i++) {
-        if (init_pool(&self->pools[i], &settings.services[i]) < 0)
+        rpc_pool_cfg cfg = settings.services[i];
+        cfg.on_error = on_service_error;
+        self->pools[i] = rpc_pool_create(&cfg);
+        if (self->pools[i] == NULL)
             return -1;
     }
     return 0;
