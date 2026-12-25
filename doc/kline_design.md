@@ -2,12 +2,12 @@
 
 K-lines (candlesticks) of every market, from the trades of the matching engine, and with them the market data that comes from the same trades: the 24-hour statistics (the ticker), the last price and the recent trades. It consists of two programs:
 
-- **kline writer:** one process. It reads the trades, keeps the bars, tickers and recent trades of every market, and writes them to Redis, and the bars to a columnar database.
+- **kline writer:** one process. It reads the trades, keeps the bars, tickers and recent trades of every market, and writes them to Redis (*not yet:* and the bars to a columnar database).
 - **kline reader:** any number of processes, with no state of their own. They answer queries from Redis, and from Redis only.
 
 There is no push of K-lines. A client gets the bars once from a query, and then keeps the last bar up to date itself, from the trades it already receives from the WebSocket service (section 7).
 
-Status: **in design, not implemented**. Numbers marked "estimate" have not been measured.
+Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implemented**, without what is marked *not yet*: the 1s interval, the columnar database, and the caches of the reader. Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -16,9 +16,9 @@ Status: **in design, not implemented**. Numbers marked "estimate" have not been 
 **In scope**
 
 - Bars of every market: open, high, low, close, volume, value and number of trades.
-- Intervals: 1s; 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h, aligned to a time zone of whole hours; 1d, 1w and 1M in UTC.
+- Intervals: 1s (*not yet*); 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h, aligned to a time zone of whole hours; 1d, 1w and 1M in UTC.
 - Queries of a range of bars, the last bar included, with the id of the last trade that is counted in them (`last_id`).
-- History as far back as Redis keeps each interval (section 8). The database keeps every bar, for analysis and to fill Redis again; queries never read it.
+- History as far back as Redis keeps each interval (section 8). *Not yet:* a database that keeps every bar, for analysis and to fill Redis again; queries never read it.
 - The ticker of every market: the last 24 hours, rolling, and the last price (section 4.6).
 - The recent trades of every market, the last 100 (section 4.7).
 
@@ -65,6 +65,8 @@ The matching engine sends its trades to Kafka, topic `trades` (see `matchengine/
 
 Numbers are int64 fixed-point (`sdec`) with the precision of the market, as in the engine. The sums `v` and `m` are kept as `__int128`: an order is limited to 10^18 at the precision of its asset, but the value of a month of a busy market is not (10^18 is 10 billion at precision 8). They are written as decimal strings.
 
+In Redis and in the replies a bar is a JSON array: `[t, "o", "h", "l", "c", "v", "m", n]`. The precision comes with the numbers of the trades: the writer needs no list of the markets.
+
 A bar exists only if its market had trades in it. A gap is filled when bars are read (section 6.1).
 
 ### 3.2 Stored and derived intervals
@@ -73,7 +75,7 @@ The writer stores a few intervals, the readers derive the others from them:
 
 | Stored | Derived from it when read |
 |---|---|
-| 1s | — |
+| 1s (*not yet*) | — |
 | 1m | 3m, 5m |
 | 15m | 30m |
 | 1h | 2h, 4h, 6h, 12h, in the time zone of the query |
@@ -112,27 +114,35 @@ Every `flush_interval` (1 s, say), for each market with dirty bars, the writer r
 - the dirty bars, by stored interval;
 - the `last_id` of the market.
 
-One script changes all the keys of a market at once. They share a hash tag, which changes nothing on one primary, and would keep them in one slot of a Cluster:
+One script changes all of a market at once. Its keys share a hash tag, which changes nothing on one primary, and would keep them in one slot of a Cluster (the tickers, which are of all markets, would have to be split then):
 
 ```
 k:{<market id>}:last_id          the id of the last trade counted
-k:{<market id>}:1m               hash: start of the bar -> the bar
+k:{<market id>}:1m               sorted set: the bars, scored by their start
 k:{<market id>}:15m ...
-k:{<market id>}:ticker           the ticker (section 4.6)
 k:{<market id>}:trades           list: the recent trades, newest first (section 4.7)
+k:tickers                        hash: market id -> its ticker (section 4.6)
 ```
 
-The script writes the bars, the ticker, the new recent trades and `last_id` only if the new `last_id` is greater than the stored one, and changes nothing otherwise. So all of a market is written together: a reader never sees bars, a ticker or recent trades that count a trade beyond `last_id`, nor the other way round. And a writer that is behind can't overwrite one that is ahead: a standby writer, or two writers, can run at the same time (section 4.8).
+**A sorted set, not a hash,** which would only find a bar by its exact start. Two things need more: the last bar before a time, however long ago it was, whose close fills a gap (section 6.1); and to drop the bars that are older than an interval is kept. Each is one command on a sorted set. A bar is replaced by removing the one with its score and adding the new one. It takes a quarter more memory than a hash (measured: 185 and 147 bytes a bar, for a day of 1m bars).
 
-**Asynchronous, with `as_redis`.** The main thread also reads the trades and updates the bars: it must never wait for Redis, as one call at a time would take a round trip for each market (100 ms for 1000 markets at 0.1 ms), and a slow Redis would stop the trades. A flush is one batch on one connection (`as_redis_batch_send`): the scripts of the dirty markets (`EVALSHA`), then `WAIT 1 <ms>`, which answers once a replica has them all. The main thread goes on with the trades meanwhile:
+**`last_id` is checked.** The script is given the `last_id` that the write before left, and the new one:
 
-- A market is clean only once its flush is answered and `WAIT` says a replica has it. A failed script, a timeout (done or not, nobody knows), a lost connection, or a `WAIT` with no replica: its markets stay dirty, and the next flush sends them again. A script sent twice is no harm: the second finds its `last_id` stored, and changes nothing.
-- One flush at a time: the next waits for the answer of the one before. While Redis is slow, the trades still come, the dirty bars are changed in memory, and the next flush carries their latest state. What waits is bounded by the markets and intervals, not by the trades.
-- Two flushes, or a writer and a standby, can't undo each other in any order: the script writes only a greater `last_id`.
+- What is stored is the one before: it writes the bars, the ticker, the new recent trades, and `last_id`. So all of a market is written together: a reader never sees bars, a ticker or recent trades that count a trade beyond `last_id`, nor the other way round.
+- It is the new one: the write was done already, and its answer was lost. Nothing is changed.
+- It is another: a second writer runs, or Redis has lost writes. What the writer has in memory is not what is there: it ends, and at its next start goes on from what Redis has.
 
-After a flush is answered, the writer saves the place it has read the input to (the Kafka offset). It is only a place to start from: the place can be older than the bars, never ahead of them, and step 1 of section 4.2 skips what is counted already.
+**Asynchronous, with `as_redis`.** The main thread also reads the trades and updates the bars: it must never wait for Redis, as one call at a time would take a round trip for each market (100 ms for 1000 markets at 0.1 ms), and a slow Redis would stop the trades. A flush is one batch on one connection (`as_redis_batch_send`), with the script of each market that has changed. The main thread goes on with the trades meanwhile:
+
+- One flush at a time: the next waits for the answer of the one before. While Redis is slow, the trades still come, the bars are changed in memory, and the next flush carries their latest state.
+- A flush that failed, or has no answer (done or not, nobody knows), is sent again as it is, until it is done.
+- What waits is bounded by the markets and intervals, not by the trades, but for bars that closed: when the writer catches up with a long time, there may be many. At 50,000 of them it reads Kafka no further, until the flush under way is answered.
+
+**The place in Kafka is acked late.** Redis can lose what it has taken: a restart loses what was not on its disk yet, and a replica that is made primary may not have had it, as replication is asynchronous. The trades of it must then still come from Kafka. So the place of a flush is acked only `ack_delay` (120 s) after it was answered. It costs nothing: what is read twice is passed over by its id (section 4.1). The loss is found in time, as every market is written at least once a minute (section 4.6), and each write checks `last_id`.
 
 ### 4.4 The columnar database
+
+*Not yet.* Until it is there, Redis has the only copy of the bars that are older than the trades in Kafka.
 
 When a bar closes (a trade of a later bar comes, or its end has passed by `close_delay`), the writer adds it to a batch, and writes the batch to the database every few seconds, on a thread of its own (`nw_job`), not to hold up the trades.
 
@@ -140,11 +150,10 @@ The database is the archive of the bars, for analysis and to fill Redis again (s
 
 ### 4.5 Start
 
-1. Read the markets and their precisions (`market.list`).
-2. Read from Redis the `last_id` of each market and its last bars, as many as section 4.2 needs (the last bar of each stored interval).
-3. Read the input from the saved place, or from an earlier one; trades already counted are skipped.
+1. Read from Redis the markets there are (those with a ticker), and of each its `last_id`, the last bar of each stored interval, and the 1m bars of the last 24 hours, with the one before them (section 4.6).
+2. Read the trades from the place the group has acked; those already counted are skipped. A group that has acked nothing begins with the oldest trade.
 
-Redis keeps each stored interval for a limited time (section 8). The writer keeps in memory the last bar of each stored interval of each market, and the 1m bars of the last 24 hours (section 4.6), read from Redis at start.
+A market that is new begins with its first trade. Redis keeps each stored interval for a limited time (section 8): with a new bar, the script drops those that are too old. A market with no trades drops none, so its last bar, and with it its price, stays for ever.
 
 ### 4.6 The ticker
 
@@ -159,9 +168,9 @@ For each market, over the last 24 hours, rolling:
 | `change` | `last / open - 1`, with 8 decimals |
 | `last_id` | The id of the last trade counted, as for the bars |
 
-- **From the 1m bars:** the writer keeps, for each market, the 1m bars of the last 24 hours in a ring of 1440 slots (1000 markets: 1.44 million slots, about 90 MB). The window is the 1440 whole minutes before the current one, and the current one: so it is between 24 hours and 24 hours and a minute long. Finer than that is not worth its cost.
-- **When:** at every flush, for the markets with dirty bars; and at every new minute, for all markets, as the window moves on even with no trade (a bar of 24 hours ago leaves it). A ticker is a scan of 1440 slots: all markets at once are about 1.4 million slots a minute (estimate: well below a second of the thread).
-- It goes to Redis in the script of its market (section 4.3).
+- **From the 1m bars:** the writer keeps, for each market, the 1m bars of the last 24 hours (1000 markets with a trade in every minute: 1.44 million bars, about 300 MB). The window is the 1440 whole minutes before the current one, and the current one: so it is between 24 hours and 24 hours and a minute long. Finer than that is not worth its cost.
+- **When:** at every flush, for the markets with dirty bars; and at every new minute, for all markets, as the window moves on even with no trade (a bar of 24 hours ago leaves it). A ticker is a scan of 1440 bars at most. Measured, with a flush of 1000 such markets each second: 0.08 of a core for all the writer does.
+- It goes to Redis in the script of its market (section 4.3), into one hash of all markets, which a reader reads whole for all tickers.
 
 ### 4.7 Recent trades
 
@@ -169,11 +178,11 @@ For each market, the last 100 trades, newest first: id, time, price, amount, sid
 
 ### 4.8 Failures
 
-- **The writer stops:** bars stop changing, queries still answer, clients keep their last bar up to date from the trades. On restart it catches up from the saved place.
-- **A standby writer:** it reads the same trades and runs the same script. While the first writer is ahead, its writes change nothing; if the first one stops, its writes take over, with no switch and no double count.
-- **The Redis primary lost, a replica made primary:** `as_redis` connects again to the name of the primary, looked up on each connect (`nw_dns`), which the failover points to the new one. A write that the old primary took and had not copied is lost with it: replication is asynchronous. Every write the writer took as done had reached a replica (`WAIT`, section 4.3), and the rest is still dirty and sent again, so the new primary is missing nothing, unless the replica that answered `WAIT` is not the one made primary: then the writer checks `last_id` of every market after the switch, and a market behind is filled as when Redis is lost.
-- **Redis lost:** the writer stops, fills Redis from the database with the bars that begin before 00:00 UTC of today, as far back as section 8 keeps them, clears `last_id`, and reads the trades again from the first one of today (a trade of an earlier day is skipped): the bars of today, closed or not, are counted again from the trades, so none is counted twice. Kafka (or the archive of the trades) must keep at least the trades of a day.
-- **Bars made again:** clear the bars of a market (or all) and `last_id`, and read the trades again from the archive.
+- **The writer stops:** bars stop changing, queries still answer, clients keep their last bar up to date from the trades. On restart it catches up from the acked place.
+- **Redis is away for a while:** the writer sends its flush again until it is taken, and counts the trades meanwhile.
+- **Redis has lost its last writes** (a restart, a replica made primary): `last_id` is not what the writer left. It ends, is started again (by systemd, say), loads what Redis has, and counts the missing trades again, which are not acked yet (section 4.3). `as_redis` connects to the name of the primary, looked up on each connect (`nw_dns`), which the failover points to the new one.
+- **A second writer:** the one that comes second finds a `last_id` that is not its own, and ends. A standby has to be started, not to run along.
+- **Redis lost, with all it has:** *not yet* more than this: delete what is left, give the writer a new group, and it counts again all trades that Kafka still has. Older bars are gone, unless Redis was backed up. With the columnar database: the writer stops, fills Redis from the database with the bars that begin before 00:00 UTC of today, as far back as section 8 keeps them, clears `last_id`, and reads the trades again from the first one of today.
 
 ---
 
@@ -182,9 +191,9 @@ For each market, the last 100 trades, newest first: id, time, price, amount, sid
 | Thread | What it does |
 |---|---|
 | Main | Reads the trades (Kafka), updates the bars, runs the flush timer and writes to Redis, with `as_redis`: never waits for Redis (section 4.3) |
-| `nw_job` thread | Writes the closed bars to the columnar database |
+| `nw_job` thread (*not yet*) | Writes the closed bars to the columnar database |
 
-One thread for the trades is enough: a trade updates five bars, with additions and comparisons on integers. Tens of thousands to hundreds of thousands of trades a second fit in one core (estimate).
+One thread for the trades is enough: a trade updates four bars, with additions and comparisons on integers. Measured: a million trades take 1.7 s of a core, most of it to parse them.
 
 ---
 
@@ -194,20 +203,22 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 
 ### 6.1 A query
 
-`kline.query(market, interval, start, end, limit, tz)`, `tz` for 2h to 12h only:
+`kline.query(market, interval, end_time, limit, tz)`: `limit` bars, the last of which begins before `end_time`, or is that of now. A chart asks like this: first for the newest bars, then, as it is moved back, for those before the first it has. `tz` for 2h to 12h only.
 
-1. Pick the stored interval it is derived from (sections 3.2 and 3.3).
-2. Read the bars of the range from Redis, and one bar more before it to fill a gap at the start; a range that begins before what Redis keeps of that interval is cut to it (section 8). With them, read `last_id` in the same call (one script, or a `MULTI` batch), so that the two agree. On a replica they agree too: a script is copied to the replicas as one transaction. A reader reads nothing else: a query costs one call to Redis, whatever its range.
+1. Pick the stored interval it is derived from (sections 3.2 and 3.3), and go back `limit` bars from the last one.
+2. Read, in one `MULTI`, so that they agree: `last_id`, the last stored bar before the range, and the stored bars in it. On a replica they agree too: a script is copied to the replicas as one transaction. A query costs one round trip to Redis, whatever its range.
 3. Merge them into the bars of the interval asked for, and fill each gap with a bar of no trades: open = high = low = close = the close of the bar before, `v` = `m` = `n` = 0. A gap before the first trade of the market stays empty.
 4. Reply with the bars and `last_id`.
 
 ### 6.2 Tickers and recent trades
 
-- `ticker.query(market)`: the ticker of a market. `ticker.all()`: of every market; a reader reads them all once a second, in a pipeline, keeps them, and answers this one from memory, rather than reading a thousand keys for each query.
-- `trades.query(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
+- `kline.ticker(market)`: the ticker of a market. `kline.tickers()`: of every market, one hash read whole. *Not yet:* a reader that keeps them for a second and answers from memory.
+- `kline.trades(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
 - The ticker moves without trades (section 4.6): a client that shows it asks again every few seconds, or the WebSocket service polls the tickers once a second and pushes those that changed.
 
 ### 6.3 Caching
+
+*Not yet.*
 
 A closed bar never changes. A reader caches the closed bars it reads, and only the last bar of a query comes from Redis each time. The reply to a query whose range is closed can be cached by HTTP and a CDN.
 
@@ -233,13 +244,13 @@ Readers read Redis only, so what Redis keeps of a stored interval is how far bac
 
 | Interval | Kept in Redis, so queried back to | Bars, 1000 markets |
 |---|---|---|
-| 1s | 6 hours | up to 21.6 million, fewer for quiet markets |
+| 1s (*not yet*) | 6 hours | up to 21.6 million, fewer for quiet markets |
 | 1m | 7 days | up to 10 million |
 | 15m | 90 days | 8.6 million |
 | 1h | 1 year | 8.8 million |
 | 1d UTC | for ever | 0.37 million a year |
 
-At about 100 bytes a bar in a Redis hash, that is a few GB (estimate). Bars of no trade are not stored, and most markets are quiet most of the time.
+At about 200 bytes a bar in a sorted set (measured), that is up to 6 GB without 1s, if every market has a trade in every minute. Bars of no trade are not stored, and most markets are quiet most of the time.
 
 The database keeps every closed bar of every stored interval but 1s, for ever: for 1000 markets, about 36 GB a year at 64 bytes a bar before compression, most of it the 1m bars (estimate).
 
@@ -249,7 +260,6 @@ The database keeps every closed bar of every stored interval but 1s, for ever: f
 
 - The 1s interval: whether it is worth its size, or only kept for a few markets.
 - Where the trades are archived for making bars again: the database, or object storage.
-- `flush_interval` and `close_delay`.
 - How many recent trades a market keeps (100 above).
 - How far back Redis keeps each interval: it is how far back clients can see it.
 - A Redis Cluster, if what Redis keeps outgrows one instance: `as_redis` would have to follow its redirections, with a pool for each node.

@@ -32,6 +32,12 @@
 # define CMD_HISTORY_ORDER_TRADES   404
 # define CMD_HISTORY_BALANCES       405
 
+/* of the K-line reader */
+# define CMD_KLINE_QUERY            501
+# define CMD_KLINE_TICKER           502
+# define CMD_KLINE_TICKERS          503
+# define CMD_KLINE_TRADES           504
+
 /* id_by_minute.kind, in the tables of the history: whose ids. The time of an
  * order is that of its creation */
 # define ID_KIND_ORDER         1

@@ -1,0 +1,21 @@
+{
+    "log": {
+        "path": "/var/lib/klinereader/log/kr",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
+        "keep": 7
+    },
+    "svr": {
+        "bind": "tcp@127.0.0.1:7516",
+        "max_pkg_size": 65536,
+        "thread_count": 2
+    },
+    "redis": {
+        "host": "127.0.0.1",
+        "port": 6379,
+        "db": 0,
+        "pool_size": 2,
+        "max_pending": 10000,
+        "timeout": 2
+    }
+}

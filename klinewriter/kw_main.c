@@ -1,0 +1,130 @@
+/*
+ * The K-line writer: from the trades that the matching engine writes to
+ * Kafka, the bars, the ticker and the last trades of every market, into
+ * Redis.
+ *
+ *     klinewriter <config.json>
+ *
+ * See doc/kline_design.md. One thread does all: it reads what Redis has
+ * (kw_redis.c), then the trades (kw_consumer.c), counts them (kw_market.c),
+ * and writes what has changed every flush_interval. Only one writer may run.
+ */
+
+# include <signal.h>
+# include <stdio.h>
+# include <stdlib.h>
+
+# include "kw_config.h"
+# include "kw_consumer.h"
+# include "kw_market.h"
+# include "kw_redis.h"
+# include "nw_log.h"
+# include "nw_loop.h"
+# include "nw_timer.h"
+# include "ut_config.h"
+
+/* seconds the stop waits for what was counted to be written. What is not
+ * then is counted again at the next start */
+# define STOP_TIMEOUT       10.0
+# define STOP_INTERVAL      0.02
+
+static nw_timer stop_timer;
+static double   stop_time;          /* nw_loop_monotonic() when the stop began, 0 before */
+static int      exit_code = EXIT_SUCCESS;
+
+static void on_stop_timer(nw_timer *timer, void *privdata)
+{
+    redis_flush();
+    if (redis_idle() || nw_loop_monotonic() - stop_time > STOP_TIMEOUT)
+        nw_loop_break();
+}
+
+/* read nothing more, and end once all that was counted is written */
+static void begin_stop(void)
+{
+    if (stop_time > 0)
+        return;
+    stop_time = nw_loop_monotonic();
+    consumer_stop();
+    nw_timer_set(&stop_timer, STOP_INTERVAL, true, on_stop_timer, NULL);
+    nw_timer_start(&stop_timer);
+}
+
+static void on_signal(int signum, void *privdata)
+{
+    log_info("signal %d: stopping", signum);
+    begin_stop();
+}
+
+static void on_bad_message(void)
+{
+    exit_code = EXIT_FAILURE;
+    begin_stop();
+}
+
+/* what is here is not what Redis has: nothing more is written */
+static void on_redis_failed(void)
+{
+    exit_code = EXIT_FAILURE;
+    consumer_stop();
+    nw_loop_break();
+}
+
+static void on_redis_loaded(void)
+{
+    if (stop_time > 0)
+        return;
+    if (init_consumer(on_bad_message) < 0) {
+        log_fatal("the consumer of Kafka can't be made");
+        on_redis_failed();
+        return;
+    }
+    log_vip("klinewriter started");
+}
+
+/* a start that can't go on: said in the log, which is written out */
+static int fail(const char *what)
+{
+    log_fatal("%s", what);
+    nw_log_flush();
+    return EXIT_FAILURE;
+}
+
+int main(int argc, char *argv[])
+{
+    if (argc != 2) {
+        fprintf(stderr, "usage: %s <config.json>\n", argv[0]);
+        return EXIT_FAILURE;
+    }
+    /* no log yet: these two say why on stderr */
+    if (init_config(argv[1]) < 0)
+        return EXIT_FAILURE;
+    if (init_log_cfg(&settings.log, settings.log_levels) < 0)
+        return EXIT_FAILURE;
+    /* a write to a connection, or a stderr, whose reader is gone fails, it
+     * does not end the process */
+    signal(SIGPIPE, SIG_IGN);
+    /* a crash writes out the log and its stack before the process ends. Not
+     * under a sanitizer, whose own report would be lost */
+# if !defined(KW_SANITIZER)
+    if (nw_log_catch_crashes(nw_log_default, NULL) < 0)
+        return fail("the handlers of a crash can't be set");
+# endif
+    nw_loop_init();
+    log_vip("klinewriter starting: Kafka %s, topic %s, group %s, Redis %s:%d", settings.kafka.brokers,
+            settings.kafka.topic, settings.kafka.group, settings.redis.host, settings.redis.port);
+    if (init_redis(on_redis_loaded, on_redis_failed) < 0)
+        return fail("the pool of Redis can't be made");
+    nw_loop_signal(SIGTERM, on_signal, NULL);
+    nw_loop_signal(SIGINT, on_signal, NULL);
+    nw_loop_run();
+
+    /* Redis first: no write ends, and gives its place, once the consumer is gone */
+    nw_timer_stop(&stop_timer);
+    fini_redis();
+    fini_consumer();
+    fini_market();
+    log_vip("klinewriter stopped");
+    nw_log_release(nw_log_default);
+    return exit_code;
+}

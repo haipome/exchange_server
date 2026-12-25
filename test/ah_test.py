@@ -56,8 +56,8 @@ class Http:
 
 
 class Access:
-    def __init__(self, binary, workdir, history_port=17416):
-        """history_port: of a history reader, or of nothing"""
+    def __init__(self, binary, workdir, history_port=17416, kline_port=17516):
+        """the ports of a history reader and a K-line reader, or of nothing"""
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "accesshttp", "config.json")
         cfg = json.load(open(path))
         cfg["log"]["path"] = os.path.join(workdir, "ah_log", "ah")
@@ -68,6 +68,7 @@ class Access:
         engine["reconnect_timeout"] = 0.2
         engine["timeout"] = TIMEOUT
         cfg["services"]["historyreader"]["addr"] = f"tcp@127.0.0.1:{history_port}"
+        cfg["services"]["klinereader"]["addr"] = f"tcp@127.0.0.1:{kline_port}"
         self.config = os.path.join(workdir, "accesshttp.json")
         json.dump(cfg, open(self.config, "w"))
         self.proc = subprocess.Popen([binary, self.config])

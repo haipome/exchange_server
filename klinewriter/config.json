@@ -1,0 +1,21 @@
+{
+    "log": {
+        "path": "/var/lib/klinewriter/log/kw",
+        "levels": "fatal, error, warn, info",
+        "rotate": "day",
+        "keep": 7
+    },
+    "kafka": {
+        "brokers": "127.0.0.1:9092",
+        "group": "klinewriter",
+        "topic": "trades"
+    },
+    "redis": {
+        "host": "127.0.0.1",
+        "port": 6379,
+        "db": 0,
+        "timeout": 5
+    },
+    "flush_interval": 1,
+    "ack_delay": 120
+}

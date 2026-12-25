@@ -74,7 +74,7 @@ class Mysql:
 
 
 class Program:
-    """historywriter or historyreader, with a config made from the shipped one"""
+    """a writer or a reader, with a config made from the shipped one"""
     def __init__(self, binary, workdir, change):
         name = os.path.basename(binary)
         self.name, self.binary = name, binary
@@ -82,7 +82,6 @@ class Program:
         self.log = os.path.join(workdir, name)
         cfg["log"]["path"] = os.path.join(self.log, "log")
         cfg["log"]["levels"] = "fatal, error, warn, info, debug"
-        cfg["mysql"]["port"] = MYSQL_PORT
         change(cfg)
         self.proc = None
         self.config = os.path.join(workdir, name + ".json")
@@ -359,6 +358,7 @@ def main():
     M = {m["name"]: m["id"] for m in eng.markets}
 
     def writer_cfg(cfg):
+        cfg["mysql"]["port"] = MYSQL_PORT
         cfg["kafka"].update(brokers=T.KAFKA, group=f"history_test.{os.getpid()}", topics=eng.topics,
                             config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
         cfg["flush_interval"] = 0.1
@@ -366,6 +366,7 @@ def main():
         cfg["batch_size"], cfg["batch_max"] = 50000, 200000
 
     def reader_cfg(cfg):
+        cfg["mysql"]["port"] = MYSQL_PORT
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{READER_PORT}"
     writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
     mysql = access = None

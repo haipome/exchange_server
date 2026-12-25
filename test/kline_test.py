@@ -1,0 +1,380 @@
+"""Test of the K-line writer and reader: the matching engine, Kafka, the
+writer, a Redis of its own, the reader and accesshttp, all of them real.
+
+    python3 kline_test.py <matchengine> <klinewriter> <klinereader> <accesshttp>
+
+Trades are made up here, over a year, and every interval is compared with
+what is counted here from the trades, one by one. Then trades come all the
+time, while the writer is killed and Redis loses its last writes, and all is
+compared again. Needs a Kafka (as me_test.py), redis-server, and the Python
+packages redis and confluent_kafka.
+"""
+import json
+import os
+import random
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal as D
+
+import redis
+
+import me_test as T
+import ah_test as H
+from history_test import Program, make_topics, wait_for
+from me_client import ASK, BID
+
+REDIS_PORT, READER_PORT = 17379, 17516
+ERR_ARGUMENT, ERR_UNAVAILABLE = 1, 3
+DAY = 86400
+STORED = {"1m": (60, 7 * DAY), "15m": (900, 90 * DAY), "1h": (3600, 366 * DAY), "1d": (DAY, 10 ** 10)}
+FROM = {"1m": "1m", "3m": "1m", "5m": "1m", "15m": "15m", "30m": "15m", "1h": "1h", "2h": "1h", "4h": "1h", "6h": "1h",
+        "12h": "1h", "1d": "1d", "1w": "1d", "1M": "1d"}
+SECONDS = {"1m": 60, "3m": 180, "5m": 300, "15m": 900, "30m": 1800, "1h": 3600, "2h": 7200, "4h": 14400, "6h": 21600,
+           "12h": 43200, "1d": DAY}
+check = T.check
+
+
+class Redis:
+    def __init__(self, workdir):
+        self.dir, self.proc = workdir, None
+        self.start()
+
+    def start(self):
+        self.proc = subprocess.Popen(["redis-server", "--port", str(REDIS_PORT), "--dir", self.dir, "--save", "", "--bind",
+                                      "127.0.0.1", "--logfile", os.path.join(self.dir, "redis.log")])
+        self.client = redis.Redis(port=REDIS_PORT)
+        wait_for("redis", self.up)
+
+    def up(self):
+        try:
+            return self.client.ping()
+        except redis.exceptions.RedisError:
+            return False
+
+    def lose_writes(self):
+        """killed, and started with what was saved last"""
+        self.proc.kill()
+        self.proc.wait()
+        self.start()
+
+
+class Market:
+    """the bars of a market, counted here from its trades"""
+    def __init__(self, id):
+        self.id, self.trades = id, []
+        self.bars = {name: {} for name in STORED}       # start -> [open, high, low, close, volume, value, count]
+        self.last = dict.fromkeys(STORED, 0)
+
+    def add(self, id, t, side, price, amount):
+        value = price * amount
+        self.trades.append((id, t, side, price, amount))
+        for name, (seconds, _) in STORED.items():
+            start = max(int(t) // seconds * seconds, self.last[name])   # a clock that stepped back
+            self.last[name] = start
+            bar = self.bars[name].setdefault(start, [price, price, price, price, D(0), D(0), 0])
+            add_bar(bar, [price, price, price, price, amount, value, 1])
+        return json.dumps({"i": id, "t": t, "mi": self.id, "m": "X", "ts": side, "p": str(price), "q": str(amount),
+                           "mn": str(value), "ao": 1, "au": 1, "af": "0", "afi": 1, "bo": 2, "bu": 2, "bf": "0", "bfi": 1})
+
+
+def add_bar(bar, later):
+    bar[1], bar[2], bar[3] = max(bar[1], later[1]), min(bar[2], later[2]), later[3]
+    for i in (4, 5, 6):
+        bar[i] += later[i]
+
+
+def bar_start(interval, t, tz):
+    """the start of the bar of a time, by the calendar"""
+    zone = timezone(timedelta(hours=tz if interval in ("2h", "4h", "6h", "12h") else 0))
+    at = datetime.fromtimestamp(t, zone)
+    midnight = at.replace(hour=0, minute=0, second=0, microsecond=0)
+    if interval == "1M":
+        return int(midnight.replace(day=1).timestamp())
+    if interval == "1w":
+        return int((midnight - timedelta(days=midnight.weekday())).timestamp())
+    seconds = SECONDS[interval]
+    return int(midnight.timestamp()) + int((at - midnight).total_seconds()) // seconds * seconds
+
+
+def bars_before(market, interval, end, limit, tz):
+    """what the reader has to answer, by going back from bar to bar"""
+    starts = [bar_start(interval, end - 1, tz)]
+    while len(starts) < limit:
+        starts.append(bar_start(interval, starts[-1] - 1, tz))
+    starts.reverse()
+    stored = market.bars[FROM[interval]]
+    merged, price = {}, None
+    for start in sorted(stored):
+        if start >= end and bar_start(interval, start, tz) > starts[-1]:
+            break
+        if start < starts[0]:
+            price = stored[start][3]
+            continue
+        own = bar_start(interval, start, tz)
+        if own in merged:
+            add_bar(merged[own], stored[start])
+        else:
+            merged[own] = list(stored[start])
+    out = []
+    for start in starts:
+        if start in merged:
+            out.append([start] + merged[start])
+            price = merged[start][3]
+        elif price is not None:
+            out.append([start, price, price, price, price, 0, 0, 0])
+    return out
+
+
+def numbers(bar):
+    return [bar[0]] + [D(x) for x in bar[1:7]] + [bar[7]]
+
+
+def compare_bars(h, market, rnd, rounds):
+    """every interval, in time zones and ranges at random"""
+    newest = market.trades[-1][1]
+    wrong = 0
+    for interval in FROM:
+        seconds, keep = STORED[FROM[interval]]
+        for n in range(rounds):
+            tz = rnd.choice((0, 8, -5, 14, -12, 3))
+            limit = rnd.choice((1, 2, 7, 100, 1000 if n == 0 else 30))
+            now = int(time.time())
+            back = rnd.choice((0, 3600, DAY, 30 * DAY, 300 * DAY)) * rnd.random()
+            end = 0 if n % 3 == 0 else int(newest - min(back, keep))
+            err, result = h.call("kline.query", market.id, interval, end, limit, tz)
+            if err != 0:
+                wrong += 1
+                continue
+            got = [numbers(b) for b in result["bars"]]
+            want = [numbers(b) for b in bars_before(market, interval, end or now + 1, limit, tz)]
+            # what Redis does not keep is not to be had: from the oldest that it has on
+            oldest = min(s for s in market.bars[FROM[interval]] if s >= market.last[FROM[interval]] - keep)
+            got = [b for b in got if b[0] >= oldest]
+            want = [b for b in want if b[0] >= oldest]
+            # a second bar may have begun between the query and now
+            if got != want and end == 0:
+                want = [numbers(b) for b in bars_before(market, interval, int(time.time()) + 1, limit, tz) if b[0] >= oldest]
+            if got != want:
+                wrong += 1
+                if wrong == 1:
+                    diff = [(g, w) for g, w in zip(got, want) if g != w][:1]
+                    print(f"market {market.id} {interval} tz {tz} end {end} limit {limit}: {len(got)} bars, {len(want)} wanted, {diff}")
+            if result["last_id"] != market.trades[-1][0]:
+                wrong += 1
+    check(wrong == 0, f"market {market.id}: {wrong} queries of bars are wrong")
+
+
+def compare_ticker(h, market):
+    for _ in range(3):
+        minute = int(time.time()) // 60
+        ticker = h.call("kline.ticker", market.id)[1]
+        if int(time.time()) // 60 != minute:
+            continue
+        start = minute * 60 - DAY
+        bars = market.bars["1m"]
+        before = [s for s in bars if s < start]
+        inside = [bars[s] for s in sorted(bars) if s >= start]
+        last = market.trades[-1][3]
+        if inside:
+            total = list(inside[0])
+            for bar in inside[1:]:
+                add_bar(total, bar)
+        else:
+            total = [last, last, last, last, 0, 0, 0]
+        opened = bars[max(before)][3] if before else bars[min(bars)][0]
+        want = {"open": opened, "high": total[1], "low": total[2], "last": last, "volume": total[4], "value": total[5]}
+        if all(D(ticker[k]) == v for k, v in want.items()) and ticker["count"] == total[6] and \
+                abs(D(ticker["change"]) - (last / opened - 1)) < D("0.00000001") and ticker["last_id"] == market.trades[-1][0]:
+            return
+        time.sleep(1.5)         # a new minute, that the writer has not come to yet
+    check(False, f"the ticker of market {market.id}: {ticker}, not {want}, {total[6]}")
+
+
+def compare_trades(h, market):
+    result = h.call("kline.trades", market.id, 100)[1]
+    got = [(t["id"], t["time"], t["side"], D(t["price"]), D(t["amount"])) for t in result["trades"]]
+    check(got == market.trades[::-1][:100], f"the last trades of market {market.id}")
+    check(h.call("kline.trades", market.id, 3)[1]["trades"] == result["trades"][:3], "three trades")
+
+
+def compare(h, markets, rnd, rounds):
+    for market in markets:
+        wait_for(f"market {market.id}", lambda: h.call("kline.trades", market.id, 1)[1] and
+                 h.call("kline.trades", market.id, 1)[1]["last_id"] == market.trades[-1][0])
+        compare_bars(h, market, rnd, rounds)
+        compare_ticker(h, market)
+        compare_trades(h, market)
+
+
+class Trades:
+    """trades made up, into Kafka: the trades of a market in one partition"""
+    def __init__(self, topic, rnd):
+        from confluent_kafka import Producer
+        self.producer, self.topic, self.rnd, self.next_id = Producer(T.kafka_client()), topic, rnd, 1000
+
+    def add(self, market, t):
+        self.next_id += self.rnd.randrange(1, 4)
+        last = market.trades[-1][3] if market.trades else D("100.00")
+        price = max(D("0.01"), last + D(self.rnd.randrange(-50, 51)) / 100)
+        amount = D(self.rnd.randrange(1, 10 ** 9)) / 10 ** 6
+        text = market.add(self.next_id, t, self.rnd.choice((ASK, BID)), price, amount)
+        self.producer.produce(self.topic, text, str(market.id))
+        self.producer.poll(0)
+
+
+def make_history(trades, markets, rnd):
+    """a busy market, a quiet one with long gaps, one whose last trade is long ago, a young one, and one of today"""
+    now = time.time()
+    plans = ((400 * DAY, 6000, 0), (400 * DAY, 150, 0), (90 * DAY, 500, 3 * DAY), (2 * DAY, 3000, 60), (3600, 500, 5))
+    for market, (back, count, ago) in zip(markets, plans):
+        times = [now - ago - (back - ago) * rnd.random() ** 4 for _ in range(count)]        # more of them of late
+        for t in sorted(times):
+            # a clock that steps back a little
+            trades.add(market, round(t - rnd.choice((0, 0, 0, 0.004)), 6))
+    trades.producer.flush()
+
+
+def test_errors(h):
+    for method, *params in (("kline.query", 1, "7m", 0, 10), ("kline.query", 1, "1m", 0, 0), ("kline.query", 1, "1m", 0, 1001),
+                            ("kline.query", 1, "1m", -1, 10), ("kline.query", 1, "1m", 0, 10, 15), ("kline.query", 1, "1m", 0),
+                            ("kline.query", "1", "1m", 0, 10), ("kline.trades", 1, 101), ("kline.trades", 1), ("kline.ticker",)):
+        check(h.call(method, *params)[0] == ERR_ARGUMENT, f"not refused: {method} {params}")
+    check(h.call("kline.query", 77, "1m", 0, 10) == (0, {"last_id": 0, "bars": []}), "the bars of a market with no trade")
+    check(h.call("kline.trades", 77, 10) == (0, {"last_id": 0, "trades": []}), "its trades")
+    check(h.call("kline.ticker", 77) == (0, None), "its ticker")
+
+
+def test_engine(h, A, M):
+    """a trade of the engine"""
+    btc = M["BTCUSDT"]
+    h.call("asset.update", 1, A["USDT"], "deposit", 1, "1000000")
+    h.call("asset.update", 2, A["BTC"], "deposit", 1, "100")
+    h.call("order.put_limit", 1, btc, BID, "1", "20000")
+    h.call("order.put_limit", 2, btc, ASK, "0.25", "20000")
+    h.call("order.put_limit", 1, btc, BID, "1", "20100")
+    h.call("order.put_limit", 2, btc, ASK, "0.5", "20050")
+    wait_for("two trades", lambda: len(h.call("kline.trades", btc, 10)[1]["trades"]) == 2)
+    bar = h.call("kline.query", btc, "1M", 0, 1)[1]["bars"][-1]
+    check([D(x) for x in bar[1:7]] == [20000, 20100, 20000, 20100, D("0.75"), 15050] and bar[7] == 2, f"the month: {bar}")
+    ticker = h.call("kline.ticker", btc)[1]
+    check(D(ticker["last"]) == 20100 and D(ticker["change"]) == D("0.005") and D(ticker["value"]) == 15050, f"ticker: {ticker}")
+    tickers = h.call("kline.tickers")[1]
+    check(ticker in tickers and len(tickers) == 6, f"{len(tickers)} tickers")
+
+
+class Supervisor:
+    """starts the writer again when it ends, as systemd would"""
+    def __init__(self, writer):
+        self.writer, self.on, self.codes = writer, True, []
+        self.thread = threading.Thread(target=self.run)
+        self.thread.start()
+
+    def run(self):
+        while self.on:
+            code = self.writer.proc.poll()
+            if code is not None:
+                self.codes.append(code)
+                self.writer.start()
+            time.sleep(0.05)
+
+    def stop(self):
+        self.on = False
+        self.thread.join()
+
+
+def test_failures(h, trades, markets, rnd, writer, server):
+    """trades all the time; the writer killed twice, Redis away for a while, and once back without its last writes"""
+    supervisor = Supervisor(writer)
+    end = time.time() + 17
+    # Kafka gives a new writer its partitions once it has missed the old one, 6 seconds later
+    plan = [(1.5, lambda: writer.proc.kill()), (3, lambda: writer.proc.kill()), (13, server.client.save), (15, server.lose_writes)]
+    start = time.time()
+    while time.time() < end:
+        for _ in range(40):
+            trades.add(rnd.choice(markets), round(time.time(), 6))
+        if plan and time.time() - start > plan[0][0]:
+            plan.pop(0)[1]()
+        time.sleep(0.01)
+    trades.producer.flush()
+    compare(h, markets, rnd, 6)
+    supervisor.stop()
+    check(supervisor.codes == [-signal.SIGKILL, -signal.SIGKILL, 1], f"the writer ended with {supervisor.codes}")
+    check("Redis has lost writes" in writer.log_text(), "the log of the lost writes")
+
+
+def main():
+    engine_bin, writer_bin, reader_bin, access_bin = (os.path.abspath(p) for p in sys.argv[1:5])
+    work = tempfile.mkdtemp(prefix="kline_test_")
+    seed = int(os.environ.get("SEED", random.randrange(10 ** 6)))
+    print("seed", seed)
+    rnd = random.Random(seed)
+    eng = T.Engine(engine_bin, work)
+    A = {a["name"]: a["id"] for a in json.load(open(os.path.join(work, "assets.json")))}
+    M = {m["name"]: m["id"] for m in eng.markets}
+
+    def writer_cfg(cfg):
+        cfg["kafka"].update(brokers=T.KAFKA, group=f"kline_test.{os.getpid()}", topic=eng.topics["trades"],
+                            config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
+        cfg["redis"]["port"] = REDIS_PORT
+        cfg["flush_interval"], cfg["ack_delay"] = 0.2, 4
+
+    def reader_cfg(cfg):
+        cfg["redis"]["port"] = REDIS_PORT
+        cfg["svr"]["bind"] = f"tcp@127.0.0.1:{READER_PORT}"
+    writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
+    server = access = None
+    try:
+        make_topics(eng.topics.values())
+        server = Redis(work)
+        eng.start()
+        writer.start()
+        reader.start()
+        access = H.Access(access_bin, work, kline_port=READER_PORT)
+        H.M.update(M)
+        H.wait_engine()
+        h = H.Http()
+        wait_for("the reader", lambda: h.call("kline.tickers")[0] == 0)
+        markets = [Market(9001 + i) for i in range(5)]
+        trades = Trades(eng.topics["trades"], rnd)
+        make_history(trades, markets, rnd)
+        compare(h, markets, rnd, 12)
+        test_errors(h)
+        test_engine(h, A, M)
+        # stopped in good order and started again: it goes on from Redis
+        writer.stop()
+        for market in markets:
+            trades.add(market, round(time.time(), 6))
+        writer.start()
+        compare(h, markets, rnd, 3)
+        test_failures(h, trades, markets, rnd, writer, server)
+        # not a trade: the writer says which, and ends
+        trades.producer.produce(eng.topics["trades"], b'{"i": 1}', partition=1)
+        trades.producer.flush()
+        check(writer.proc.wait(30) == 1 and "not a trade of the engine" in writer.log_text(), "a bad message")
+        server.proc.kill()
+        server.proc.wait()
+        check(h.call("kline.tickers")[0] == ERR_UNAVAILABLE, "Redis is away")
+        reader.stop()
+        access.stop()
+        eng.stop()
+    finally:
+        # an exception of the test leaves no process behind
+        for program in (eng, writer, reader, access, server):
+            if program and program.proc and program.proc.poll() is None:
+                program.proc.kill()
+                program.proc.wait()
+    eng.drop_topics()
+    print(f"{T.failures} failures ({work})" if T.failures else "kline tests ok")
+    if not T.failures:
+        shutil.rmtree(work)
+    sys.exit(1 if T.failures else 0)
+
+
+if __name__ == "__main__":
+    main()

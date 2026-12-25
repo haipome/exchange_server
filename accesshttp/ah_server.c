@@ -69,6 +69,10 @@ static method_t method_list[] = {
     { "history.trades",        "historyreader", CMD_HISTORY_TRADES, 0 },
     { "history.order_trades",  "historyreader", CMD_HISTORY_ORDER_TRADES, 0 },
     { "history.balances",      "historyreader", CMD_HISTORY_BALANCES, 0 },
+    { "kline.query",           "klinereader", CMD_KLINE_QUERY, 0 },
+    { "kline.ticker",          "klinereader", CMD_KLINE_TICKER, 0 },
+    { "kline.tickers",         "klinereader", CMD_KLINE_TICKERS, 0 },
+    { "kline.trades",          "klinereader", CMD_KLINE_TRADES, 0 },
 };
 
 # define METHOD_COUNT (sizeof(method_list) / sizeof(method_list[0]))

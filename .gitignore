@@ -11,5 +11,7 @@ matchengine/matchengine
 accesshttp/accesshttp
 historywriter/historywriter
 historyreader/historyreader
+klinewriter/klinewriter
+klinereader/klinereader
 test/__pycache__/
 test/me_bench
