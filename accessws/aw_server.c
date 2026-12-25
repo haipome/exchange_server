@@ -342,26 +342,26 @@ static void on_request(client_t *client, uint64_t id, const char *method, const 
         do_subscribe(client, id, TOPIC_DEPTH, params);
     else if (strcmp(method, "depth.unsubscribe") == 0)
         do_unsubscribe(client, id, TOPIC_DEPTH, params);
-    else if (strcmp(method, "trades.subscribe") == 0)
+    else if (strcmp(method, "trade.subscribe") == 0)
         do_subscribe(client, id, TOPIC_TRADES, params);
-    else if (strcmp(method, "trades.unsubscribe") == 0)
+    else if (strcmp(method, "trade.unsubscribe") == 0)
         do_unsubscribe(client, id, TOPIC_TRADES, params);
     else if (strcmp(method, "ticker.subscribe") == 0)
         do_subscribe(client, id, TOPIC_TICKER, params);
     else if (strcmp(method, "ticker.unsubscribe") == 0)
         do_unsubscribe(client, id, TOPIC_TICKER, params);
-    else if (strcmp(method, "balances.subscribe") == 0)
-        do_private_subscribe(client, id, PRIVATE_BALANCES);
-    else if (strcmp(method, "balances.unsubscribe") == 0)
-        do_private_unsubscribe(client, id, PRIVATE_BALANCES);
-    else if (strcmp(method, "orders.subscribe") == 0)
-        do_private_subscribe(client, id, PRIVATE_ORDERS);
-    else if (strcmp(method, "orders.unsubscribe") == 0)
-        do_private_unsubscribe(client, id, PRIVATE_ORDERS);
-    else if (strcmp(method, "mytrades.subscribe") == 0)
-        do_private_subscribe(client, id, PRIVATE_TRADES);
-    else if (strcmp(method, "mytrades.unsubscribe") == 0)
-        do_private_unsubscribe(client, id, PRIVATE_TRADES);
+    else if (strcmp(method, "asset.subscribe") == 0)
+        do_private_subscribe(client, id, PRIVATE_ASSET);
+    else if (strcmp(method, "asset.unsubscribe") == 0)
+        do_private_unsubscribe(client, id, PRIVATE_ASSET);
+    else if (strcmp(method, "order.subscribe") == 0)
+        do_private_subscribe(client, id, PRIVATE_ORDER);
+    else if (strcmp(method, "order.unsubscribe") == 0)
+        do_private_unsubscribe(client, id, PRIVATE_ORDER);
+    else if (strcmp(method, "trade.subscribe_user") == 0)
+        do_private_subscribe(client, id, PRIVATE_TRADE);
+    else if (strcmp(method, "trade.unsubscribe_user") == 0)
+        do_private_unsubscribe(client, id, PRIVATE_TRADE);
     else
         client_reply(client, &id, ERR_METHOD_NOT_FOUND, NULL);
 }

@@ -88,15 +88,15 @@ class Client(threading.Thread):
     def on_message(self, m):
         if "method" not in m:
             self.replies[m["id"]] = m
-        elif m["method"] == "depth.update":
+        elif m["method"] == "depth.notify":
             self.on_depth(*m["params"])
-        elif m["method"] == "trades.update":
+        elif m["method"] == "trade.notify":
             self.trades.setdefault(m["params"][0], []).extend(m["params"][1])
-        elif m["method"] == "balances.update":
+        elif m["method"] == "asset.notify":
             self.balances.update({b["asset"]: b for b in m["params"]})
-        elif m["method"] == "orders.update":
+        elif m["method"] == "order.notify":
             self.orders += m["params"]
-        elif m["method"] == "mytrades.update":
+        elif m["method"] == "trade.notify_user":
             self.own_trades += m["params"]
         else:
             self.tickers.update({t["market_id"]: t for t in m["params"][0]})
@@ -121,7 +121,7 @@ class Client(threading.Thread):
                     self.depth[key][side][price] = amount
 
     def book(self, key):
-        """as order.depth has it"""
+        """as depth.query has it"""
         _, asks, bids = self.depth[key]
         return {"asks": sorted(map(list, asks.items()), key=lambda l: D(l[0])),
                 "bids": sorted(map(list, bids.items()), key=lambda l: -D(l[0]))}
@@ -142,8 +142,8 @@ class UserClient(Client):
         super().__init__()
         self.user = user
         check(self.call("server.auth", f"user {user}") == "success", f"auth of user {user}")
-        for method in ("balances", "orders", "mytrades"):
-            self.subscribe(method)
+        for method in ("asset.subscribe", "order.subscribe", "trade.subscribe_user"):
+            check(self.call(method) == "success", method)
 
 
 def same_user(h, messages, client, since):
@@ -188,13 +188,14 @@ def count_events(eng):
 
 def test_auth(h, A):
     c = Client()
-    for method in ("balances", "orders", "mytrades"):
-        check(c.call(f"{method}.subscribe") == ERR_AUTH_REQUIRED, f"{method} of nobody")
-        check(c.call(f"{method}.unsubscribe") == "success", f"off {method}")
+    for on, off in (("asset.subscribe", "asset.unsubscribe"), ("order.subscribe", "order.unsubscribe"),
+                    ("trade.subscribe_user", "trade.unsubscribe_user")):
+        check(c.call(on) == ERR_AUTH_REQUIRED, f"{on} of nobody")
+        check(c.call(off) == "success", off)
     for token, code in (("wrong", ERR_AUTH_FAILED), ("junk", ERR_UNAVAILABLE), ("user 0", ERR_UNAVAILABLE),
                         ("user 99999999999", ERR_UNAVAILABLE), ("a\r\nX: b", ERR_ARGUMENT), ("", ERR_ARGUMENT), (5, ERR_ARGUMENT)):
         check(c.call("server.auth", token) == code, f"the token {token!r}")
-    check(c.call("orders.subscribe") == ERR_AUTH_REQUIRED, "after tokens that are not good")
+    check(c.call("order.subscribe") == ERR_AUTH_REQUIRED, "after tokens that are not good")
     check(Site.asked[0] == ("/auth?a=1", "wrong"), f"the site was asked {Site.asked[0]}")
     # a site that does not answer: others go on, and one at a time for a connection
     c.ws.send(json.dumps({"id": 901, "method": "server.auth", "params": ["slow"]}))
@@ -216,8 +217,8 @@ def test_auth(h, A):
     # the connection is another user's now: nothing of the first comes any more
     check(one.call("server.auth", "user 7002") == "success", "another user")
     h.call("asset.update", 7001, A["USDT"], "deposit", 2, "1")
-    one.subscribe("balances")
-    two.call("balances.unsubscribe")
+    one.subscribe("asset")
+    two.call("asset.unsubscribe")
     h.call("asset.update", 7002, A["USDT"], "deposit", 1, "2")
     wait_for("the deposit of the other", lambda: other.balances and one.balances["USDT"]["available"] == "2.00000000", 3)
     h.call("asset.update", 7001, A["USDT"], "deposit", 3, "1")
@@ -233,7 +234,7 @@ def same_depth(h, client, key):
     market, levels, step = key
 
     def same():
-        real = h.call("order.depth", market, levels, step)[1]
+        real = h.call("depth.query", market, levels, step)[1]
         return key in client.depth and client.book(key) == {"asks": real["asks"], "bids": real["bids"]}
     wait_for(f"the depth {key} of the engine", same, 5)
 
@@ -247,7 +248,7 @@ def test_requests(h, btc, eth, steps):
     c = Client()
     check(c.call("server.ping") == "pong", "ping")
     for method, *params in (("depth.subscribe", btc, 10, "7"), ("depth.subscribe", btc, 10), ("depth.subscribe", 9999, 10, "0"),
-                            ("depth.subscribe", str(btc), 10, "0"), ("depth.subscribe", btc, 15, "0"), ("depth.subscribe", btc, "10", "0"), ("trades.subscribe",), ("trades.subscribe", 9999),
+                            ("depth.subscribe", str(btc), 10, "0"), ("depth.subscribe", btc, 15, "0"), ("depth.subscribe", btc, "10", "0"), ("trade.subscribe",), ("trade.subscribe", 9999),
                             ("ticker.subscribe", 9999), ("depth.unsubscribe", btc, 10, "7")):
         check(c.call(method, *params) == ERR_ARGUMENT, f"not refused: {method} {params}")
     check(c.call("nothing.subscribe", 1) == ERR_NO_METHOD, "a method that is not there")
@@ -257,18 +258,18 @@ def test_requests(h, btc, eth, steps):
     # 5 topics at most in this test
     for i, step in enumerate(steps[:5]):
         c.subscribe("depth", btc, 10, step)
-    check(len(steps) >= 5 and c.call("trades.subscribe", btc) == ERR_TOO_MANY, "more topics than one may have")
-    check(c.call("depth.unsubscribe", btc, 10, steps[0]) == "success" and c.call("trades.subscribe", btc) == "success", "one for another")
+    check(len(steps) >= 5 and c.call("trade.subscribe", btc) == ERR_TOO_MANY, "more topics than one may have")
+    check(c.call("depth.unsubscribe", btc, 10, steps[0]) == "success" and c.call("trade.subscribe", btc) == "success", "one for another")
     # several markets by one request: all of them, or none
     c = Client()
-    for method in ("trades", "ticker"):
+    for method in ("trade", "ticker"):
         check(c.call(f"{method}.subscribe", btc, eth, 9999) == ERR_ARGUMENT, f"{method}: a market of three that is not there")
         c.subscribe(method, btc, eth)
         c.subscribe(method, btc, eth)                   # again: it is on them already
         check(c.call(f"{method}.unsubscribe", btc) == "success", "off one of two")
     # it is on two topics now, and may be on 5
-    check(c.call("trades.subscribe", *range(2, 7)) == ERR_TOO_MANY, "too many by one request")
-    c.subscribe("trades", 2, 3, 4, 5)
+    check(c.call("trade.subscribe", *range(2, 7)) == ERR_TOO_MANY, "too many by one request")
+    c.subscribe("trade", 2, 3, 4, 5)
     check(c.call("server.ping") == "pong", "ping")
     c.ws.close()
     for bad, code in (("{", 1007), (b"{}", 1003), ("[" * 5000, 1009)):
@@ -282,7 +283,7 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
     """clients come and go while orders are placed and cancelled"""
     clients, leavers = [], []
     first = Client()
-    first.subscribe("trades", btc)
+    first.subscribe("trade", btc)
     first.subscribe("ticker")
     wait_for("the consumer of the trades", lambda: trades_flow(h, first, btc), 20)
     eng.wait_output()
@@ -338,7 +339,7 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
             bar[1:] = bar_tail
     real = K.numbers(h.call("kline.query", btc, "1M", 0, 1)[1]["bars"][-1])
     check(bar[:6] + bar[7:] == real[:6] + real[7:], f"the bar of a client {bar}, not {real}")
-    wait_for("the tickers", lambda: first.tickers == {t["market_id"]: t for t in h.call("kline.tickers")[1]}, 5)
+    wait_for("the tickers", lambda: first.tickers == {t["market_id"]: t for t in h.call("ticker.list")[1]}, 5)
     counts = [same_user(h, messages, user, since) for user in users]
     check(all(orders > 5 and trades > 5 for orders, trades in counts), f"too few orders and trades: {counts}")
 

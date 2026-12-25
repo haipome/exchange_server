@@ -1,6 +1,6 @@
 /*
  * The tickers: every ticker_interval all of them are read from the K-line
- * reader (kline.tickers), if anyone is on one, and those that are not as they
+ * reader (ticker.list), if anyone is on one, and those that are not as they
  * were are published: each to its topic, and all of them together to the
  * topic of all markets.
  *
@@ -42,13 +42,13 @@ static json_writer   update_json;
  * The messages.
  */
 
-/* {"id": null, "method": "ticker.update", "params": [[ticker, ...]]} */
+/* {"id": null, "method": "ticker.notify", "params": [[ticker, ...]]} */
 static void begin_message(json_writer *json)
 {
     json_writer_reset(json);
     json_begin_obj(json);
     json_add_null(json, "id");
-    json_add_str(json, "method", "ticker.update");
+    json_add_str(json, "method", "ticker.notify");
     json_add_arr(json, "params");
     json_begin_arr(json);
 }
@@ -166,7 +166,7 @@ static void ask_tickers(void)
         return;
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
-    pkg.command = CMD_KLINE_TICKERS;
+    pkg.command = CMD_TICKER_LIST;
     pkg.body = "[]";
     pkg.body_size = 2;
     if (rpc_pool_call(reader_pool, 0, &pkg, on_tickers, NULL) == 0)

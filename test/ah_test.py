@@ -110,8 +110,8 @@ def test_methods(h):
 
     err, order = h.call("order.put_limit", 1, M["BTCUSDT"], BID, "1", "20000", "ah_test")
     check(err == 0 and order["source"] == "ah_test", f"order.put_limit: {err}, {order}")
-    err, depth = h.call("order.depth", M["BTCUSDT"], 10)
-    check(err == 0, f"order.depth: {err}")
+    err, depth = h.call("depth.query", M["BTCUSDT"], 10)
+    check(err == 0, f"depth.query: {err}")
     err, pending = h.call("order.pending", 1, M["BTCUSDT"], 0, 10)
     check(err == 0 and [o["id"] for o in pending["records"]] == [order["id"]], f"order.pending: {err}, {pending}")
     err, detail = h.call("order.pending_detail", M["BTCUSDT"], order["id"])

@@ -92,6 +92,7 @@ When a file has code that runs on several threads, make it plain which thread ru
 - Files under utils start with `ut_`, files under matchengine with `me_`, files under accesshttp with `ah_`, files under accessws with `aw_`, files under historywriter with `hw_`, files under historyreader with `hr_`, files under klinewriter with `kw_`, files under klinereader with `kr_`.
 - The public functions of a module take the module name as a prefix: `order_put_limit`, `market_get_id`, `depth_get`, `binlog_order`.
 - Use single-letter variable names only in small scopes of ten lines or fewer, and for the loop indexes `i`, `j`, `k`. Variables that live longer get meaningful names, usually the type name: `market`, `order`, `task`, `user`, `json`, `buf`.
+- Methods, over HTTP and WebSocket alike, are `object.action`. The object is the data itself, in the singular, and has one name everywhere: `asset`, `order`, `trade`, `market`, `depth`, `kline`, `ticker`; never the name of the service that has it. The common actions: `query` for one or a page, `list` for all, `subscribe` and `unsubscribe`, and `notify` for what is pushed. Whose it is, if there is a choice, is the end of the action: `trade.query` of a market, `trade.query_user`, `trade.query_order`, `trade.subscribe_user`. The command is the same words: `CMD_DEPTH_QUERY`.
 - Requests always use ids for assets and markets. Names stay in the config, replies, output and logs, for people to read and to query.
 
 ### 9. Do not pretend to succeed on errors

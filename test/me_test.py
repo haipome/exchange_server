@@ -227,7 +227,7 @@ def state(c, users, assets, markets):
             s[("o", u, m)] = c.call(CMD_ORDER_PENDING, u, M[m], 0, 100)["records"]
         s[("o", u)] = c.call(CMD_ORDER_PENDING, u, 0, 0, 100)    # every market
     for m in markets:
-        d = c.call(CMD_ORDER_DEPTH, M[m], 50)
+        d = c.call(CMD_DEPTH_QUERY, M[m], 50)
         s[("d", m)] = (d["asks"], d["bids"])     # not the version and time: they change on a restart
     return s
 
@@ -292,7 +292,7 @@ def test_basic(c, n, eng):
 
     # the book, a pending order, its detail, the market
     settle(n)
-    d = c.call(CMD_ORDER_DEPTH, M["BTCUSDT"], 10)
+    d = c.call(CMD_DEPTH_QUERY, M["BTCUSDT"], 10)
     check(d["bids"] == [["50000.00", "0.600000"]] and d["asks"] == [], f"depth {d}")
     p = c.call(CMD_ORDER_PENDING, 1, M["BTCUSDT"], 0, 10)
     check(p["total"] == 1 and p["records"][0]["id"] == o1["id"], "pending")
@@ -384,9 +384,9 @@ def test_depth(c, n):
     """the version of the depth, levels merged by an interval, a side cut
     at depth_max_orders; the orders are cancelled after"""
     btc = M["BTCUSDT"]
-    d = c.call(CMD_ORDER_DEPTH, btc, 10)
+    d = c.call(CMD_DEPTH_QUERY, btc, 10)
     check(d["version"] > 0 and d["time"] > 0, f"version and time of the depth {d}")
-    u = c.call(CMD_ORDER_DEPTH, btc, 10, None, d["version"])
+    u = c.call(CMD_DEPTH_QUERY, btc, 10, None, d["version"])
     check(u == {"version": d["version"], "time": u["time"], "unchanged": True}, f"depth unchanged {u}")
 
     c.call(CMD_ASSET_UPDATE, 9, A["USDT"], "deposit", 90, "10000000", None)
@@ -396,13 +396,13 @@ def test_depth(c, n):
                                 (BID, "0.1", "49000.10"), (BID, "0.2", "49000.90"), (BID, "0.3", "48999.50")):
         ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, side, amount, price, "test")["id"])
     settle(n)
-    d2 = c.call(CMD_ORDER_DEPTH, btc, 10, None, d["version"])
+    d2 = c.call(CMD_DEPTH_QUERY, btc, 10, None, d["version"])
     check(d2["version"] != d["version"] and "unchanged" not in d2, "the version moves with the book")
-    m = c.call(CMD_ORDER_DEPTH, btc, 10, "1")
+    m = c.call(CMD_DEPTH_QUERY, btc, 10, "1")
     check(m["asks"] == [["50101.00", "0.300000"], ["50102.00", "0.300000"]], f"asks merged {m['asks']}")
     check(m["bids"] == [["50000.00", "0.600000"], ["49000.00", "0.300000"], ["48999.00", "0.300000"]],
           f"bids merged {m['bids']}")
-    m = c.call(CMD_ORDER_DEPTH, btc, 2, "100")
+    m = c.call(CMD_DEPTH_QUERY, btc, 2, "100")
     check(m["bids"] == [["50000.00", "0.600000"], ["49000.00", "0.300000"]], f"bids by 100, 2 levels {m['bids']}")  # 48999.50 goes to 48900
 
     # a side of more than depth_max_orders (100) orders: a level that may be
@@ -410,12 +410,12 @@ def test_depth(c, n):
     for i in range(120):
         ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, BID, "0.001", "40000", "test")["id"])
     settle(n)
-    b = c.call(CMD_ORDER_DEPTH, btc, 10)["bids"]
+    b = c.call(CMD_DEPTH_QUERY, btc, 10)["bids"]
     check([p for p, _ in b] == ["50000.00", "49000.90", "49000.10", "48999.50"], f"the cut level is left out {b}")
     for oid in ids:
         c.call(CMD_ORDER_CANCEL, 9, btc, oid)
     settle(n)
-    check(c.call(CMD_ORDER_DEPTH, btc, 10)["bids"] == [["50000.00", "0.600000"]], "depth after the cancels")
+    check(c.call(CMD_DEPTH_QUERY, btc, 10)["bids"] == [["50000.00", "0.600000"]], "depth after the cancels")
 
 
 def test_market(c):
@@ -565,7 +565,7 @@ def test_notify(c, n):
     told = settle(n)
     check(len(told) == 1 and told[0][0] == eth, f"one push for ETHUSDT {told}")
     if len(told) == 1:
-        d = c.call(CMD_ORDER_DEPTH, eth, 10)
+        d = c.call(CMD_DEPTH_QUERY, eth, 10)
         check(d["version"] == told[0][1] and d["time"] == told[0][2], f"the depth told {told[0]}, {d}")
         check(len(d["bids"]) == 1 and d["bids"][0][0] == "2000.00", f"the bid in the depth told {d}")
     c.call(CMD_ORDER_CANCEL, 9, eth, o["id"])
@@ -782,7 +782,7 @@ def test_balance_notify(binary):
         out, end = [], time.time() + seconds
         while time.time() < end:
             p = n.push(end - time.time())
-            if p and p[0] == CMD_BALANCE_NOTIFY:
+            if p and p[0] == CMD_ASSET_NOTIFY:
                 out += p[1]
         return sorted(out)
 

@@ -7,7 +7,7 @@
  * to its user (aw_private.c), with the fields that the history has for them.
  *
  * Every accessws reads all events (a broadcast consumer), from the time it
- * starts on: a client has the ones before from HTTP (kline.trades, history.*).
+ * starts on: a client has the ones before from HTTP (trade.query, trade.query_user, order.finished).
  *
  * It runs on the main thread, and the threads of librdkafka behind it.
  */
@@ -72,7 +72,7 @@ static int read_trade(const json_val *msg, trade_t *trade)
     return 0;
 }
 
-/* {"id": null, "method": "trades.update", "params": [market, [trade, ...]]},
+/* {"id": null, "method": "trade.notify", "params": [market, [trade, ...]]},
  * the oldest first */
 static void add_trade(market_trades *market, const trade_t *trade)
 {
@@ -81,7 +81,7 @@ static void add_trade(market_trades *market, const trade_t *trade)
         json_writer_reset(json);
         json_begin_obj(json);
         json_add_null(json, "id");
-        json_add_str(json, "method", "trades.update");
+        json_add_str(json, "method", "trade.notify");
         json_add_arr(json, "params");
         json_put_uint(json, trade->market_id);
         json_begin_arr(json);
@@ -148,7 +148,7 @@ static void end_message(json_writer *json)
     json_end_obj(json);
 }
 
-/* the trade for one of its users, as history.trades has it */
+/* the trade for one of its users, as trade.query_user has it */
 static void send_user_trade(const json_val *msg, const trade_t *trade, const side_keys *keys)
 {
     uint64_t user_id;
@@ -158,7 +158,7 @@ static void send_user_trade(const json_val *msg, const trade_t *trade, const sid
     if (trade->side == keys->side)
         role = TRADE_ROLE_TAKER;
     json_writer *json = &user_json;
-    begin_message(json, "mytrades.update");
+    begin_message(json, "trade.notify_user");
     json_add_uint(json, "id", trade->id);
     json_add_real(json, "time", trade->time);
     json_add_uint(json, "market_id", trade->market_id);
@@ -171,10 +171,10 @@ static void send_user_trade(const json_val *msg, const trade_t *trade, const sid
     json_add_val(json, "fee", json_obj_get(msg, keys->fee));
     json_add_val(json, "fee_asset_id", json_obj_get(msg, keys->fee_asset));
     end_message(json);
-    private_add(PRIVATE_TRADES, (uint32_t)user_id, json);
+    private_add(PRIVATE_TRADE, (uint32_t)user_id, json);
 }
 
-/* how an order ended, as history.orders has it */
+/* how an order ended, as order.finished has it */
 static int order_finish(const json_val *msg)
 {
     const char *left = json_get_str(json_obj_get(msg, "l"));
@@ -185,11 +185,11 @@ static int order_finish(const json_val *msg)
     return ORDER_FINISH_RETURNED;
 }
 
-/* a finished order, as history.orders has it */
+/* a finished order, as order.finished has it */
 static void send_user_order(const json_val *msg, uint32_t user_id)
 {
     json_writer *json = &user_json;
-    begin_message(json, "orders.update");
+    begin_message(json, "order.notify");
     json_add_val(json, "id", json_obj_get(msg, "i"));
     json_add_val(json, "market_id", json_obj_get(msg, "mi"));
     json_add_val(json, "type", json_obj_get(msg, "tp"));
@@ -205,7 +205,7 @@ static void send_user_order(const json_val *msg, uint32_t user_id)
     json_add_val(json, "stock_fee", json_obj_get(msg, "sf"));
     json_add_val(json, "source", json_obj_get(msg, "src"));
     end_message(json);
-    private_add(PRIVATE_ORDERS, user_id, json);
+    private_add(PRIVATE_ORDER, user_id, json);
 }
 
 /*
@@ -221,7 +221,7 @@ static int on_trade(const json_val *msg)
         market = topic_find_market((uint32_t)trade.market_id);
     if (market != NULL && topic_used(market->trades))
         add_trade(&markets[market - topic_market_at(0)], &trade);
-    if (topic_used(topic_private(PRIVATE_TRADES))) {
+    if (topic_used(topic_private(PRIVATE_TRADE))) {
         send_user_trade(msg, &trade, &ask_keys);
         send_user_trade(msg, &trade, &bid_keys);
     }
@@ -232,7 +232,7 @@ static int on_order(const json_val *msg)
 {
     uint64_t user_id;
     ERR_RET_LN(json_obj_get_uint(msg, "u", &user_id));
-    if (topic_used(topic_private(PRIVATE_ORDERS)))
+    if (topic_used(topic_private(PRIVATE_ORDER)))
         send_user_order(msg, (uint32_t)user_id);
     return 0;
 }

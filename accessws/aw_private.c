@@ -97,7 +97,7 @@ void private_flush(void)
 
 void private_balances_changed(const changed_balance *changes, size_t count)
 {
-    if (count > 0 && topic_used(topic_private(PRIVATE_BALANCES)))
+    if (count > 0 && topic_used(topic_private(PRIVATE_ASSET)))
         server_post(POST_BALANCES_CHANGED, changes, count * sizeof(changed_balance));
 }
 
@@ -263,7 +263,7 @@ void private_on_messages(const void *data, size_t size)
  * The worker threads: balances.
  */
 
-/* {"id": null, "method": "balances.update", "params": [{asset_id, asset,
+/* {"id": null, "method": "asset.notify", "params": [{asset_id, asset,
  * available, frozen}, ...]}, from the result of asset.query:
  * {"BTC": {"id", "available", "frozen"}, ...} */
 static void send_balances(uint32_t user_id, const json_val *result)
@@ -272,7 +272,7 @@ static void send_balances(uint32_t user_id, const json_val *result)
     json_writer_reset(json);
     json_begin_obj(json);
     json_add_null(json, "id");
-    json_add_str(json, "method", "balances.update");
+    json_add_str(json, "method", "asset.notify");
     json_add_arr(json, "params");
     for (size_t i = 0; i < json_obj_size(result); i++) {
         const json_val *balance = json_obj_val(result, i);
@@ -287,7 +287,7 @@ static void send_balances(uint32_t user_id, const json_val *result)
     json_end_obj(json);
     const char *text = json_writer_data(json, NULL);
     if (text != NULL)
-        send_to_user(user_id, PRIVATE_BALANCES, text);
+        send_to_user(user_id, PRIVATE_ASSET, text);
 }
 
 static void on_balances(rpc_pool_reply *reply, void *privdata)
@@ -329,7 +329,7 @@ void private_on_changes(const void *data, size_t size)
         changed_balance change;
         memcpy(&change, (const char *)data + at, sizeof(change));
         const user_t *user = find_user(change.user_id);
-        if (user != NULL && has_channel(user, PRIVATE_BALANCES))
+        if (user != NULL && has_channel(user, PRIVATE_ASSET))
             ask_balances(change.user_id, change.asset_id);
     }
 }
@@ -340,7 +340,7 @@ void private_on_unknown(void)
     dict_entry *entry;
     dict_iter_init(&iter, users);
     while ((entry = dict_next(&iter)) != NULL) {
-        if (has_channel(entry->val, PRIVATE_BALANCES))
+        if (has_channel(entry->val, PRIVATE_ASSET))
             ask_balances((uint32_t)(uintptr_t)entry->key, 0);
     }
 }
@@ -357,7 +357,7 @@ void private_on_lost(void)
         const user_t *user = entry->val;
         for (uint32_t i = 0; i < user->count; i++) {
             client_t *client = user->clients[i];
-            if (client->channels & (1u << PRIVATE_ORDERS | 1u << PRIVATE_TRADES))
+            if (client->channels & (1u << PRIVATE_ORDER | 1u << PRIVATE_TRADE))
                 nw_ws_close(client->ses, NW_WS_CLOSE_SERVER_ERROR, "messages lost, connect again");
         }
     }

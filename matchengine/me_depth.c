@@ -273,7 +273,7 @@ static void broadcast_changes(const balance_change *changes, size_t count)
     }
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
-    pkg.command = CMD_BALANCE_NOTIFY;
+    pkg.command = CMD_ASSET_NOTIFY;
     pkg.pkg_type = RPC_PKG_TYPE_PUSH;
     pkg.body = (void *)body;
     pkg.body_size = (uint32_t)size;

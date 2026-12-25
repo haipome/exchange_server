@@ -9,7 +9,7 @@
 # include "ut_config.h"
 # include "ut_misc.h"
 
-/* what order.depth of the engine gives at most */
+/* what depth.query of the engine gives at most */
 # define DEPTH_LEVELS_MAX   1000
 
 aw_settings settings;

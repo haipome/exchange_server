@@ -102,11 +102,11 @@ static const table_t balance_table = {
 static const table_t *query_table(const history_query *query)
 {
     switch (query->command) {
-    case CMD_HISTORY_ORDERS:
-    case CMD_HISTORY_ORDER_DETAIL:
+    case CMD_ORDER_FINISHED:
+    case CMD_ORDER_FINISHED_DETAIL:
         return &order_table;
-    case CMD_HISTORY_TRADES:
-    case CMD_HISTORY_ORDER_TRADES:
+    case CMD_TRADE_QUERY_USER:
+    case CMD_TRADE_QUERY_ORDER:
         return &trade_table;
     default:
         return &balance_table;
@@ -115,7 +115,7 @@ static const table_t *query_table(const history_query *query)
 
 static const char *query_index(const history_query *query)
 {
-    if (query->command == CMD_HISTORY_ORDER_TRADES)
+    if (query->command == CMD_TRADE_QUERY_ORDER)
         return "idx_user_order";
     if (query->market_id != 0)
         return "idx_user_market";
@@ -265,7 +265,7 @@ static void put_page(const history_query *query, const table_t *table, MYSQL_RES
 void query_result(const history_query *query, MYSQL_RES *res, json_writer *json)
 {
     const table_t *table = query_table(query);
-    if (query->command != CMD_HISTORY_ORDER_DETAIL) {
+    if (query->command != CMD_ORDER_FINISHED_DETAIL) {
         put_page(query, table, res, json);
         return;
     }

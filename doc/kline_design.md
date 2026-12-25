@@ -212,8 +212,8 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 
 ### 6.2 Tickers and recent trades
 
-- `kline.ticker(market)`: the ticker of a market. `kline.tickers()`: of every market, one hash read whole. *Not yet:* a reader that keeps them for a second and answers from memory.
-- `kline.trades(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
+- `ticker.query(market)`: the ticker of a market. `ticker.list()`: of every market, one hash read whole. *Not yet:* a reader that keeps them for a second and answers from memory.
+- `trade.query(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
 - The ticker moves without trades (section 4.6): a client that shows it asks again every few seconds, or the WebSocket service polls the tickers once a second and pushes those that changed.
 
 ### 6.3 Caching

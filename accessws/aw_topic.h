@@ -24,9 +24,9 @@ typedef enum topic_kind {
 
 /* what a user can have of its own, see aw_private.h */
 typedef enum private_channel {
-    PRIVATE_BALANCES,
-    PRIVATE_ORDERS,
-    PRIVATE_TRADES,
+    PRIVATE_ASSET,
+    PRIVATE_ORDER,
+    PRIVATE_TRADE,
     PRIVATE_CHANNEL_COUNT,
 } private_channel;
 

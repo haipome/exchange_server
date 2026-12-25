@@ -173,7 +173,7 @@ def compare_bars(h, market, rnd, rounds):
 def compare_ticker(h, market):
     for _ in range(3):
         minute = int(time.time()) // 60
-        ticker = h.call("kline.ticker", market.id)[1]
+        ticker = h.call("ticker.query", market.id)[1]
         if int(time.time()) // 60 != minute:
             continue
         start = minute * 60 - DAY
@@ -197,16 +197,16 @@ def compare_ticker(h, market):
 
 
 def compare_trades(h, market):
-    result = h.call("kline.trades", market.id, 100)[1]
+    result = h.call("trade.query", market.id, 100)[1]
     got = [(t["id"], t["time"], t["side"], D(t["price"]), D(t["amount"])) for t in result["trades"]]
     check(got == market.trades[::-1][:100], f"the last trades of market {market.id}")
-    check(h.call("kline.trades", market.id, 3)[1]["trades"] == result["trades"][:3], "three trades")
+    check(h.call("trade.query", market.id, 3)[1]["trades"] == result["trades"][:3], "three trades")
 
 
 def compare(h, markets, rnd, rounds):
     for market in markets:
-        wait_for(f"market {market.id}", lambda: h.call("kline.trades", market.id, 1)[1] and
-                 h.call("kline.trades", market.id, 1)[1]["last_id"] == market.trades[-1][0])
+        wait_for(f"market {market.id}", lambda: h.call("trade.query", market.id, 1)[1] and
+                 h.call("trade.query", market.id, 1)[1]["last_id"] == market.trades[-1][0])
         compare_bars(h, market, rnd, rounds)
         compare_ticker(h, market)
         compare_trades(h, market)
@@ -243,11 +243,11 @@ def make_history(trades, markets, rnd):
 def test_errors(h):
     for method, *params in (("kline.query", 1, "7m", 0, 10), ("kline.query", 1, "1m", 0, 0), ("kline.query", 1, "1m", 0, 1001),
                             ("kline.query", 1, "1m", -1, 10), ("kline.query", 1, "1m", 0, 10, 15), ("kline.query", 1, "1m", 0),
-                            ("kline.query", "1", "1m", 0, 10), ("kline.trades", 1, 101), ("kline.trades", 1), ("kline.ticker",)):
+                            ("kline.query", "1", "1m", 0, 10), ("trade.query", 1, 101), ("trade.query", 1), ("ticker.query",)):
         check(h.call(method, *params)[0] == ERR_ARGUMENT, f"not refused: {method} {params}")
     check(h.call("kline.query", 77, "1m", 0, 10) == (0, {"last_id": 0, "bars": []}), "the bars of a market with no trade")
-    check(h.call("kline.trades", 77, 10) == (0, {"last_id": 0, "trades": []}), "its trades")
-    check(h.call("kline.ticker", 77) == (0, None), "its ticker")
+    check(h.call("trade.query", 77, 10) == (0, {"last_id": 0, "trades": []}), "its trades")
+    check(h.call("ticker.query", 77) == (0, None), "its ticker")
 
 
 def test_engine(h, A, M):
@@ -259,12 +259,12 @@ def test_engine(h, A, M):
     h.call("order.put_limit", 2, btc, ASK, "0.25", "20000")
     h.call("order.put_limit", 1, btc, BID, "1", "20100")
     h.call("order.put_limit", 2, btc, ASK, "0.5", "20050")
-    wait_for("two trades", lambda: len(h.call("kline.trades", btc, 10)[1]["trades"]) == 2)
+    wait_for("two trades", lambda: len(h.call("trade.query", btc, 10)[1]["trades"]) == 2)
     bar = h.call("kline.query", btc, "1M", 0, 1)[1]["bars"][-1]
     check([D(x) for x in bar[1:7]] == [20000, 20100, 20000, 20100, D("0.75"), 15050] and bar[7] == 2, f"the month: {bar}")
-    ticker = h.call("kline.ticker", btc)[1]
+    ticker = h.call("ticker.query", btc)[1]
     check(D(ticker["last"]) == 20100 and D(ticker["change"]) == D("0.005") and D(ticker["value"]) == 15050, f"ticker: {ticker}")
-    tickers = h.call("kline.tickers")[1]
+    tickers = h.call("ticker.list")[1]
     check(ticker in tickers and len(tickers) == 6, f"{len(tickers)} tickers")
 
 
@@ -339,7 +339,7 @@ def main():
         H.M.update(M)
         H.wait_engine()
         h = H.Http()
-        wait_for("the reader", lambda: h.call("kline.tickers")[0] == 0)
+        wait_for("the reader", lambda: h.call("ticker.list")[0] == 0)
         markets = [Market(9001 + i) for i in range(5)]
         trades = Trades(eng.topics["trades"], rnd)
         make_history(trades, markets, rnd)
@@ -359,7 +359,7 @@ def main():
         check(writer.proc.wait(30) == 1 and "not a trade of the engine" in writer.log_text(), "a bad message")
         server.proc.kill()
         server.proc.wait()
-        check(h.call("kline.tickers")[0] == ERR_UNAVAILABLE, "Redis is away")
+        check(h.call("ticker.list")[0] == ERR_UNAVAILABLE, "Redis is away")
         reader.stop()
         access.stop()
         eng.stop()

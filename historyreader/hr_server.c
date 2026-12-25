@@ -180,7 +180,7 @@ static int check_time_page(const json_val *params, size_t i, history_query *quer
     return check_page(params, i + 2, query);
 }
 
-/* history.orders and history.trades: user_id, market_id, side, start_time, end_time, before_id, limit */
+/* order.finished and trade.query_user: user_id, market_id, side, start_time, end_time, before_id, limit */
 static int check_market_page(const json_val *params, history_query *query)
 {
     /* user_id */
@@ -197,7 +197,7 @@ static int check_market_page(const json_val *params, history_query *query)
     return check_time_page(params, 3, query);
 }
 
-/* user_id, order_id: the begin of history.order_detail and history.order_trades */
+/* user_id, order_id: the begin of order.finished_detail and trade.query_order */
 static int check_order(const json_val *params, history_query *query)
 {
     /* user_id */
@@ -211,7 +211,7 @@ static int check_order(const json_val *params, history_query *query)
     return 0;
 }
 
-/* history.order_trades: user_id, order_id, before_id, limit */
+/* trade.query_order: user_id, order_id, before_id, limit */
 static int check_order_trades(const json_val *params, history_query *query)
 {
     int code = check_order(params, query);
@@ -220,7 +220,7 @@ static int check_order_trades(const json_val *params, history_query *query)
     return check_page(params, 2, query);
 }
 
-/* history.balances: user_id, asset_id, business, start_time, end_time, before_id, limit */
+/* asset.history: user_id, asset_id, business, start_time, end_time, before_id, limit */
 static int check_balances(const json_val *params, history_query *query)
 {
     /* user_id */
@@ -238,14 +238,14 @@ static int check_balances(const json_val *params, history_query *query)
 static int check_params(const json_val *params, history_query *query)
 {
     switch (query->command) {
-    case CMD_HISTORY_ORDERS:
-    case CMD_HISTORY_TRADES:
+    case CMD_ORDER_FINISHED:
+    case CMD_TRADE_QUERY_USER:
         return check_market_page(params, query);
-    case CMD_HISTORY_ORDER_DETAIL:
+    case CMD_ORDER_FINISHED_DETAIL:
         return check_order(params, query);
-    case CMD_HISTORY_ORDER_TRADES:
+    case CMD_TRADE_QUERY_ORDER:
         return check_order_trades(params, query);
-    case CMD_HISTORY_BALANCES:
+    case CMD_ASSET_HISTORY:
         return check_balances(params, query);
     default:
         return ERR_METHOD_NOT_FOUND;

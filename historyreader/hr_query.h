@@ -17,7 +17,7 @@
 
 /* what is asked. 0, or "" for the business, is no condition */
 typedef struct history_query {
-    uint32_t command;               /* CMD_HISTORY_xxx */
+    uint32_t command;               /* one of those of the history reader, see ut_define.h */
     uint32_t user_id;
     uint32_t market_id;
     uint32_t asset_id;

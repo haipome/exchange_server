@@ -3,7 +3,7 @@
  *
  * The engine makes the depth of a market anew every depth_interval_ms, if its
  * book has changed, and says so on a port of its own. The depth of that market
- * is then asked for (order.depth), once for each step that is used, with the
+ * is then asked for (depth.query), once for each step that is used, with the
  * most levels that a client can have: the topics of fewer have the first of
  * them. For each topic that is used it is compared with what was published
  * last, and published: the whole of it, for who comes later, and the levels
@@ -109,7 +109,7 @@ static int read_side(const json_val *list, side_t *side)
     return 0;
 }
 
-/* the reply of order.depth */
+/* the reply of depth.query */
 static int read_depth(const rpc_pkg *pkg, depth_t *depth, double *time)
 {
     json_val *root = json_parse(pkg->body, pkg->body_size, 0, NULL);
@@ -182,13 +182,13 @@ static uint32_t put_changes(json_writer *json, const side_t *before, const side_
     return changes;
 }
 
-/* {"id": null, "method": "depth.update", "params": [market, levels, step, {full, version ... */
+/* {"id": null, "method": "depth.notify", "params": [market, levels, step, {full, version ... */
 static void begin_message(json_writer *json, const topic_t *topic, bool full, uint64_t version, double time)
 {
     json_writer_reset(json);
     json_begin_obj(json);
     json_add_null(json, "id");
-    json_add_str(json, "method", "depth.update");
+    json_add_str(json, "method", "depth.notify");
     json_add_arr(json, "params");
     json_put_uint(json, topic->market_id);
     json_put_uint(json, topic->levels);
@@ -298,7 +298,7 @@ static void on_depth(rpc_pool_reply *reply, void *privdata)
         ask_depth(source);
 }
 
-/* order.depth: market_id, limit, interval */
+/* depth.query: market_id, limit, interval */
 static void ask_depth(depth_source *source)
 {
     if (source->asked) {
@@ -310,7 +310,7 @@ static void ask_depth(depth_source *source)
     snprintf(body, sizeof(body), "[%u,%u,\"%s\"]", topic->market_id, max_levels, topic->step);
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
-    pkg.command = CMD_ORDER_DEPTH;
+    pkg.command = CMD_DEPTH_QUERY;
     pkg.body = body;
     pkg.body_size = strlen(body);
     if (rpc_pool_call(engine_pool, 0, &pkg, on_depth, source) < 0) {
@@ -415,7 +415,7 @@ static void on_notify(nw_ses *ses, rpc_pkg *pkg)
     case CMD_DEPTH_NOTIFY:
         on_depth_notified(list);
         break;
-    case CMD_BALANCE_NOTIFY:
+    case CMD_ASSET_NOTIFY:
         on_balances_notified(list);
         break;
     }

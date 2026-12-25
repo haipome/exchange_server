@@ -18,9 +18,9 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 | Method | Command | Parameters | Result |
 |---|---|---|---|
 | `kline.query` | 501 | `market_id, interval, end_time, limit[, tz]` | `{"last_id", "bars": [bar, ...]}`, the oldest first |
-| `kline.ticker` | 502 | `market_id` | A ticker, `null` for a market with no trade |
-| `kline.tickers` | 503 | — | The tickers of all markets |
-| `kline.trades` | 504 | `market_id, limit` | `{"last_id", "trades": [trade, ...]}`, the newest first, 100 at most |
+| `ticker.query` | 502 | `market_id` | A ticker, `null` for a market with no trade |
+| `ticker.list` | 503 | — | The tickers of all markets |
+| `trade.query` | 504 | `market_id, limit` | `{"last_id", "trades": [trade, ...]}`, the newest first, 100 at most |
 
 - **`kline.query`** gives `limit` bars (1 to 1000), the last of which begins before `end_time` (seconds since the epoch, 0 for now). For the bars before those, ask again with the start of the first one as `end_time`.
 - `interval`: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`, `1w`, `1M`. `tz` is a time zone, in whole hours east of UTC (-12 to 14): it moves the bars of 2h to 12h, which begin at a multiple of their length from its midnight. Days, weeks (from Monday) and months are always of UTC.

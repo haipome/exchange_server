@@ -15,7 +15,7 @@
 # include "me_market.h"
 # include "me_order.h"
 
-/* the most levels of a side order.depth gives, and orders order.pending */
+/* the most levels of a side depth.query gives, and orders order.pending */
 # define ME_DEPTH_LIMIT_MAX     1000
 # define ME_PENDING_LIMIT_MAX   100
 
@@ -54,7 +54,7 @@ typedef struct task_order {
     uint64_t order_id;
 } task_order;
 
-/* order.depth */
+/* depth.query */
 typedef struct task_depth {
     uint32_t limit;
     dec_t    interval;          /* the step of prices to merge into, 0 for none */

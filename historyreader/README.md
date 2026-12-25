@@ -17,11 +17,11 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 
 | Method | Command | Parameters | Result |
 |---|---|---|---|
-| `history.orders` | 401 | `user_id, market_id, side, start_time, end_time, before_id, limit` | A page of orders |
-| `history.order_detail` | 402 | `user_id, order_id` | The order, `null` if it is not there |
-| `history.trades` | 403 | `user_id, market_id, side, start_time, end_time, before_id, limit` | A page of trades |
-| `history.order_trades` | 404 | `user_id, order_id, before_id, limit` | A page of the trades of an order |
-| `history.balances` | 405 | `user_id, asset_id, business, start_time, end_time, before_id, limit` | A page of balance changes |
+| `order.finished` | 401 | `user_id, market_id, side, start_time, end_time, before_id, limit` | A page of orders |
+| `order.finished_detail` | 402 | `user_id, order_id` | The order, `null` if it is not there |
+| `trade.query_user` | 403 | `user_id, market_id, side, start_time, end_time, before_id, limit` | A page of trades |
+| `trade.query_order` | 404 | `user_id, order_id, before_id, limit` | A page of the trades of an order |
+| `asset.history` | 405 | `user_id, asset_id, business, start_time, end_time, before_id, limit` | A page of balance changes |
 
 - `market_id`, `side` and `asset_id` 0, and `business` `""`, are for all.
 - `start_time` and `end_time` are seconds since the epoch, with decimals or not: from `start_time` on, and before `end_time`; 0 is no bound. The time of an order is that of its creation (`ctime`).

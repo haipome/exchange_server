@@ -252,7 +252,7 @@ static void do_request(const me_task *task)
     case CMD_ASSET_QUERY:
         do_asset_query(task);
         break;
-    case CMD_ORDER_DEPTH:
+    case CMD_DEPTH_QUERY:
         do_depth(task);
         break;
     case CMD_ORDER_PENDING:

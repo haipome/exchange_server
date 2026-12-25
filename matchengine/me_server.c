@@ -774,7 +774,7 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
         ret = check_cancel(params, task);
         write = true;
         break;
-    case CMD_ORDER_DEPTH:
+    case CMD_DEPTH_QUERY:
         ret = check_depth(params, task);
         break;
     case CMD_ORDER_PENDING:

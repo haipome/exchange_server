@@ -25,18 +25,18 @@ Status: **implemented** in `accessws/`: depth, trades, tickers, and a user's own
 ## 2. Overall structure
 
 ```
-matching engine ── depth notification, order.depth ──┐
+matching engine ── depth notification, depth.query ──┐
 Kafka (trades, orders) ──────────────────────────────┼─▶ main thread ── nw_hub_post ──▶ worker threads 0 … N-1 ──▶ clients
-K-line reader ── kline.tickers ──────────────────────┘   writes each message once,      own connections, own table
+K-line reader ── ticker.list ──────────────────────┘   writes each message once,      own connections, own table
                                                          compresses it once             of who is on which topic
 ```
 
 | Input | Content | Source |
 |---|---|---|
-| Depth | The best levels of a market, merged by a price step | The matching engine: a notification of what is new, then `order.depth` |
+| Depth | The best levels of a market, merged by a price step | The matching engine: a notification of what is new, then `depth.query` |
 | Trades, orders | Every trade, every order that has ended | The matching engine's output, via Kafka |
 | Balances | Which have changed | The matching engine, on the port that tells of new depth; then `asset.query` |
-| Tickers | The last 24 hours of every market | `kline.tickers` of the K-line reader, every second |
+| Tickers | The last 24 hours of every market | `ticker.list` of the K-line reader, every second |
 
 Any thing that can be subscribed to is a **topic**: the depth of a market, a number of levels and a step, the trades of a market, the ticker of a market, the tickers of all. The list is made at the start, from `market.list` of the engine, with the `depth_steps` of each market, and does not change: so a topic is a number, and tables are arrays. A market can be added only with a restart of the engine, and accessws is restarted with it.
 
@@ -75,7 +75,7 @@ So the first on a topic waits up to 0.1 s longer for the first depth.
 
 The protocol is in `accessws/README.md`.
 
-- **No trade is left out or merged**, as clients build the last bar of a K-line from them (`doc/kline_design.md`, section 7). accessws reads Kafka as a broadcast consumer, from its start on; a client has the trades of before from `kline.trades`, and goes on from its `last_id`.
+- **No trade is left out or merged**, as clients build the last bar of a K-line from them (`doc/kline_design.md`, section 7). accessws reads Kafka as a broadcast consumer, from its start on; a client has the trades of before from `trade.query`, and goes on from its `last_id`.
 
 ---
 
@@ -83,7 +83,7 @@ The protocol is in `accessws/README.md`.
 
 ### 5.1 Getting it
 
-The matching engine makes the depth of a market anew every `depth_interval_ms`, if its book has changed, and says so on its depth notification port (`matchengine_design.md`, section 13). accessws then asks `order.depth` once for each step of that market that somebody is on. One query of a step runs at a time; if a notification comes meanwhile, one more follows. After the port is connected again, all topics in use are asked for.
+The matching engine makes the depth of a market anew every `depth_interval_ms`, if its book has changed, and says so on its depth notification port (`matchengine_design.md`, section 13). accessws then asks `depth.query` once for each step of that market that somebody is on. One query of a step runs at a time; if a notification comes meanwhile, one more follows. After the port is connected again, all topics in use are asked for.
 
 **The number of levels** is the client's to choose, of those in the config (`depth_levels`, 10, 20 and 50): few levels are less traffic. The engine is asked for the most, once, and the topics of fewer take the first of them: so the choice costs the engine nothing. For each number that is in use, accessws compares, writes and compresses once.
 
@@ -113,9 +113,9 @@ So fewer levels save more than the updates do, when the whole book moves. A real
 
 ### 5.4 Why there is no service between the engine and accessws
 
-A service that gets the depth once and gives it to all instances (a "cachecenter") would keep the load of the engine the same for any number of them. It is not needed for a few: `order.depth` costs the engine about 30 microseconds of a core (measured, the network included) and takes no lock of the market. 100 busy markets with 4 steps each, 5 times a second, are 0.06 of a core for each instance. It would be one more thing that can fail, for all clients at once, and one more hop.
+A service that gets the depth once and gives it to all instances (a "cachecenter") would keep the load of the engine the same for any number of them. It is not needed for a few: `depth.query` costs the engine about 30 microseconds of a core (measured, the network included) and takes no lock of the market. 100 busy markets with 4 steps each, 5 times a second, are 0.06 of a core for each instance. It would be one more thing that can fail, for all clients at once, and one more hop.
 
-When there are ten instances or more, it can be put between without a change here: if it offers the two interfaces of the engine, the notification port and `order.depth`, only the addresses in the config of accessws change.
+When there are ten instances or more, it can be put between without a change here: if it offers the two interfaces of the engine, the notification port and `depth.query`, only the addresses in the config of accessws change.
 
 ### 5.5 VIP and regular connections
 
@@ -136,13 +136,13 @@ A client sends a token (`server.auth`), and the web site says whose it is: a GET
 
 ### 6.2 Only what is new
 
-accessws pushes changes, and never what is there already: that comes from HTTP (`asset.query`, `order.pending`, `history.*`). A client subscribes first and asks then, so that nothing falls between the two.
+accessws pushes changes, and never what is there already: that comes from HTTP (`asset.query`, `order.pending`, `order.finished`, `trade.query_user`). A client subscribes first and asks then, so that nothing falls between the two.
 
 | Channel | Pushed | Source |
 |---|---|---|
-| `balances` | A balance that has changed, as it is now | The engine says which, `asset.query` what it is |
-| `orders` | An order that has ended and had a trade | Kafka `orders` |
-| `mytrades` | Each trade of the user, with its role and fee | Kafka `trades`: `au` (ask user) and `bu` (bid user) |
+| `asset` | A balance that has changed, as it is now | The engine says which, `asset.query` what it is |
+| `order` | An order that has ended and had a trade | Kafka `orders` |
+| `trade`, of the user | Each trade of the user, with its role and fee | Kafka `trades`: `au` (ask user) and `bu` (bid user) |
 
 An order that is placed, or cancelled without a trade, is in no output of the engine, and is not told: the client that did it knows from the reply. Another client of the same user, on another device, does not; it asks again when it comes to the front. An order filled in part is followed by adding up its trades.
 
@@ -156,7 +156,7 @@ When the port, or a worker's connection to the engine, was away, notices may be 
 
 The main thread does not know who is connected. It writes the message for each event of Kafka (two for a trade), and hands them to every worker in one post for each `trades_interval`; each worker looks up the user in a table of its own, and passes over those it does not have. That is a look-up for every worker and event, in return for no shared table and no lock. If nobody at all is on a channel, nothing is written (the counts of section 3.1).
 
-A worker that has missed such a post (its queue was full) sees a gap in the numbers of the posts. What was in it is not known: it closes the connections that are on `orders` or `mytrades`, which connect again and ask, and asks for all balances of its users.
+A worker that has missed such a post (its queue was full) sees a gap in the numbers of the posts. What was in it is not known: it closes the connections that are on the orders or trades of a user, which connect again and ask, and asks for all balances of its users.
 
 ### 6.5 Measured
 

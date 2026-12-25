@@ -61,7 +61,7 @@ static int read_market(const json_val *node, market_t *market, char **name, char
 
 /* depth_steps: optional, an array of strings, from small to big. The engine
  * only gives them out (market.list), for those who offer the depth to
- * clients: order.depth takes any step. Which are of use depends on the price
+ * clients: depth.query takes any step. Which are of use depends on the price
  * of the market, which is not known here: so there is no default but none */
 static int load_depth_steps(const json_val *node, market_t *market)
 {

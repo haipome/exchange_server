@@ -169,11 +169,11 @@ static int put_result(json_writer *json, const pending_query *pending, const red
     switch (pending->command) {
     case CMD_KLINE_QUERY:
         return put_bars(json, pending, answer);
-    case CMD_KLINE_TICKER:
+    case CMD_TICKER_QUERY:
         return put_ticker(json, answer);
-    case CMD_KLINE_TICKERS:
+    case CMD_TICKER_LIST:
         return put_tickers(json, answer);
-    case CMD_KLINE_TRADES:
+    case CMD_TRADE_QUERY:
         return put_trades(json, answer);
     default:
         return -1;
@@ -276,7 +276,7 @@ static int check_bars(const json_val *params, pending_query *query)
     return 0;
 }
 
-/* kline.trades: market_id, limit */
+/* trade.query: market_id, limit */
 static int check_trades(const json_val *params, pending_query *query)
 {
     int code = check_market(params, query);
@@ -295,11 +295,11 @@ static int check_params(const json_val *params, pending_query *query)
     switch (query->command) {
     case CMD_KLINE_QUERY:
         return check_bars(params, query);
-    case CMD_KLINE_TICKER:
+    case CMD_TICKER_QUERY:
         return check_market(params, query);
-    case CMD_KLINE_TICKERS:
+    case CMD_TICKER_LIST:
         return 0;
-    case CMD_KLINE_TRADES:
+    case CMD_TRADE_QUERY:
         return check_trades(params, query);
     default:
         return ERR_METHOD_NOT_FOUND;
@@ -376,11 +376,11 @@ static int send_query(pending_query *pending)
     switch (pending->command) {
     case CMD_KLINE_QUERY:
         return send_bars(pending);
-    case CMD_KLINE_TICKER:
+    case CMD_TICKER_QUERY:
         return as_redis_command(pool, on_answer, pending, "HGET %s %u", KLINE_TICKERS_KEY, pending->market_id);
-    case CMD_KLINE_TICKERS:
+    case CMD_TICKER_LIST:
         return as_redis_command(pool, on_answer, pending, "HVALS %s", KLINE_TICKERS_KEY);
-    case CMD_KLINE_TRADES:
+    case CMD_TRADE_QUERY:
         return send_trades(pending);
     default:
         return -1;

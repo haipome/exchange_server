@@ -35,7 +35,7 @@ Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` 
 |------|------|
 | `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: brokers, topics, librdkafka settings, except the limits of its queue, which the engine sets: the output is bounded by `message_queue`). Every key, with its default and limits, is listed in section 3 of the design doc |
 | `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
-| `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json`; optional `depth_steps`: the price steps clients may merge the depth by, 7 at most, from small to big, as strings (`["0.1", "1", "10", "100"]`); none if it is not given. The engine only gives them out (`market.list`), for who offers the depth to clients and draws the choice; `order.depth` takes any step |
+| `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json`; optional `depth_steps`: the price steps clients may merge the depth by, 7 at most, from small to big, as strings (`["0.1", "1", "10", "100"]`); none if it is not given. The engine only gives them out (`market.list`), for who offers the depth to clients and draws the choice; `depth.query` takes any step |
 | `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
 
 All fee rates are in [0, 1), with at most 8 decimal places. Write values with decimals as strings (`"0.001"`), not as JSON numbers, so they never turn into floating-point numbers along the way; integers can be written directly.
@@ -72,7 +72,7 @@ The command is the `command` number of the rpc header, so the request body holds
 | `order.put_limit` | 201 | `user_id, market_id, side (1 ask, 2 bid), amount, price[, source[, option]]` |
 | `order.put_market` | 202 | `user_id, market_id, side (1 ask, 2 bid), amount[, source[, option]]`; for an ask, `amount` is the stock to sell; for a bid, it is the money to spend |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
-| `order.depth` | 205 | `market_id, limit (1 to 1000)[, interval[, version]]` |
+| `depth.query` | 205 | `market_id, limit (1 to 1000)[, interval[, version]]` |
 | `order.pending` | 206 | `user_id, market_id, offset, limit (1 to 100)`; when `market_id` is 0, it returns the open orders of all markets |
 | `order.pending_detail` | 207 | `market_id, order_id` |
 | `market.list` | 301 | — |
@@ -80,7 +80,7 @@ The command is the `command` number of the rpc header, so the request body holds
 
 - Requests always use ids (integers) for assets and markets. The ids are configured in `assets.json` and `markets.json`, and `asset.list` and `market.list` return them.
 - Replies and output carry both ids and names: orders have `market_id` and `market`, the balance history has `asset_id` and `asset`, and trades also have the id and name of the fee asset. This makes logs and database queries easy to display. Output uses short field names (see below); replies use full names.
-- `order.depth` reads the depth snapshot. Each market updates it every `depth_interval_ms` milliseconds (default 200), and only when the order book has changed. `interval` is the price step for merging levels, for example `"10"`. If you pass the `version` from the previous reply and the order book has not changed, the reply is only `{"version", "time", "unchanged": true}`.
+- `depth.query` reads the depth snapshot. Each market updates it every `depth_interval_ms` milliseconds (default 200), and only when the order book has changed. `interval` is the price step for merging levels, for example `"10"`. If you pass the `version` from the previous reply and the order book has not changed, the reply is only `{"version", "time", "unchanged": true}`.
 - Amounts, prices and totals are always strings (`"0.001"`), read with the matching precision. A request with nonzero digits beyond the precision is refused, not truncated. Only zeros are allowed beyond the precision (with a price precision of 2, `"100.00000"` equals `"100.00"`).
 - The `change` of `asset.update` is positive or negative, and cannot be 0. Requests with the same `user_id`, `asset_id`, `business` and `business_id` run only once (kept for `update_keep_days` days); a duplicate gets `repeat update`. `detail` is optional, any JSON, and is written to the balance history as is.
 - Size limits: `business` and `source` at most 31 bytes, `detail` at most 4096 bytes of JSON, `asset.query` at most 1024 asset ids; past them, error code 1.
@@ -95,7 +95,7 @@ The command is the `command` number of the rpc header, so the request body holds
 The depth notification port (`depth_notify`, 7318 in the shipped config.json) uses the same rpc protocol. It also tells which balances have changed. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
 
 - When a market's depth snapshot updates, the matching engine sends a push packet: command 208, type push (2), body `[[market_id, version, time], ...]`. One packet can cover several markets. Markets whose order book has not changed get no notification.
-- On a notification, call `order.depth` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, the next snapshot already exists; wait for the next notification.
+- On a notification, call `depth.query` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, the next snapshot already exists; wait for the next notification.
 - Every `balance_notify_interval_ms` (default 1000, 0 for never), if any balance has changed since: a push packet of command 209, body `[[user_id, asset_id], ...]`, 2000 at most in one packet, so there may be several. Changes that only freeze or unfreeze count too; those of the system user do not. Ask `asset.query` for what they are. A balance may be told of twice; one that has changed is never left out, but on a connection that was not there.
 - A connection that cannot keep up (pending data above `buf_limit` × `max_pkg_size` bytes) is closed. After you connect or reconnect, first query all markets you care about, then update from notifications.
 
@@ -162,7 +162,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 | `market.list` | `[{"id", "name", "stock_id", "stock", "money_id", "money", "stock_prec", "money_prec", "price_prec", "amount_prec", "min_amount", "depth_steps"}, ...]` |
 | `asset.query` | `{"asset name": {"id", "available", "frozen"}, ...}`; every asset id given is listed, with 0 when there is no balance; with no asset ids, it lists the assets where the user has a balance |
 | `asset.update` | `"success"` |
-| `order.depth` | `{"version", "time", "asks": [[price, amount], ...], "bids": [...]}`; when the given `version` has not changed, it is `{"version", "time", "unchanged": true}` |
+| `depth.query` | `{"version", "time", "asks": [[price, amount], ...], "bids": [...]}`; when the given `version` has not changed, it is `{"version", "time", "unchanged": true}` |
 | `order.pending` | `{"offset", "limit", "total", "records": [order, ...]}`, newest orders first; for all markets, orders are sorted by order id across markets, and `total` is the sum over the markets |
 | `market.status` | `{"id", "name", "status": "normal" or "suspended", "last", "ask", "bid", "orders"}`; `last` is the latest trade price, 0 when there are no trades; `ask` and `bid` are the best ask and best bid prices, `null` when there are no resting orders; `orders` is the number of resting orders |
 

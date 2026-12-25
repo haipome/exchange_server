@@ -15,7 +15,7 @@
  * Every tick that made snapshots sends one CMD_DEPTH_NOTIFY push to all
  * the connections of the depth_notify server: [[market_id, version,
  * time], ...], the markets whose depth is new. Whoever wants the depth
- * then asks for it (order.depth), with the version as told. A connection
+ * then asks for it (depth.query), with the version as told. A connection
  * that can't take what is sent (buf_limit) is closed: after a connection,
  * ask for the depth of all the markets, then follow the pushes.
  *

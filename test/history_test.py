@@ -174,61 +174,61 @@ def test_queries(h, A, M):
         h.call("order.put_limit", 1, eth, ASK, "0.01", "1000")
         own = h.call("order.put_limit", 1, eth, BID, "0.01", "1000")[1]
 
-    wait_for("the last order", lambda: h.call("history.order_detail", 1, own["id"])[1])
-    wait_for("its trade", lambda: h.call("history.order_trades", 1, own["id"], 0, 10)[1]["records"])
+    wait_for("the last order", lambda: h.call("order.finished_detail", 1, own["id"])[1])
+    wait_for("its trade", lambda: h.call("trade.query_order", 1, own["id"], 0, 10)[1]["records"])
 
     # orders: finish is 1 filled, 2 cancelled, 3 returned
     for user, order, finish in ((1, cancelled, 2), (2, taker, 1), (2, market, 1), (2, returned, 3)):
-        got = h.call("history.order_detail", user, order["id"])[1]
+        got = h.call("order.finished_detail", user, order["id"])[1]
         want = {k: order[k] for k in ("id", "market_id", "type", "side", "ctime", "mtime", "price", "amount", "filled_stock",
                                       "filled_money", "money_fee", "stock_fee", "source")}
         want["finish"] = finish
         same(got, want, f"order {order['id']}")
-    check(h.call("history.order_detail", 2, maker["id"]) == (0, None), "an order of another user")
-    ids = [r["id"] for r in h.call("history.orders", 2, 0, 0, 0, 0, 0, 10)[1]["records"]]
+    check(h.call("order.finished_detail", 2, maker["id"]) == (0, None), "an order of another user")
+    ids = [r["id"] for r in h.call("order.finished", 2, 0, 0, 0, 0, 0, 10)[1]["records"]]
     check(ids == [returned["id"], market["id"], taker["id"]], f"the orders of user 2: {ids}")
-    ids = [r["id"] for r in h.call("history.orders", 2, btc, BID, 0, 0, 0, 10)[1]["records"]]
+    ids = [r["id"] for r in h.call("order.finished", 2, btc, BID, 0, 0, 0, 10)[1]["records"]]
     check(ids == [returned["id"]], f"the bids of user 2: {ids}")
-    check(h.call("history.orders", 2, eth, 0, 0, 0, 0, 10) == (0, {"records": [], "next": 0}), "a market with no order")
+    check(h.call("order.finished", 2, eth, 0, 0, 0, 0, 10) == (0, {"records": [], "next": 0}), "a market with no order")
 
     # trades: of an order, both sides
-    trades = h.call("history.order_trades", 1, maker["id"], 0, 10)[1]["records"]
+    trades = h.call("trade.query_order", 1, maker["id"], 0, 10)[1]["records"]
     check(len(trades) == 2, f"{len(trades)} trades of the maker")
     same(trades[1], {"market_id": btc, "side": BID, "role": 1, "order_id": maker["id"], "price": "20000", "amount": "0.4",
                      "money": "8000"}, "the trade of the maker")
-    same(h.call("history.order_trades", 2, taker["id"], 0, 10)[1]["records"][0],
+    same(h.call("trade.query_order", 2, taker["id"], 0, 10)[1]["records"][0],
          {"id": trades[1]["id"], "time": trades[1]["time"], "side": ASK, "role": 2, "order_id": taker["id"]}, "of the taker")
     check(not any("other" in key for key in trades[0]), "the other side is shown")
 
     # pages: of any size, the same rows; no row of a trade of a user with itself is lost
-    everything = h.call("history.trades", 1, 0, 0, 0, 0, 0, 100)[1]
+    everything = h.call("trade.query_user", 1, 0, 0, 0, 0, 0, 100)[1]
     own_trades = [r for r in everything["records"] if r["market_id"] == eth]
     check(len(own_trades) == 10 and len({r["id"] for r in own_trades}) == 5, f"{len(own_trades)} rows of 5 own trades")
     for limit in (1, 2, 3, 7):
-        for method in ("history.orders", "history.trades"):
+        for method in ("order.finished", "trade.query_user"):
             whole = h.call(method, 1, 0, 0, 0, 0, 0, 100)[1]["records"]
             check(page_through(h, method, 1, 0, 0, 0, 0, limit=limit) == whole, f"{method} in pages of {limit}")
-        whole = h.call("history.balances", 1, 0, "", 0, 0, 0, 100)[1]["records"]
-        check(page_through(h, "history.balances", 1, 0, "", 0, 0, limit=limit) == whole, f"balances in pages of {limit}")
+        whole = h.call("asset.history", 1, 0, "", 0, 0, 0, 100)[1]["records"]
+        check(page_through(h, "asset.history", 1, 0, "", 0, 0, limit=limit) == whole, f"balances in pages of {limit}")
 
     # balances: the strings of the requests as they were given
-    found = h.call("history.balances", 1, 0, business, 0, 0, 0, 10)[1]["records"]
+    found = h.call("asset.history", 1, 0, business, 0, 0, 0, 10)[1]["records"]
     check(len(found) == 1, f"{len(found)} rows of the business {business}")
     same(found[0], {"asset_id": A["USDT"], "business": business, "business_id": 7, "change": "1000000", "balance": "1000000",
                     "detail": note}, "the deposit")
-    check(h.call("history.balances", 1, A["USDT"], "withdraw", 0, 0, 0, 10)[1]["records"][0]["detail"] == "text", "a detail of text")
-    check(h.call("history.balances", 1, A["BTC"], "deposit", 0, 0, 0, 10)[1]["records"][0]["detail"] is None, "no detail")
-    fees = h.call("history.balances", 2, 0, "trade", 0, 0, 0, 100)[1]["records"]
+    check(h.call("asset.history", 1, A["USDT"], "withdraw", 0, 0, 0, 10)[1]["records"][0]["detail"] == "text", "a detail of text")
+    check(h.call("asset.history", 1, A["BTC"], "deposit", 0, 0, 0, 10)[1]["records"][0]["detail"] is None, "no detail")
+    fees = h.call("asset.history", 2, 0, "trade", 0, 0, 0, 100)[1]["records"]
     check(fees and all(r["detail"]["o"] for r in fees), "the detail of a trade")
 
 
 def test_errors(h):
-    for method, *params in (("history.orders", 1, 0, 0, 0, 0, 0), ("history.orders", 1, 0, 3, 0, 0, 0, 10),
-                            ("history.orders", 1, 0, 0, 0, 0, 0, 0), ("history.orders", 1, 0, 0, 0, 0, 0, 101),
-                            ("history.orders", -1, 0, 0, 0, 0, 0, 10), ("history.trades", 1, "x", 0, 0, 0, 0, 10),
-                            ("history.trades", 1, 0, 0, -1, 0, 0, 10), ("history.trades", 1, 0, 0, 0, "1", 0, 10),
-                            ("history.order_detail", 1, 0), ("history.order_detail",), ("history.order_trades", 1, 5, 0),
-                            ("history.balances", 1, 0, 5, 0, 0, 0, 10), ("history.balances", 1, 0, "b" * 32, 0, 0, 0, 10)):
+    for method, *params in (("order.finished", 1, 0, 0, 0, 0, 0), ("order.finished", 1, 0, 3, 0, 0, 0, 10),
+                            ("order.finished", 1, 0, 0, 0, 0, 0, 0), ("order.finished", 1, 0, 0, 0, 0, 0, 101),
+                            ("order.finished", -1, 0, 0, 0, 0, 0, 10), ("trade.query_user", 1, "x", 0, 0, 0, 0, 10),
+                            ("trade.query_user", 1, 0, 0, -1, 0, 0, 10), ("trade.query_user", 1, 0, 0, 0, "1", 0, 10),
+                            ("order.finished_detail", 1, 0), ("order.finished_detail",), ("trade.query_order", 1, 5, 0),
+                            ("asset.history", 1, 0, 5, 0, 0, 0, 10), ("asset.history", 1, 0, "b" * 32, 0, 0, 0, 10)):
         check(h.call(method, *params)[0] == ERR_ARGUMENT, f"not refused: {method} {params}")
 
 
@@ -258,8 +258,8 @@ def test_times(eng, h):
         producer.produce(eng.topics["balances"], json.dumps({**balance, "i": i, "t": t, "bl": str(i - first_id + 1)}),
                          partition=i % PARTITIONS)
     producer.flush()
-    for method, *params in (("history.orders", user, 0, 0), ("history.trades", user, 0, 0), ("history.trades", user, 1, 1),
-                            ("history.balances", user, 1, ""), ("history.balances", user, 0, "test")):
+    for method, *params in (("order.finished", user, 0, 0), ("trade.query_user", user, 0, 0), ("trade.query_user", user, 1, 1),
+                            ("asset.history", user, 1, ""), ("asset.history", user, 0, "test")):
         wait_for(f"{method} of the times", lambda: len(page_through(h, method, *params, 0, 0, limit=100)) == count)
         wrong = 0
         for n in range(60):
@@ -318,14 +318,14 @@ def test_load(eng, writer, mysql, h, bench):
         writer.start()
     time.sleep(1)
     mysql.stop()
-    check(h.call("history.orders", 1, 0, 0, 0, 0, 0, 10)[0] == ERR_UNAVAILABLE, "MySQL is away")
+    check(h.call("order.finished", 1, 0, 0, 0, 0, 0, 10)[0] == ERR_UNAVAILABLE, "MySQL is away")
     time.sleep(1.5)
     mysql.start()
     out, _ = load.communicate(timeout=60)
     check(load.returncode == 0, f"me_bench: {out}")
     eng.wait_output()
     compare(eng, mysql)
-    wait_for("the reader back", lambda: h.call("history.orders", 1, 0, 0, 0, 0, 0, 10)[0] == 0)
+    wait_for("the reader back", lambda: h.call("order.finished", 1, 0, 0, 0, 0, 0, 10)[0] == 0)
 
 
 def test_restart(writer, h, A):
@@ -336,7 +336,7 @@ def test_restart(writer, h, A):
     time.sleep(0.3)
     writer.stop()
     writer.start()
-    wait_for("the deposits", lambda: len(h.call("history.balances", user, 0, "", 0, 0, 0, 100)[1]["records"]) == 20)
+    wait_for("the deposits", lambda: len(h.call("asset.history", user, 0, "", 0, 0, 0, 100)[1]["records"]) == 20)
 
 
 def test_bad_message(eng, writer, h, A):
@@ -380,7 +380,7 @@ def main():
         H.M.update(M)
         H.wait_engine()
         h = H.Http()
-        wait_for("the reader", lambda: h.call("history.orders", 1, 0, 0, 0, 0, 0, 10)[0] == 0)
+        wait_for("the reader", lambda: h.call("order.finished", 1, 0, 0, 0, 0, 0, 10)[0] == 0)
         test_queries(h, A, M)
         test_errors(h)
         test_times(eng, h)

@@ -8,7 +8,7 @@
 /*
  * rpc commands. The body of a request is a JSON array of parameters, the
  * body of a reply {"error": null or {"code", "message"}, "result", "id"}.
- * The numbers are those of coinex.
+ * The method of JSON-RPC has the same words: CMD_DEPTH_QUERY is depth.query.
  */
 # define CMD_ASSET_LIST             101
 # define CMD_ASSET_QUERY            103
@@ -17,27 +17,27 @@
 # define CMD_ORDER_PUT_LIMIT        201
 # define CMD_ORDER_PUT_MARKET       202
 # define CMD_ORDER_CANCEL           203
-# define CMD_ORDER_DEPTH            205
+# define CMD_DEPTH_QUERY            205
 # define CMD_ORDER_PENDING          206
 # define CMD_ORDER_PENDING_DETAIL   207
 # define CMD_DEPTH_NOTIFY           208 /* pushed by the server: the depth of markets is new */
-# define CMD_BALANCE_NOTIFY         209 /* pushed by the server: balances have changed */
+# define CMD_ASSET_NOTIFY           209 /* pushed by the server: balances have changed */
 
 # define CMD_MARKET_LIST            301
 # define CMD_MARKET_STATUS          303
 
 /* of the history reader */
-# define CMD_HISTORY_ORDERS         401
-# define CMD_HISTORY_ORDER_DETAIL   402
-# define CMD_HISTORY_TRADES         403
-# define CMD_HISTORY_ORDER_TRADES   404
-# define CMD_HISTORY_BALANCES       405
+# define CMD_ORDER_FINISHED         401
+# define CMD_ORDER_FINISHED_DETAIL  402
+# define CMD_TRADE_QUERY_USER       403
+# define CMD_TRADE_QUERY_ORDER      404
+# define CMD_ASSET_HISTORY          405
 
 /* of the K-line reader */
 # define CMD_KLINE_QUERY            501
-# define CMD_KLINE_TICKER           502
-# define CMD_KLINE_TICKERS          503
-# define CMD_KLINE_TRADES           504
+# define CMD_TICKER_QUERY           502
+# define CMD_TICKER_LIST            503
+# define CMD_TRADE_QUERY            504
 
 /* of a user's trade, in the history and in what is pushed */
 # define TRADE_ROLE_MAKER           1

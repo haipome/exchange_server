@@ -25,12 +25,12 @@ Text messages of JSON. A request, and its reply:
 | Method | Parameters | |
 |---|---|---|
 | `depth.subscribe`, `depth.unsubscribe` | `market_id, levels, step` | `levels` of each side: 10, 20 or 50, or what `depth_levels` of the config has; `step` is `"0"` for the depth as it is, or one of the `depth_steps` of the market (`market.list` of the engine) |
-| `trades.subscribe`, `trades.unsubscribe` | `market_id, ...` | One market or several |
+| `trade.subscribe`, `trade.unsubscribe` | `market_id, ...` | One market or several |
 | `ticker.subscribe`, `ticker.unsubscribe` | `[market_id, ...]` | One market or several; none: all markets, as one topic |
 | `server.auth` | `token` | Who the client is; see below |
-| `balances.subscribe`, `balances.unsubscribe` | — | Of the user |
-| `orders.subscribe`, `orders.unsubscribe` | — | Of the user |
-| `mytrades.subscribe`, `mytrades.unsubscribe` | — | Of the user |
+| `asset.subscribe`, `asset.unsubscribe` | — | Of the user |
+| `order.subscribe`, `order.unsubscribe` | — | Of the user |
+| `trade.subscribe_user`, `trade.unsubscribe_user` | — | Of the user |
 | `server.ping` | — | `"pong"` |
 
 A connection can be on many topics, by one request or several; each request does all it names, or nothing. What is pushed is a message for each market, but for the tickers of all, which come together.
@@ -44,8 +44,8 @@ What is pushed has a `method`, and `id` null.
 **The depth:** at once the whole of it, the best `levels` of each side, then what changes, at most once in `depth_interval_ms` of the engine:
 
 ```
-{"id": null, "method": "depth.update", "params": [1, 20, "0.1", {"full": true, "version": 105, "time": …, "asks": [["100.5", "2"], …], "bids": […]}]}
-{"id": null, "method": "depth.update", "params": [1, 20, "0.1", {"full": false, "version": 108, "time": …, "prev_version": 105, "asks": [["100.5", "2.1"], ["100.9", "0"]], "bids": []}]}
+{"id": null, "method": "depth.notify", "params": [1, 20, "0.1", {"full": true, "version": 105, "time": …, "asks": [["100.5", "2"], …], "bids": […]}]}
+{"id": null, "method": "depth.notify", "params": [1, 20, "0.1", {"full": false, "version": 108, "time": …, "prev_version": 105, "asks": [["100.5", "2.1"], ["100.9", "0"]], "bids": []}]}
 ```
 
 - `full`: true: put it in place of what you have. False: set the amount of each price; the amount `"0"` takes the price away.
@@ -54,15 +54,15 @@ What is pushed has a `method`, and `id` null.
 **The trades:** every trade, those of `trades_interval` (0.1 s) in one message, the oldest first:
 
 ```
-{"id": null, "method": "trades.update", "params": [1, [{"id": 7, "time": …, "side": 2, "price": "100.5", "amount": "0.1"}, …]]}
+{"id": null, "method": "trade.notify", "params": [1, [{"id": 7, "time": …, "side": 2, "price": "100.5", "amount": "0.1"}, …]]}
 ```
 
-For those before: subscribe first, then ask `kline.trades`, or `kline.query` for bars, and go on with the trades whose `id` is above its `last_id`.
+For those before: subscribe first, then ask `trade.query`, or `kline.query` for bars, and go on with the trades whose `id` is above its `last_id`.
 
-**The tickers:** at once those of the topic, then each second those that have changed, as `kline.ticker` has them:
+**The tickers:** at once those of the topic, then each second those that have changed, as `ticker.query` has them:
 
 ```
-{"id": null, "method": "ticker.update", "params": [[{"market_id": 1, "last": "100.5", …}, …]]}
+{"id": null, "method": "ticker.notify", "params": [[{"market_id": 1, "last": "100.5", …}, …]]}
 ```
 
 ### Of a user
@@ -78,17 +78,17 @@ Authorization: <token>
 
 A `code` other than 0 is a token that is not good (error 7). The client stays that user until it disconnects, or sends another token; if that is of another user, it is off the channels of the first.
 
-**Only what is new is pushed.** What is there already comes from HTTP: subscribe first, then ask `asset.query`, `order.pending`, `history.*`, then go on with what is pushed.
+**Only what is new is pushed.** What is there already comes from HTTP: subscribe first, then ask `asset.query`, `order.pending`, `order.finished`, `trade.query_user`, then go on with what is pushed.
 
-**`balances.update`:** the balances that have changed, with what they are now, frozen and unfrozen too. Up to `balance_notify_interval_ms` of the engine (1 s) late. The same may come twice.
+**`asset.notify`:** the balances that have changed, with what they are now, frozen and unfrozen too. Up to `balance_notify_interval_ms` of the engine (1 s) late. The same may come twice.
 
 ```
-{"id": null, "method": "balances.update", "params": [{"asset_id": 2, "asset": "USDT", "available": "90.00000000", "frozen": "10.00000000"}]}
+{"id": null, "method": "asset.notify", "params": [{"asset_id": 2, "asset": "USDT", "available": "90.00000000", "frozen": "10.00000000"}]}
 ```
 
-**`orders.update`:** an order that has ended, and had a trade, with the fields of `history.orders`. An order that is placed, or cancelled with no trade, is not told: who did it has the reply. An order that is filled in part and still in the book: add up its trades, by `order_id`.
+**`order.notify`:** an order that has ended, and had a trade, with the fields of `order.finished`. An order that is placed, or cancelled with no trade, is not told: who did it has the reply. An order that is filled in part and still in the book: add up its trades, by `order_id`.
 
-**`mytrades.update`:** each trade of the user, with the fields of `history.trades`. A trade of a user with itself comes twice, once for each side.
+**`trade.notify_user`:** each trade of the user, with the fields of `trade.query_user`. A trade of a user with itself comes twice, once for each side.
 
 ### What to count on
 
