@@ -43,16 +43,13 @@ static int read_svr(const json_val *root)
 
 static int read_service(const json_val *services, const char *name, rpc_pool_cfg *service)
 {
-    const json_val *node = json_obj_get(services, name);
-    ERR_RET_LN(load_cfg_rpc_clt(services, name, &service->clt));
-    ERR_RET_LN(read_cfg_uint32(node, "pool_size", &service->size, false, 1));
-    ERR_RET_LN(read_cfg_real(node, "timeout", &service->timeout, false, 5));
-    if (service->size < 1 || service->size > POOL_SIZE_MAX) {
-        fprintf(stderr, "config: services: %s.pool_size: 1 to %d\n", name, POOL_SIZE_MAX);
+    ERR_RET_LN(load_cfg_rpc_pool(services, name, service));
+    if (service->size > POOL_SIZE_MAX) {
+        fprintf(stderr, "config: services: %s.pool_size: %d at most\n", name, POOL_SIZE_MAX);
         return -1;
     }
-    if (service->timeout <= 0) {
-        fprintf(stderr, "config: services: %s.timeout: more than 0\n", name);
+    if (service->timeout < 0) {
+        fprintf(stderr, "config: services: %s.timeout: less than 0\n", name);
         return -1;
     }
     return 0;
@@ -70,7 +67,7 @@ static int read_service(const json_val *services, const char *name, rpc_pool_cfg
  *         }
  *     }
  *
- * and the other keys of a rpc client, see ut_config.h.
+ * and the other keys of a rpc pool, see ut_config.h.
  */
 static int read_services(const json_val *root)
 {

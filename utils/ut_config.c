@@ -497,6 +497,22 @@ bad:
     return leave(-1);
 }
 
+int load_cfg_rpc_pool(const json_val *root, const char *key, rpc_pool_cfg *cfg)
+{
+    /* the keys of the clients are in the same section */
+    if (load_cfg_rpc_clt(root, key, &cfg->clt) < 0)
+        return -1;
+    const json_val *node = section(root, key);
+    in_section = key;
+    ERR_GOTO(read_cfg_uint32(node, "pool_size", &cfg->size, false, 0), bad);
+    ERR_GOTO(read_cfg_uint32(node, "max_pending", &cfg->max_pending, false, 0), bad);
+    ERR_GOTO(read_cfg_real(node, "timeout", &cfg->timeout, false, 0), bad);
+    return leave(0);
+
+bad:
+    return leave(-1);
+}
+
 int load_cfg_cli(const json_val *root, const char *key, nw_cli_cfg *cfg)
 {
     const json_val *node = section(root, key);

@@ -15,6 +15,7 @@
 # include "nw_cli.h"
 # include "ut_rpc_svr.h"
 # include "ut_rpc_clt.h"
+# include "ut_rpc_pool.h"
 # include "ut_json.h"
 # include "ut_dec.h"
 # include "nw_log.h"
@@ -102,7 +103,8 @@ int init_log_cfg(nw_log_cfg *cfg, int levels);
  *         "addr": ["tcp@10.0.0.1:7316", "tcp@me.local:7316"],
  *         "max_pkg_size": 1048576,                                  required
  *         "buf_limit": 1000, "read_mem": 0, "write_mem": 0,
- *         "reconnect_timeout": 1, "heartbeat_timeout": 3            rpc only
+ *         "reconnect_timeout": 1, "heartbeat_timeout": 3,           rpc only
+ *         "pool_size": 1, "max_pending": 100000, "timeout": 5       rpc pool only
  *     }
  *
  * Every address of a client has to be of the same type.
@@ -111,6 +113,8 @@ int load_cfg_svr(const json_val *root, const char *key, nw_svr_cfg *cfg);
 int load_cfg_clt(const json_val *root, const char *key, nw_clt_cfg *cfg);
 int load_cfg_rpc_svr(const json_val *root, const char *key, rpc_svr_cfg *cfg);
 int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg);
+/* the callbacks of cfg are left as they are */
+int load_cfg_rpc_pool(const json_val *root, const char *key, rpc_pool_cfg *cfg);
 
 /*
  *     "cli": { "bind": "tcp@127.0.0.1:7317", "max_line_size": 0 }

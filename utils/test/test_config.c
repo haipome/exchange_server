@@ -65,6 +65,7 @@ int main(void)
         "           \"heartbeat_timeout\": 3.5, \"thread_count\": 4, \"queue_limit\": 1000000, \"reuse_port\": true },\n"
         "  \"plain\": { \"bind\": \"udp@127.0.0.1:9000\", \"max_pkg_size\": 65536, \"idle_timeout\": 60 },\n"
         "  \"me\": { \"addr\": [\"tcp@10.0.0.1:7316\", \"tcp@me.local:7316\"], \"max_pkg_size\": 1048576, \"heartbeat_timeout\": 3 },\n"
+        "  \"pool\": { \"addr\": \"tcp@10.0.0.1:7316\", \"max_pkg_size\": 1000, \"pool_size\": 4, \"max_pending\": 500, \"timeout\": 2.5 },\n"
         "  \"cli\": { \"bind\": \"tcp@127.0.0.1:7317\" },\n"
         "  \"fee\": \"0.001\", \"count\": 5, \"big\": 18446744073709551615, \"neg\": -1, \"ratio\": 0.5, \"on\": true\n"
         "}\n", logpath);
@@ -85,6 +86,21 @@ int main(void)
 
     nw_svr_cfg ps; memset(&ps, 0, sizeof ps);
     CHECK(load_cfg_svr(root, "plain", &ps) == 0 && ps.bind_count == 1 && ps.binds[0].sock_type == SOCK_DGRAM && ps.idle_timeout == 60);
+
+    rpc_pool_cfg pc; memset(&pc, 0, sizeof pc);
+    CHECK(load_cfg_rpc_pool(root, "pool", &pc) == 0);
+    CHECK(strcmp(pc.clt.name, "pool") == 0 && pc.clt.addr_count == 1 && pc.clt.max_pkg_size == 1000);
+    CHECK(pc.size == 4 && pc.max_pending == 500 && pc.timeout == 2.5);
+    free(pc.clt.name); free(pc.clt.addrs);
+    memset(&pc, 0, sizeof pc);
+    CHECK(load_cfg_rpc_pool(root, "me", &pc) == 0 && pc.size == 0 && pc.max_pending == 0 && pc.timeout == 0);
+    free(pc.clt.name); free(pc.clt.addrs);
+    CHECK(load_cfg_rpc_pool(root, "absent", &pc) < 0 && strcmp(last_error(), "absent: required, an object") == 0);
+    json_val *bad_pool = parse("{ \"p\": { \"addr\": \"tcp@10.0.0.1:1\", \"max_pkg_size\": 1000, \"timeout\": \"5\" } }");
+    memset(&pc, 0, sizeof pc);
+    CHECK(load_cfg_rpc_pool(bad_pool, "p", &pc) < 0 && strstr(last_error(), "p.timeout") == last_error()); printf("  %s\n", last_error());
+    free(pc.clt.name); free(pc.clt.addrs);      /* read before the failure */
+    json_free(bad_pool);
 
     rpc_clt_cfg rc; memset(&rc, 0, sizeof rc);
     CHECK(load_cfg_rpc_clt(root, "me", &rc) == 0);
