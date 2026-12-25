@@ -35,7 +35,7 @@ Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` 
 |------|------|
 | `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: brokers, topics, librdkafka settings, except the limits of its queue, which the engine sets: the output is bounded by `message_queue`). Every key, with its default and limits, is listed in section 3 of the design doc |
 | `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
-| `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json` |
+| `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json`; optional `depth_steps`: the price steps clients may merge the depth by, 7 at most, from small to big, as strings (`["0.1", "1", "10", "100"]`); none if it is not given. The engine only gives them out (`market.list`), for who offers the depth to clients and draws the choice; `order.depth` takes any step |
 | `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
 
 All fee rates are in [0, 1), with at most 8 decimal places. Write values with decimals as strings (`"0.001"`), not as JSON numbers, so they never turn into floating-point numbers along the way; integers can be written directly.
@@ -158,7 +158,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 | Command | Reply |
 |------|------|
 | `asset.list` | `[{"name", "id", "prec"}, ...]` |
-| `market.list` | `[{"id", "name", "stock_id", "stock", "money_id", "money", "stock_prec", "money_prec", "price_prec", "amount_prec", "min_amount"}, ...]` |
+| `market.list` | `[{"id", "name", "stock_id", "stock", "money_id", "money", "stock_prec", "money_prec", "price_prec", "amount_prec", "min_amount", "depth_steps"}, ...]` |
 | `asset.query` | `{"asset name": {"id", "available", "frozen"}, ...}`; every asset id given is listed, with 0 when there is no balance; with no asset ids, it lists the assets where the user has a balance |
 | `asset.update` | `"success"` |
 | `order.depth` | `{"version", "time", "asks": [[price, amount], ...], "bids": [...]}`; when the given `version` has not changed, it is `{"version", "time", "unchanged": true}` |

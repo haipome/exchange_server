@@ -7,6 +7,7 @@
         "price_prec": 2,
         "amount_prec": 6,
         "min_amount": "0.0001",
+        "depth_steps": ["0.1", "1", "10", "100"],
         "writer": "btc"
     },
     {
@@ -17,6 +18,7 @@
         "price_prec": 2,
         "amount_prec": 5,
         "min_amount": "0.001",
+        "depth_steps": ["0.1", "1", "10"],
         "writer": "eth"
     },
     {
@@ -26,7 +28,8 @@
         "money": "BTC",
         "price_prec": 6,
         "amount_prec": 4,
-        "min_amount": "0.001"
+        "min_amount": "0.001",
+        "depth_steps": ["0.00001", "0.0001"]
     },
     {
         "id": 4,
@@ -35,7 +38,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.001", "0.01"]
     },
     {
         "id": 5,
@@ -44,7 +48,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 4,
-        "min_amount": "0.001"
+        "min_amount": "0.001",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 6,
@@ -53,7 +58,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.001", "0.01"]
     },
     {
         "id": 7,
@@ -62,7 +68,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 8,
@@ -71,7 +78,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.0001", "0.001"]
     },
     {
         "id": 9,
@@ -80,7 +88,8 @@
         "money": "USDT",
         "price_prec": 6,
         "amount_prec": 0,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.00001", "0.0001"]
     },
     {
         "id": 10,
@@ -89,7 +98,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 4,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 11,
@@ -98,7 +108,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.1"
+        "min_amount": "0.1",
+        "depth_steps": ["0.1"]
     },
     {
         "id": 12,
@@ -107,7 +118,8 @@
         "money": "USDT",
         "price_prec": 8,
         "amount_prec": 0,
-        "min_amount": "10000"
+        "min_amount": "10000",
+        "depth_steps": []
     },
     {
         "id": 13,
@@ -116,7 +128,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 14,
@@ -125,7 +138,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.001"
+        "min_amount": "0.001",
+        "depth_steps": ["0.1", "1", "10"]
     },
     {
         "id": 15,
@@ -134,7 +148,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "0.1"
+        "min_amount": "0.1",
+        "depth_steps": ["0.01", "0.1"]
     },
     {
         "id": 16,
@@ -143,7 +158,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 17,
@@ -152,7 +168,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 0,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 18,
@@ -161,7 +178,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 1,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 19,
@@ -170,7 +188,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "0.1"
+        "min_amount": "0.1",
+        "depth_steps": ["0.01", "0.1"]
     },
     {
         "id": 20,
@@ -179,7 +198,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 21,
@@ -188,7 +208,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.001", "0.01"]
     },
     {
         "id": 22,
@@ -197,7 +218,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 23,
@@ -206,7 +228,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 24,
@@ -215,7 +238,8 @@
         "money": "USDT",
         "price_prec": 1,
         "amount_prec": 4,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["1"]
     },
     {
         "id": 25,
@@ -224,7 +248,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 26,
@@ -233,7 +258,8 @@
         "money": "USDT",
         "price_prec": 8,
         "amount_prec": 0,
-        "min_amount": "1000000"
+        "min_amount": "1000000",
+        "depth_steps": []
     },
     {
         "id": 27,
@@ -242,7 +268,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 28,
@@ -251,7 +278,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 29,
@@ -260,7 +288,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.0001", "0.001"]
     },
     {
         "id": 30,
@@ -269,7 +298,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 31,
@@ -278,7 +308,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 32,
@@ -287,7 +318,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 33,
@@ -296,7 +328,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 34,
@@ -305,7 +338,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 35,
@@ -314,7 +348,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 0,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 36,
@@ -323,7 +358,8 @@
         "money": "USDT",
         "price_prec": 6,
         "amount_prec": 0,
-        "min_amount": "1000"
+        "min_amount": "1000",
+        "depth_steps": ["0.00001"]
     },
     {
         "id": 37,
@@ -332,7 +368,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 38,
@@ -341,7 +378,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 39,
@@ -350,7 +388,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": []
     },
     {
         "id": 40,
@@ -359,7 +398,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 41,
@@ -368,7 +408,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.0001", "0.001"]
     },
     {
         "id": 42,
@@ -377,7 +418,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 43,
@@ -386,7 +428,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 44,
@@ -395,7 +438,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 45,
@@ -404,7 +448,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 46,
@@ -413,7 +458,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 47,
@@ -422,7 +468,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 48,
@@ -431,7 +478,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 49,
@@ -440,7 +488,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 50,
@@ -449,7 +498,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 51,
@@ -458,7 +508,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.1"
+        "min_amount": "0.1",
+        "depth_steps": ["0.1"]
     },
     {
         "id": 52,
@@ -467,7 +518,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 53,
@@ -476,7 +528,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 2,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 54,
@@ -485,7 +538,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 55,
@@ -494,7 +548,8 @@
         "money": "USDT",
         "price_prec": 6,
         "amount_prec": 1,
-        "min_amount": "1000"
+        "min_amount": "1000",
+        "depth_steps": ["0.00001"]
     },
     {
         "id": 56,
@@ -503,7 +558,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 57,
@@ -512,7 +568,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 58,
@@ -521,7 +578,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.001", "0.01"]
     },
     {
         "id": 59,
@@ -530,7 +588,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 60,
@@ -539,7 +598,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 61,
@@ -548,7 +608,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 3,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 62,
@@ -557,7 +618,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 63,
@@ -566,7 +628,8 @@
         "money": "USDT",
         "price_prec": 8,
         "amount_prec": 0,
-        "min_amount": "100000"
+        "min_amount": "100000",
+        "depth_steps": ["0.0000001"]
     },
     {
         "id": 64,
@@ -575,7 +638,8 @@
         "money": "USDT",
         "price_prec": 6,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.00001", "0.0001"]
     },
     {
         "id": 65,
@@ -584,7 +648,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 66,
@@ -593,7 +658,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 67,
@@ -602,7 +668,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 68,
@@ -611,7 +678,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 69,
@@ -620,7 +688,8 @@
         "money": "USDT",
         "price_prec": 6,
         "amount_prec": 0,
-        "min_amount": "1000"
+        "min_amount": "1000",
+        "depth_steps": ["0.00001"]
     },
     {
         "id": 70,
@@ -629,7 +698,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": []
     },
     {
         "id": 71,
@@ -638,7 +708,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.01"
+        "min_amount": "0.01",
+        "depth_steps": ["0.1", "1"]
     },
     {
         "id": 72,
@@ -647,7 +718,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": []
     },
     {
         "id": 73,
@@ -656,7 +728,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 74,
@@ -665,7 +738,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 75,
@@ -674,7 +748,8 @@
         "money": "USDT",
         "price_prec": 8,
         "amount_prec": 0,
-        "min_amount": "1000000"
+        "min_amount": "1000000",
+        "depth_steps": []
     },
     {
         "id": 76,
@@ -683,7 +758,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 3,
-        "min_amount": "0.1"
+        "min_amount": "0.1",
+        "depth_steps": ["0.1"]
     },
     {
         "id": 77,
@@ -692,7 +768,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 1,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 78,
@@ -701,7 +778,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 79,
@@ -710,7 +788,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 80,
@@ -719,7 +798,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 81,
@@ -728,7 +808,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 82,
@@ -737,7 +818,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 83,
@@ -746,7 +828,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 2,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": ["0.001"]
     },
     {
         "id": 84,
@@ -755,7 +838,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 1,
-        "min_amount": "10"
+        "min_amount": "10",
+        "depth_steps": []
     },
     {
         "id": 85,
@@ -764,7 +848,8 @@
         "money": "USDT",
         "price_prec": 8,
         "amount_prec": 0,
-        "min_amount": "100000"
+        "min_amount": "100000",
+        "depth_steps": ["0.0000001"]
     },
     {
         "id": 86,
@@ -773,7 +858,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "1000"
+        "min_amount": "1000",
+        "depth_steps": []
     },
     {
         "id": 87,
@@ -782,7 +868,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 1,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 88,
@@ -791,7 +878,8 @@
         "money": "USDT",
         "price_prec": 3,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.01"]
     },
     {
         "id": 89,
@@ -800,7 +888,8 @@
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 2,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": []
     },
     {
         "id": 90,
@@ -809,7 +898,8 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": []
     },
     {
         "id": 91,
@@ -818,7 +908,8 @@
         "money": "USDT",
         "price_prec": 5,
         "amount_prec": 0,
-        "min_amount": "100"
+        "min_amount": "100",
+        "depth_steps": ["0.0001"]
     },
     {
         "id": 92,
@@ -827,6 +918,7 @@
         "money": "USDT",
         "price_prec": 4,
         "amount_prec": 1,
-        "min_amount": "1"
+        "min_amount": "1",
+        "depth_steps": ["0.001", "0.01"]
     }
 ]

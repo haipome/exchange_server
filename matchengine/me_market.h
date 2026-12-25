@@ -33,6 +33,10 @@
  */
 # define ME_MAX_COEF 1000000000000000000LL
 
+/* the price steps of a market to merge its depth by (markets.json
+ * "depth_steps"), at most */
+# define DEPTH_STEPS_MAX 7
+
 /* the name of a writer group (markets.json "writer"): the thread is named
  * me_w and the group, 15 characters at most */
 # define WRITER_GROUP_MAX_LEN 11
@@ -62,6 +66,8 @@ typedef struct market_t {
     int             amount_prec;
     dec_t           min_amount;
     dec_t           protect;        /* a market order goes this far from the best price (market_order_protect) */
+    dec_t           depth_steps[DEPTH_STEPS_MAX];   /* the price steps that clients may merge the depth by, from small to big */
+    int             depth_step_count;
     char            writer_group[WRITER_GROUP_MAX_LEN + 1];    /* its writer thread with the others of the group, "" for the shared writers */
     int             writer;         /* the writer thread of its orders (me_writer.h) */
 

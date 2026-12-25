@@ -195,7 +195,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 ]
 ```
 
-**markets.json**: the `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` and `min_amount` of each market, the optional `writer` (the name of its writer group, 1 to 11 characters; none: a shared writer; section 4) and `market_order_protect` (defaults to the value in `config.json`).
+**markets.json**: the `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` and `min_amount` of each market, the optional `writer` (the name of its writer group, 1 to 11 characters; none: a shared writer; section 4) `market_order_protect` (defaults to the value in `config.json`) and `depth_steps` (the price steps that clients may merge the depth by; the engine only gives them out, in `market.list`, and does not use them).
 
 ```json
 [
@@ -206,7 +206,8 @@ All configuration comes from local files, is read with `ut_config`, and is loade
         "money": "USDT",
         "price_prec": 2,
         "amount_prec": 6,
-        "min_amount": "0.0001"
+        "min_amount": "0.0001",
+        "depth_steps": ["0.1", "1", "10", "100"]
     }
 ]
 ```
@@ -226,7 +227,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 **Validation at startup**
 
 - Assets: id greater than 0, ids and names are unique; `0 ≤ prec ≤ 18`.
-- Markets: id greater than 0, ids and names are unique; stock and money are two different configured assets; `0 ≤ amount_prec ≤ stock precision`; `0 ≤ price_prec ≤ 18`; `min_amount > 0`, read with `amount_prec`.
+- Markets: id greater than 0, ids and names are unique; stock and money are two different configured assets; `0 ≤ amount_prec ≤ stock precision`; `0 ≤ price_prec ≤ 18`; `min_amount > 0`, read with `amount_prec`; `depth_steps`, if given, 7 at most, each with at most `price_prec` decimals, above the smallest step of a price and above the one before.
 - Fee rates: `0 ≤ fee rate < 1`, read with 8 decimal places (`FEE_PREC`).
 - Values with decimals are written as strings (`"0.001"`); integers can be written directly.
 
@@ -311,6 +312,8 @@ typedef struct market_t {
     int             amount_prec;
     dec_t           min_amount;
     dec_t           protect;        /* price protection for market orders, section 7.1.1 */
+    dec_t           depth_steps[DEPTH_STEPS_MAX];   /* for clients to merge the depth by, only given out */
+    int             depth_step_count;
     char            writer_group[WRITER_GROUP_MAX_LEN + 1];   /* its writer group, "" for the shared writers, section 4 */
     int             writer;         /* the writer thread that handles its orders */
 

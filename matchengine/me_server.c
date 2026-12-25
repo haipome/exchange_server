@@ -702,6 +702,10 @@ static void reply_market_list(const me_task *task)
         json_add_int(json, "price_prec", market->price_prec);
         json_add_int(json, "amount_prec", market->amount_prec);
         json_add_str(json, "min_amount", dec_str(market->min_amount, false));
+        json_add_arr(json, "depth_steps");
+        for (int j = 0; j < market->depth_step_count; j++)
+            json_put_str(json, dec_str(market->depth_steps[j], true));
+        json_end_arr(json);
         json_end_obj(json);
     }
     json_end_arr(json);

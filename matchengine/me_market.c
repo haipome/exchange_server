@@ -59,6 +59,46 @@ static int read_market(const json_val *node, market_t *market, char **name, char
     return 0;
 }
 
+/* depth_steps: optional, an array of strings, from small to big. The engine
+ * only gives them out (market.list), for those who offer the depth to
+ * clients: order.depth takes any step. Which are of use depends on the price
+ * of the market, which is not known here: so there is no default but none */
+static int load_depth_steps(const json_val *node, market_t *market)
+{
+    const json_val *steps = json_obj_get(node, "depth_steps");
+    if (steps == NULL)
+        return 0;
+    size_t count = json_arr_size(steps);
+    if (!json_is_arr(steps) || count > DEPTH_STEPS_MAX) {
+        fprintf(stderr, "markets: %s: depth_steps: an array of %d strings at most\n", market->name, DEPTH_STEPS_MAX);
+        return -1;
+    }
+    dec_t last;
+    dec_make(&last, 1, market->price_prec);
+    for (size_t i = 0; i < count; i++) {
+        const char *text;
+        if (json_arr_get_str(steps, i, &text) < 0) {
+            fprintf(stderr, "markets: %s: depth_steps: item %zu is not a string\n", market->name, i);
+            return -1;
+        }
+        dec_t step;
+        if (dec_from_str(&step, text, market->price_prec, DEC_ROUND_DOWN) != 0) {
+            fprintf(stderr, "markets: %s: depth_steps: \"%s\" is not a number of at most %d decimals\n",
+                    market->name, text, market->price_prec);
+            return -1;
+        }
+        if (dec_cmp(step, last) <= 0) {
+            fprintf(stderr, "markets: %s: depth_steps: \"%s\" is not above the one before, or the smallest step of a price\n",
+                    market->name, text);
+            return -1;
+        }
+        market->depth_steps[i] = step;
+        last = step;
+    }
+    market->depth_step_count = (int)count;
+    return 0;
+}
+
 static int load_one(const json_val *node, market_t *market, size_t i)
 {
     char *name = NULL, *stock = NULL, *money = NULL, *group = NULL;
@@ -105,6 +145,8 @@ static int load_one(const json_val *node, market_t *market, size_t i)
         fprintf(stderr, "markets: %s: min_amount must be > 0\n", market->name);
         goto out;
     }
+    if (load_depth_steps(node, market) < 0)
+        goto out;
     /* writer: the group of its writer thread, optional */
     if (group) {
         size_t group_len = strlen(group);

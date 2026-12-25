@@ -239,6 +239,9 @@ def test_basic(c, n, eng):
     r = c.call(CMD_MARKET_LIST)
     check([(m["id"], m["name"], m["stock_id"], m["money_id"]) for m in r] ==
           [(m["id"], m["name"], ids[m["stock"]], ids[m["money"]]) for m in eng.markets], "market.list")
+    steps = {m["name"]: m["depth_steps"] for m in r}
+    check(steps == {m["name"]: m.get("depth_steps", []) for m in eng.markets}, "depth_steps")
+    check(steps["ETHBTC"] == [] and steps["ETHUSDT"] == ["0.05", "2", "50"], f"depth_steps: {steps['ETHUSDT']}")
     load_ids(c)
 
     # deposits, and the same business id twice
@@ -774,6 +777,21 @@ def test_bad_writer_group(binary):
     shutil.rmtree(work)
 
 
+def test_bad_depth_steps(binary):
+    """steps to merge the depth by that are wrong: the engine refuses to start"""
+    work = tempfile.mkdtemp(prefix="me_test_bad_")
+    eng = Engine(binary, work)
+    for steps, why in (("0.1", "an array of 7 strings"), ([str(i) for i in range(1, 9)], "an array of 7 strings"),
+                       ([1], "item 0 is not a string"), (["0.001"], "at most 2 decimals"), (["x"], "is not a number"),
+                       (["0.01"], "not above"), (["1", "1"], "not above"), (["10", "1"], "not above"), (["-1"], "not above")):
+        eng.markets[0]["depth_steps"] = steps
+        eng.save()
+        r = subprocess.run([binary, os.path.join(work, "config.json")], stderr=subprocess.PIPE, text=True, timeout=30)
+        check(r.returncode != 0 and "BTCUSDT: depth_steps" in r.stderr and why in r.stderr,
+              f"depth_steps {steps}: exit {r.returncode}, {r.stderr.strip()}")
+    shutil.rmtree(work)
+
+
 def test_kafka_queue_limit(binary):
     """a limit of the queue of librdkafka in kafka.config: the engine sets
     them, and refuses to start"""
@@ -791,8 +809,12 @@ def main():
     binary = os.path.abspath(sys.argv[1])
     work = tempfile.mkdtemp(prefix="me_test_")
     test_bad_writer_group(binary)
+    test_bad_depth_steps(binary)
     test_kafka_queue_limit(binary)
     eng = Engine(binary, work)
+    next(m for m in eng.markets if m["name"] == "ETHUSDT")["depth_steps"] = ["0.05", "2", "50"]
+    del next(m for m in eng.markets if m["name"] == "ETHBTC")["depth_steps"]
+    eng.save()
     eng.start()
     c = Client("127.0.0.1", PORT)
     n = Client("127.0.0.1", NOTIFY_PORT)
