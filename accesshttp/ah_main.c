@@ -7,18 +7,15 @@
  * asset.update too, which makes money. Never open it to the internet.
  */
 
-# include <libgen.h>
 # include <signal.h>
 # include <stdio.h>
 # include <stdlib.h>
-# include <string.h>
 
 # include "ah_config.h"
 # include "ah_server.h"
 # include "nw_log.h"
 # include "nw_loop.h"
 # include "ut_config.h"
-# include "ut_misc.h"
 
 static void on_signal(int signum, void *privdata)
 {
@@ -34,18 +31,6 @@ static int fail(const char *what)
     return EXIT_FAILURE;
 }
 
-static int init_log(void)
-{
-    char *copy = strdup(settings.log.path);
-    int ret = create_dir(dirname(copy));
-    free(copy);
-    if (ret < 0) {
-        fprintf(stderr, "log: can't create its directory\n");
-        return -1;
-    }
-    return init_log_cfg(&settings.log, settings.log_levels);
-}
-
 int main(int argc, char *argv[])
 {
     if (argc != 2) {
@@ -55,7 +40,7 @@ int main(int argc, char *argv[])
     /* no log yet: these two say why on stderr */
     if (init_config(argv[1]) < 0)
         return EXIT_FAILURE;
-    if (init_log() < 0)
+    if (init_log_cfg(&settings.log, settings.log_levels) < 0)
         return EXIT_FAILURE;
     /* a write to a stderr whose reader is gone fails, it does not end the
      * process: the line of the crash handler included */

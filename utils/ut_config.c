@@ -9,6 +9,7 @@
 # include <stdarg.h>
 # include <limits.h>
 # include <errno.h>
+# include <libgen.h>
 # include <sys/socket.h>
 
 # include "ut_config.h"
@@ -296,8 +297,23 @@ bad:
     return leave(-1);
 }
 
+/* the directory that a file is in, made if it is missing */
+static int create_dir_of(const char *path)
+{
+    char *copy = strdup(path);      /* dirname changes it */
+    if (copy == NULL)
+        return -1;
+    int ret = create_dir(dirname(copy));
+    int why = errno;
+    free(copy);
+    errno = why;
+    return ret;
+}
+
 int init_log_cfg(nw_log_cfg *cfg, int levels)
 {
+    if (create_dir_of(cfg->path) < 0)
+        return fail("log: can't create the directory of %s: %s", cfg->path, strerror(errno));
     nw_log *log = nw_log_create(cfg);
     if (log == NULL)
         return fail("log: can't open %s: %s", cfg->path, strerror(errno));

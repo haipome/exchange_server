@@ -53,8 +53,10 @@ int main(void)
     snprintf(errpath, sizeof errpath, "%s/stderr", dir);
     err_fd = open(errpath, O_RDWR | O_CREAT | O_TRUNC, 0644);
     dup2(err_fd, STDERR_FILENO);
+    char log_dir[128];      /* not there yet */
+    snprintf(log_dir, sizeof log_dir, "%s/cfglog_%d", dir, getpid());
     char logpath[256];
-    snprintf(logpath, sizeof logpath, "%s/cfglog_%d/me", dir, getpid());
+    snprintf(logpath, sizeof logpath, "%s/me", log_dir);
     char text[2048];
     snprintf(text, sizeof text,
         "{\n"
@@ -139,10 +141,13 @@ int main(void)
     CHECK(parse("{ \"a\": 1,, }") == NULL); printf("  %s\n", last_error());
     CHECK(cfg_load_file("/nonexistent/x.json") == NULL); printf("  %s\n", last_error());
 
-    /* the log opens */
-    char logdir[256]; snprintf(logdir, sizeof logdir, "%s/cfglog_%d", dir, getpid());
-    CHECK(create_dir(logdir) == 0 || 1);
+    /* the log opens, its directory made: one that can't be is an error */
+    nw_log_cfg b5; memset(&b5, 0, sizeof b5);
+    b5.path = "/dev/null/sub/x";
+    CHECK(init_log_cfg(&b5, levels) < 0 && strstr(last_error(), "log: can't create the directory of /dev/null/sub/x") == last_error()); printf("  %s\n", last_error());
+    CHECK(access(log_dir, F_OK) != 0);
     CHECK(init_log_cfg(&log, levels) == 0);
+    CHECK(access(log_dir, F_OK) == 0);
     log_info("config read: fee %s", dec_str(fee, false));
     nw_log_flush();
     nw_log_release(nw_log_default);

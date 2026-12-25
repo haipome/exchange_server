@@ -78,7 +78,8 @@ int read_cfg_dec(const json_val *node, const char *key, dec_t *val, int scale, b
  */
 int load_cfg_log(const json_val *root, const char *key, nw_log_cfg *cfg, int *levels);
 /* open the log, and make it the default one of the log_xxx macros, with
- * levels. -1 if it can't be opened */
+ * levels. Its directory is made if it is missing. -1 if the directory can't
+ * be made or the log can't be opened, with the reason on stderr */
 int init_log_cfg(nw_log_cfg *cfg, int levels);
 
 /*
