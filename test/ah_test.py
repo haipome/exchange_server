@@ -6,6 +6,7 @@ Every method through HTTP, the errors of the engine and of accesshttp, many
 requests at once, the engine frozen (a timeout), killed with a request on
 its way, away, and back. No Kafka is needed.
 """
+import glob
 import http.client
 import json
 import os
@@ -204,6 +205,15 @@ def test_stop_waiting(acc, eng):
     eng.proc.send_signal(signal.SIGCONT)
 
 
+def test_log(workdir):
+    """the log says when a connection to the engine is up, and when it is lost"""
+    text = "".join(open(p).read() for p in glob.glob(os.path.join(workdir, "ah_log", "*")))
+    connected = text.count("matchengine: connected to")
+    lost = text.count(f"matchengine: connection to 127.0.0.1:{T.PORT} lost")
+    # one of each of the 4 threads, lost when the engine was killed, and up again to the end
+    check(lost >= 4 and connected == lost + 4, f"log: connected {connected} times, lost {lost}")
+
+
 def test_bad_config(access, workdir):
     """a service that a method needs is not in the config, or no service is:
     accesshttp refuses to start"""
@@ -248,6 +258,7 @@ def main():
         acc = Access(access, work)
         run_tests(eng)
         test_stop_waiting(acc, eng)
+        test_log(work)
         eng.stop()
     finally:
         # an exception of the test leaves no process behind

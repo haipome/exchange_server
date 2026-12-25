@@ -187,6 +187,16 @@ static void reply_error(uint64_t ses_id, uint64_t id, int code)
  * The worker threads: the services.
  */
 
+static void on_service_connect(rpc_pool *pool, nw_ses *ses)
+{
+    log_info("%s: connected to %s", pool->name, nw_sock_human_addr(&ses->peer_addr));
+}
+
+static void on_service_close(rpc_pool *pool, nw_ses *ses)
+{
+    log_error("%s: connection to %s lost", pool->name, nw_sock_human_addr(&ses->peer_addr));
+}
+
 static void on_service_error(rpc_pool *pool, const char *message)
 {
     log_error("%s: %s", pool->name, message);
@@ -340,6 +350,8 @@ static int init_worker(nw_http_svr *svr)
         return -1;
     for (uint32_t i = 0; i < settings.service_count; i++) {
         rpc_pool_cfg cfg = settings.services[i];
+        cfg.on_connect = on_service_connect;
+        cfg.on_close = on_service_close;
         cfg.on_error = on_service_error;
         self->pools[i] = rpc_pool_create(&cfg);
         if (self->pools[i] == NULL)
