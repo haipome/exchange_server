@@ -7,7 +7,7 @@ K-lines (candlesticks) of every market, from the trades of the matching engine, 
 
 There is no push of K-lines. A client gets the bars once from a query, and then keeps the last bar up to date itself, from the trades it already receives from the WebSocket service (section 7).
 
-Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implemented**, without what is marked *not yet*: the 1s interval, the columnar database, and the caches of the reader. Numbers marked "estimate" have not been measured.
+Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implemented**, without what is marked *not yet*: the 1s interval, the columnar database, and the cache of closed bars. Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -212,15 +212,15 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 
 ### 6.2 Tickers and recent trades
 
-- `ticker.query(market)`: the ticker of a market. `ticker.list()`: of every market, one hash read whole. *Not yet:* a reader that keeps them for a second and answers from memory.
+- `ticker.query(market)`: the ticker of a market. `ticker.list()`: of every market, one hash read whole. Both are answered from memory for a second (section 6.3).
 - `trade.query(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
 - The ticker moves without trades (section 4.6): a client that shows it asks again every few seconds, or the WebSocket service polls the tickers once a second and pushes those that changed.
 
 ### 6.3 Caching
 
-*Not yet.*
+**The tickers** are kept for `ticker_cache` (1 s): everybody asks for the same, and the writer makes them anew once a second. Each worker thread has all of them, read whole by the first query that finds them older. The queries that come while they are read wait for that one answer, so Redis is asked once by each thread in a second, however many ask.
 
-A closed bar never changes. A reader caches the closed bars it reads, and only the last bar of a query comes from Redis each time. The reply to a query whose range is closed can be cached by HTTP and a CDN.
+*Not yet:* a closed bar never changes. A reader could keep the closed bars it reads, so that only the last bar of a query comes from Redis; and the reply to a query whose range is closed can be cached by HTTP and a CDN.
 
 ---
 

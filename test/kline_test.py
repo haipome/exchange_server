@@ -30,6 +30,7 @@ from history_test import Program, wait_for
 from me_client import ASK, BID
 
 REDIS_PORT, READER_PORT = 17379, 17516
+TICKER_CACHE = 0.3
 ERR_ARGUMENT, ERR_UNAVAILABLE = 1, 3
 DAY = 86400
 STORED = {"1m": (60, 7 * DAY), "15m": (900, 90 * DAY), "1h": (3600, 366 * DAY), "1d": (DAY, 10 ** 10)}
@@ -250,6 +251,26 @@ def test_errors(h):
     check(h.call("ticker.query", 77) == (0, None), "its ticker")
 
 
+def test_ticker_cache(h, server):
+    """the tickers are read once in a while, not for each query, and what is new is there after TICKER_CACHE"""
+    def reads():
+        return server.client.info("commandstats").get("cmdstat_hgetall", {"calls": 0})["calls"]
+    h.call("ticker.list")
+    before, start, queries = reads(), time.time(), 0
+    while time.time() - start < 4 * TICKER_CACHE:
+        check(h.call("ticker.query", 9001)[1]["market_id"] == 9001 and len(h.call("ticker.list")[1]) == 5, "from the cache")
+        queries += 2
+    # each of the 2 threads reads them once in TICKER_CACHE at most
+    count = reads() - before
+    check(queries > 200 and 2 <= count <= 12, f"{queries} queries: {count} reads in {time.time() - start:.1f} s")
+    server.client.hset("k:tickers", 9100, '{"market_id":9100}')
+    time.sleep(TICKER_CACHE + 0.05)
+    check(h.call("ticker.query", 9100) == (0, {"market_id": 9100}) and len(h.call("ticker.list")[1]) == 6, "a new ticker")
+    server.client.hdel("k:tickers", 9100)
+    time.sleep(TICKER_CACHE + 0.05)
+    check(h.call("ticker.query", 9100) == (0, None) and len(h.call("ticker.list")[1]) == 5, "a ticker that is gone")
+
+
 def test_engine(h, A, M):
     """a trade of the engine"""
     btc = M["BTCUSDT"]
@@ -262,7 +283,7 @@ def test_engine(h, A, M):
     wait_for("two trades", lambda: len(h.call("trade.query", btc, 10)[1]["trades"]) == 2)
     bar = h.call("kline.query", btc, "1M", 0, 1)[1]["bars"][-1]
     check([D(x) for x in bar[1:7]] == [20000, 20100, 20000, 20100, D("0.75"), 15050] and bar[7] == 2, f"the month: {bar}")
-    ticker = h.call("ticker.query", btc)[1]
+    ticker = wait_for("its ticker", lambda: h.call("ticker.query", btc)[1])
     check(D(ticker["last"]) == 20100 and D(ticker["change"]) == D("0.005") and D(ticker["value"]) == 15050, f"ticker: {ticker}")
     tickers = h.call("ticker.list")[1]
     check(ticker in tickers and len(tickers) == 6, f"{len(tickers)} tickers")
@@ -329,6 +350,7 @@ def main():
     def reader_cfg(cfg):
         cfg["redis"]["port"] = REDIS_PORT
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{READER_PORT}"
+        cfg["ticker_cache"] = TICKER_CACHE
     writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
     server = access = None
     try:
@@ -347,6 +369,7 @@ def main():
         make_history(trades, markets, rnd)
         compare(h, markets, rnd, 12)
         test_errors(h)
+        test_ticker_cache(h, server)
         test_engine(h, A, M)
         # stopped in good order and started again: it goes on from Redis
         writer.stop()
@@ -361,6 +384,7 @@ def main():
         check(writer.proc.wait(30) == 1 and "not a trade of the engine" in writer.log_text(), "a bad message")
         server.proc.kill()
         server.proc.wait()
+        time.sleep(TICKER_CACHE)
         check(h.call("ticker.list")[0] == ERR_UNAVAILABLE, "Redis is away")
         reader.stop()
         access.stop()

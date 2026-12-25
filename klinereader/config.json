@@ -17,5 +17,6 @@
         "pool_size": 2,
         "max_pending": 10000,
         "timeout": 2
-    }
+    },
+    "ticker_cache": 1
 }

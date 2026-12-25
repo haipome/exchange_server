@@ -16,6 +16,7 @@
 # include "kr_bars.h"
 # include "kr_config.h"
 # include "kr_server.h"
+# include "kr_ticker.h"
 # include "ut_define.h"
 
 /* bars of a query at most */
@@ -145,34 +146,38 @@ static int put_trades(json_writer *json, const redisReply *exec)
     return 0;
 }
 
-/* a ticker as it is, null if there is none */
-static int put_ticker(json_writer *json, const redisReply *answer)
+/* a ticker as it is, null if there is none. This and the next are from what
+ * kr_ticker.c keeps */
+static int put_ticker(json_writer *json, uint32_t market_id)
 {
-    if (answer->type == REDIS_REPLY_STRING)
-        json_put_raw(json, answer->str, answer->len);
+    const char *text = ticker_of(market_id);
+    if (text != NULL)
+        json_put_raw(json, text, strlen(text));
     else
         json_put_null(json);
     return 0;
 }
 
-static int put_tickers(json_writer *json, const redisReply *answer)
+static int put_tickers(json_writer *json)
 {
-    json_begin_arr(json);
-    for (size_t i = 0; i < answer->elements; i++)
-        json_put_raw(json, answer->element[i]->str, answer->element[i]->len);
-    json_end_arr(json);
+    size_t size;
+    const char *text = ticker_all(&size);
+    if (text == NULL)
+        return -1;
+    json_put_raw(json, text, size);
     return 0;
 }
 
+/* answer: that of Redis, NULL for tickers */
 static int put_result(json_writer *json, const pending_query *pending, const redisReply *answer)
 {
     switch (pending->command) {
     case CMD_KLINE_QUERY:
         return put_bars(json, pending, answer);
     case CMD_TICKER_QUERY:
-        return put_ticker(json, answer);
+        return put_ticker(json, pending->market_id);
     case CMD_TICKER_LIST:
-        return put_tickers(json, answer);
+        return put_tickers(json);
     case CMD_TRADE_QUERY:
         return put_trades(json, answer);
     default:
@@ -371,15 +376,34 @@ static int send_trades(pending_query *pending)
     return as_redis_batch_send(pool, batch, on_answer, pending);
 }
 
+static void on_tickers_there(int code, void *privdata)
+{
+    pending_query *pending = privdata;
+    if (code == 0)
+        reply_result(pending, NULL);
+    else if (code > 0)
+        reply_error(pending, code);
+    free(pending);
+}
+
+static int send_tickers(pending_query *pending)
+{
+    int ret = ticker_refresh(on_tickers_there, pending);
+    if (ret == 1) {
+        on_tickers_there(0, pending);
+        return 0;
+    }
+    return ret;
+}
+
 static int send_query(pending_query *pending)
 {
     switch (pending->command) {
     case CMD_KLINE_QUERY:
         return send_bars(pending);
     case CMD_TICKER_QUERY:
-        return as_redis_command(pool, on_answer, pending, "HGET %s %u", KLINE_TICKERS_KEY, pending->market_id);
     case CMD_TICKER_LIST:
-        return as_redis_command(pool, on_answer, pending, "HVALS %s", KLINE_TICKERS_KEY);
+        return send_tickers(pending);
     case CMD_TRADE_QUERY:
         return send_trades(pending);
     default:
@@ -457,6 +481,7 @@ static int on_thread_start(rpc_svr *server, uint32_t index)
         log_error("worker %u can't be started: no pool of Redis", index);
         return -1;
     }
+    ticker_thread_start(pool);
     json_writer_init(&reply_json, 0);
     log_info("worker %u started", index);
     return 0;
@@ -467,6 +492,7 @@ static void on_thread_stop(rpc_svr *server, uint32_t index)
     if (pool == NULL)
         return;
     as_redis_release(pool);
+    ticker_thread_stop();
     json_writer_clear(&reply_json);
 }
 

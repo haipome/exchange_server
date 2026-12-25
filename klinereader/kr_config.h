@@ -14,6 +14,7 @@ typedef struct kr_settings {
     int          log_levels;        /* NW_LOG_FATAL | ...: nw_log keeps them apart, see ut_config.h */
     rpc_svr_cfg  svr;
     as_redis_cfg redis;             /* of the pool of each thread */
+    double       ticker_cache;      /* seconds that the tickers are kept, before Redis is asked again */
 } kr_settings;
 
 extern kr_settings settings;
