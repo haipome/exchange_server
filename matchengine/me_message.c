@@ -375,7 +375,8 @@ static int on_thread_start(nw_exe *e)
 }
 
 /* the stop, after the last event: the producer is given flush_timeout to
- * write what it holds; what it can't is told as lost (AS_KAFKA_SHUTDOWN) */
+ * write what it holds; what it can't is told as lost: AS_KAFKA_SHUTDOWN, or
+ * AS_KAFKA_UNKNOWN if it was sent and has no answer yet */
 static void on_thread_stop(nw_exe *e)
 {
     if (producer == NULL) {

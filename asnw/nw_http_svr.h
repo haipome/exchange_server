@@ -147,8 +147,9 @@ typedef struct nw_http_svr_cfg {
      * ses->peer_addr. see "behind a load balancer" in nw_svr.h */
     bool proxy_protocol;
     /* seconds an idle connection is kept open. a client that is still taking
-     * a response is not idle, unless it takes nothing of it for that long.
-     * 0 for the default, 60 */
+     * a response is not idle, unless it takes nothing of it for that long,
+     * and one that is sending a request has request_timeout for it, which may
+     * be longer. 0 for the default, 60 */
     double keep_alive_timeout;
     /* seconds a client may take to send a whole request, counted from its
      * first byte; 408 is sent after that. 0 for the default, 10 */
@@ -281,7 +282,7 @@ int nw_http_reply(nw_ses *ses, nw_http_response *rsp);
  * with threads, for a connection of another thread: the response is copied
  * and queued; 0 then means queued (if the connection is gone or has no
  * request waiting when its thread gets to it, the response is dropped),
- * -1 that it could not be */
+ * -1 that it could not be, or that a header holds a line break */
 int nw_http_reply_id(nw_http_svr *svr, uint64_t id, nw_http_response *rsp);
 
 /* shortcut for a response that is only a status and a body. content_type
