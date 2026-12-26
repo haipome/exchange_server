@@ -28,6 +28,7 @@
 # include "ut_define.h"
 # include "ut_dict.h"
 # include "ut_json.h"
+# include "ut_jsonrpc.h"
 
 /* a method of JSON-RPC, and where it goes */
 typedef struct method_t {
@@ -156,33 +157,11 @@ static void reply_json(uint64_t ses_id, const void *body, size_t size)
         log_debug("reply to connection %"PRIu64" not sent: the client is gone", ses_id);
 }
 
-static const char *error_text(int code)
-{
-    switch (code) {
-    case ERR_SERVICE_UNAVAILABLE:
-        return "service unavailable";
-    case ERR_METHOD_NOT_FOUND:
-        return "method not found";
-    case ERR_SERVICE_TIMEOUT:
-        return "service timeout";
-    default:
-        return "internal error";
-    }
-}
-
 /* an error of accesshttp itself, in the form of theirs */
 static void reply_error(uint64_t ses_id, uint64_t id, int code)
 {
     json_writer *json = &self->json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    json_add_obj(json, "error");
-    json_add_int(json, "code", code);
-    json_add_str(json, "message", error_text(code));
-    json_end_obj(json);
-    json_add_null(json, "result");
-    json_add_uint(json, "id", id);
-    json_end_obj(json);
+    jsonrpc_put_error(json, code, &id);
     size_t size;
     const char *text = json_writer_data(json, &size);
     if (text == NULL) {

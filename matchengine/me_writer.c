@@ -188,7 +188,7 @@ static void do_asset_update(const me_task *t)
             t->tail_len ? detail : NULL);
     if (ret) {
         log_debug("asset.update: user %u, %s %s, %s %"PRIu64" refused: %s", t->user_id, t->asset->name,
-                dec_str(t->funds.amount, false), t->funds.business, t->funds.business_id, reply_error_text(ret));
+                dec_str(t->funds.amount, false), t->funds.business, t->funds.business_id, jsonrpc_error_text(ret));
         reply_error(t, ret);
     } else {
         log_debug("asset.update: user %u, %s %s, %s %"PRIu64, t->user_id, t->asset->name,
@@ -201,7 +201,7 @@ static void do_asset_update(const me_task *t)
 static void log_order_result(const char *what, const me_task *t, int ret, const order_t *result)
 {
     if (ret) {
-        log_debug("%s: user %u, market %s refused: %s", what, t->user_id, t->market->name, reply_error_text(ret));
+        log_debug("%s: user %u, market %s refused: %s", what, t->user_id, t->market->name, jsonrpc_error_text(ret));
         return;
     }
     log_trace("%s: user %u, market %s, order %"PRIu64", side %u, price %s, amount %s, left %s, filled %s",
@@ -249,7 +249,7 @@ static void do_cancel(const me_task *t)
     market_unlock(t->market);
     if (ret)
         log_debug("cancel: user %u, market %s, order %"PRIu64" refused: %s", t->user_id, t->market->name,
-                t->order.order_id, reply_error_text(ret));
+                t->order.order_id, jsonrpc_error_text(ret));
     else
         log_order_result("cancel", t, ret, &result);
     reply_order_result(t, ret, &result);
@@ -257,7 +257,7 @@ static void do_cancel(const me_task *t)
 
 static void do_request(const me_task *task)
 {
-    switch (task->command) {
+    switch (task->request.command) {
     case CMD_ASSET_UPDATE:
         do_asset_update(task);
         break;

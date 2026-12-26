@@ -9,7 +9,6 @@
  * thread from the first byte to the reply, with no lock.
  */
 
-# include <inttypes.h>
 # include <stdlib.h>
 # include <string.h>
 
@@ -18,6 +17,7 @@
 # include "kr_server.h"
 # include "kr_ticker.h"
 # include "ut_define.h"
+# include "ut_jsonrpc.h"
 
 /* bars of a query at most */
 # define BARS_MAX           1000
@@ -29,13 +29,10 @@
 
 /* a query that waits for Redis */
 typedef struct pending_query {
-    uint64_t    ses_id;             /* the connection to answer on */
-    uint32_t    command;
-    uint32_t    sequence;
-    uint64_t    req_id;
-    uint32_t    market_id;
-    uint32_t    limit;
-    bar_range   range;              /* of CMD_KLINE_QUERY */
+    jsonrpc_request request;
+    uint32_t        market_id;
+    uint32_t        limit;
+    bar_range       range;          /* of CMD_KLINE_QUERY */
 } pending_query;
 
 /* made by the main thread before a request can come, then only read */
@@ -49,57 +46,9 @@ static __thread json_writer    reply_json;
  * The worker threads: the replies.
  */
 
-static const char *error_text(int code)
-{
-    switch (code) {
-    case ERR_INVALID_ARGUMENT:
-        return "invalid argument";
-    case ERR_SERVICE_UNAVAILABLE:
-        return "service unavailable";
-    case ERR_METHOD_NOT_FOUND:
-        return "method not found";
-    case ERR_SERVICE_TIMEOUT:
-        return "service timeout";
-    default:
-        return "internal error";
-    }
-}
-
-static void send_reply(const pending_query *pending, int code, const char *body, size_t size)
-{
-    rpc_pkg pkg;
-    memset(&pkg, 0, sizeof(pkg));
-    pkg.command = pending->command;
-    pkg.pkg_type = RPC_PKG_TYPE_REPLY;
-    pkg.sequence = pending->sequence;
-    pkg.req_id = pending->req_id;
-    pkg.result = (uint32_t)code;
-    pkg.body = (void *)body;
-    pkg.body_size = (uint32_t)size;
-    if (rpc_svr_send(svr, pending->ses_id, &pkg) < 0)
-        log_debug("reply to connection %"PRIu64" not sent: the client is gone", pending->ses_id);
-}
-
 static void reply_error(const pending_query *pending, int code)
 {
-    json_writer *json = &reply_json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    json_add_obj(json, "error");
-    json_add_int(json, "code", code);
-    json_add_str(json, "message", error_text(code));
-    json_end_obj(json);
-    json_add_null(json, "result");
-    json_add_uint(json, "id", pending->req_id);
-    json_end_obj(json);
-    size_t size;
-    const char *body = json_writer_data(json, &size);
-    if (body == NULL) {
-        /* the client waits for its own timeout */
-        log_error("no memory for the reply of an error");
-        return;
-    }
-    send_reply(pending, code, body, size);
+    jsonrpc_reply_error(svr, &pending->request, code, &reply_json);
 }
 
 /*
@@ -175,7 +124,7 @@ static int put_tickers(json_writer *json)
 /* answer: that of Redis, NULL for tickers */
 static int put_result(json_writer *json, const pending_query *pending, const redisReply *answer)
 {
-    switch (pending->command) {
+    switch (pending->request.command) {
     case CMD_KLINE_QUERY:
         return put_bars(json, pending, answer);
     case CMD_TICKER_QUERY:
@@ -192,23 +141,14 @@ static int put_result(json_writer *json, const pending_query *pending, const red
 static void reply_result(const pending_query *pending, const redisReply *answer)
 {
     json_writer *json = &reply_json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    json_add_null(json, "error");
-    json_put_key(json, "result");
-    int ret = put_result(json, pending, answer);
-    json_add_uint(json, "id", pending->req_id);
-    json_end_obj(json);
-    size_t size;
-    const char *body = NULL;
-    if (ret == 0)
-        body = json_writer_data(json, &size);
-    if (body == NULL) {
-        log_error("command %u, market %u: the reply can't be made", pending->command, pending->market_id);
+    jsonrpc_begin_result(json);
+    if (put_result(json, pending, answer) < 0) {
+        log_error("command %u, market %u: the reply can't be made", pending->request.command, pending->market_id);
         reply_error(pending, ERR_INTERNAL);
         return;
     }
-    send_reply(pending, 0, body, size);
+    jsonrpc_end_result(json, pending->request.req_id);
+    jsonrpc_reply_result(svr, &pending->request, json);
 }
 
 /*
@@ -216,31 +156,10 @@ static void reply_result(const pending_query *pending, const redisReply *answer)
  * the error.
  */
 
-static int get_uint32(const json_val *params, size_t i, uint32_t *out)
-{
-    uint64_t v;
-    if (json_arr_get_uint(params, i, &v) < 0 || v > UINT32_MAX)
-        return -1;
-    *out = (uint32_t)v;
-    return 0;
-}
-
-static int get_name(const json_val *params, size_t i, char *out, size_t size)
-{
-    const char *s;
-    if (json_arr_get_str(params, i, &s) < 0)
-        return -1;
-    size_t len = json_get_len(json_arr_get(params, i));
-    if (len >= size || strlen(s) != len)
-        return -1;
-    memcpy(out, s, len + 1);
-    return 0;
-}
-
 static int check_market(const json_val *params, pending_query *query)
 {
     /* market_id */
-    if (get_uint32(params, 0, &query->market_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &query->market_id) < 0)
         return ERR_INVALID_ARGUMENT;
     return 0;
 }
@@ -253,7 +172,7 @@ static int check_bars(const json_val *params, pending_query *query)
         return code;
     /* interval: "1s" ... "1M" */
     char name[8];
-    if (get_name(params, 1, name, sizeof(name)) < 0)
+    if (jsonrpc_get_name(params, 1, name, sizeof(name)) < 0)
         return ERR_INVALID_ARGUMENT;
     const interval_t *interval = interval_find(name);
     if (interval == NULL)
@@ -266,7 +185,7 @@ static int check_bars(const json_val *params, pending_query *query)
         return ERR_INVALID_ARGUMENT;
     /* limit: 1 to BARS_MAX */
     uint32_t limit;
-    if (get_uint32(params, 3, &limit) < 0)
+    if (jsonrpc_get_uint32(params, 3, &limit) < 0)
         return ERR_INVALID_ARGUMENT;
     if (limit < 1 || limit > BARS_MAX)
         return ERR_INVALID_ARGUMENT;
@@ -292,7 +211,7 @@ static int check_trades(const json_val *params, pending_query *query)
     if (code != 0)
         return code;
     /* limit: 1 to trades_max */
-    if (get_uint32(params, 1, &query->limit) < 0)
+    if (jsonrpc_get_uint32(params, 1, &query->limit) < 0)
         return ERR_INVALID_ARGUMENT;
     if (query->limit < 1 || query->limit > settings.trades_max)
         return ERR_INVALID_ARGUMENT;
@@ -301,7 +220,7 @@ static int check_trades(const json_val *params, pending_query *query)
 
 static int check_params(const json_val *params, pending_query *query)
 {
-    switch (query->command) {
+    switch (query->request.command) {
     case CMD_KLINE_QUERY:
         return check_bars(params, query);
     case CMD_TICKER_QUERY:
@@ -402,7 +321,7 @@ static int send_tickers(pending_query *pending)
 
 static int send_query(pending_query *pending)
 {
-    switch (pending->command) {
+    switch (pending->request.command) {
     case CMD_KLINE_QUERY:
         return send_bars(pending);
     case CMD_TICKER_QUERY:
@@ -416,12 +335,12 @@ static int send_query(pending_query *pending)
 }
 
 /* 0, or the code of the error to answer with */
-static int start_query(const pending_query *request)
+static int start_query(const pending_query *checked)
 {
     pending_query *pending = malloc(sizeof(pending_query));
     if (pending == NULL)
         return ERR_INTERNAL;
-    *pending = *request;
+    *pending = *checked;
     if (send_query(pending) < 0) {
         /* Redis is away, or too many queries wait for it */
         free(pending);
@@ -434,22 +353,19 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
     if (pkg->pkg_type != RPC_PKG_TYPE_REQUEST)
         return;
-    pending_query request;
-    memset(&request, 0, sizeof(request));
-    request.ses_id = ses->id;
-    request.command = pkg->command;
-    request.sequence = pkg->sequence;
-    request.req_id = pkg->req_id;
+    pending_query pending;
+    memset(&pending, 0, sizeof(pending));
+    jsonrpc_set_request(&pending.request, ses, pkg);
 
     json_val *params = json_parse(pkg->body, pkg->body_size, 0, NULL);
     int code = ERR_INVALID_ARGUMENT;
     if (json_is_arr(params))
-        code = check_params(params, &request);
+        code = check_params(params, &pending);
     json_free(params);
     if (code == 0)
-        code = start_query(&request);
+        code = start_query(&pending);
     if (code != 0)
-        reply_error(&request, code);
+        reply_error(&pending, code);
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)

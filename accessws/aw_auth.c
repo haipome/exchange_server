@@ -92,7 +92,7 @@ static void on_answer(nw_http_clt_reply *reply, void *privdata)
         client->user_id = user_id;
         log_debug("auth: %s is user %u", nw_sock_human_addr(&client->ses->peer_addr), user_id);
     }
-    client_reply(client, &request->id, code, "success");
+    client_reply(client, request->id, code, "success");
     free(request);
 }
 

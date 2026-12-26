@@ -31,6 +31,7 @@
 # include "aw_topic.h"
 # include "nw_timer.h"
 # include "ut_define.h"
+# include "ut_jsonrpc.h"
 
 /* seconds before what did not come to every worker is posted again */
 # define REPOST_INTERVAL    0.5
@@ -166,93 +167,63 @@ static void leave_topic(client_t *client, int index)
  * The worker threads: the requests of a client.
  */
 
-static const char *error_text(int code)
+static void send_reply(client_t *client)
 {
-    switch (code) {
-    case ERR_INVALID_ARGUMENT:
-        return "invalid argument";
-    case ERR_SERVICE_UNAVAILABLE:
-        return "service unavailable";
-    case ERR_METHOD_NOT_FOUND:
-        return "method not found";
-    case ERR_SERVICE_TIMEOUT:
-        return "service timeout";
-    case ERR_AUTH_REQUIRED:
-        return "authentication required";
-    case ERR_AUTH_FAILED:
-        return "authentication failed";
-    case ERR_SERVICE_BUSY:
-        return "service busy";
-    case ERR_TOO_MANY:
-        return "too many subscriptions";
-    default:
-        return "internal error";
-    }
-}
-
-void client_reply(client_t *client, const uint64_t *id, int code, const char *result)
-{
-    json_writer *json = &reply_json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    if (code == 0) {
-        json_add_null(json, "error");
-        json_add_str(json, "result", result);
-    } else {
-        json_add_obj(json, "error");
-        json_add_int(json, "code", code);
-        json_add_str(json, "message", error_text(code));
-        json_end_obj(json);
-        json_add_null(json, "result");
-    }
-    if (id != NULL)
-        json_add_uint(json, "id", *id);
-    else
-        json_add_null(json, "id");
-    json_end_obj(json);
-    const char *text = json_writer_data(json, NULL);
+    const char *text = json_writer_data(&reply_json, NULL);
     if (text != NULL)
         nw_ws_send_text(client->ses, text);
+}
+
+void client_reply_error(client_t *client, const uint64_t *id, int code)
+{
+    jsonrpc_put_error(&reply_json, code, id);
+    send_reply(client);
+}
+
+void client_reply(client_t *client, uint64_t id, int code, const char *result)
+{
+    if (code != 0) {
+        client_reply_error(client, &id, code);
+        return;
+    }
+    jsonrpc_begin_result(&reply_json);
+    json_put_str(&reply_json, result);
+    jsonrpc_end_result(&reply_json, id);
+    send_reply(client);
 }
 
 /* the time here, in seconds since the epoch with decimals */
 static void reply_time(client_t *client, uint64_t id)
 {
-    json_writer *json = &reply_json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    json_add_null(json, "error");
-    json_add_real(json, "result", nw_loop_now());
-    json_add_uint(json, "id", id);
-    json_end_obj(json);
-    const char *text = json_writer_data(json, NULL);
-    if (text != NULL)
-        nw_ws_send_text(client->ses, text);
+    jsonrpc_begin_result(&reply_json);
+    json_put_real(&reply_json, nw_loop_now());
+    jsonrpc_end_result(&reply_json, id);
+    send_reply(client);
 }
 
 /* market_id, levels, step */
 static uint32_t read_depth_topic(const json_val *params)
 {
     /* market_id: one of the engine */
-    uint64_t market_id;
-    if (json_arr_get_uint(params, 0, &market_id) < 0 || market_id > UINT32_MAX)
+    uint32_t market_id;
+    if (jsonrpc_get_uint32(params, 0, &market_id) < 0)
         return TOPIC_NONE;
     /* levels: one of settings.depth_levels */
-    uint64_t levels;
-    if (json_arr_get_uint(params, 1, &levels) < 0 || levels > UINT32_MAX)
+    uint32_t levels;
+    if (jsonrpc_get_uint32(params, 1, &levels) < 0)
         return TOPIC_NONE;
     /* step: "0", or one of the depth_steps of the market */
     const char *step;
     if (json_arr_get_str(params, 2, &step) < 0)
         return TOPIC_NONE;
-    return topic_find_depth((uint32_t)market_id, (uint32_t)levels, step);
+    return topic_find_depth(market_id, levels, step);
 }
 
 /* the topic of the market that is item i of the params */
 static uint32_t read_market_topic(topic_kind kind, const json_val *params, uint32_t i)
 {
-    uint64_t market_id;
-    if (json_arr_get_uint(params, i, &market_id) < 0 || market_id > UINT32_MAX)
+    uint32_t market_id;
+    if (jsonrpc_get_uint32(params, i, &market_id) < 0)
         return TOPIC_NONE;
     const market_topics *market = topic_find_market((uint32_t)market_id);
     if (market == NULL)
@@ -327,7 +298,7 @@ static void do_subscribe(client_t *client, uint64_t id, topic_kind kind, const j
     uint32_t count = count_topics(kind, params);
     for (uint32_t i = 0; code == 0 && i < count; i++)
         code = enter_topic(client, read_topic(kind, params, i));
-    client_reply(client, &id, code, "success");
+    client_reply(client, id, code, "success");
     for (uint32_t i = 0; code == 0 && i < count; i++) {
         const topic_slot *slot = &slots[read_topic(kind, params, i)];
         if (slot->full != NULL && !is_repeated(kind, params, i))
@@ -345,7 +316,7 @@ static void do_unsubscribe(client_t *client, uint64_t id, topic_kind kind, const
         if (index >= 0)
             leave_topic(client, index);
     }
-    client_reply(client, &id, code, "success");
+    client_reply(client, id, code, "success");
 }
 
 /* a channel of the user of the connection: nothing comes at once, as the
@@ -355,13 +326,13 @@ static void do_private_subscribe(client_t *client, uint64_t id, private_channel 
     int code = ERR_AUTH_REQUIRED;
     if (client->user_id != 0)
         code = private_enter(client, channel);
-    client_reply(client, &id, code, "success");
+    client_reply(client, id, code, "success");
 }
 
 static void do_private_unsubscribe(client_t *client, uint64_t id, private_channel channel)
 {
     private_leave(client, channel);
-    client_reply(client, &id, 0, "success");
+    client_reply(client, id, 0, "success");
 }
 
 /* params: the token */
@@ -373,13 +344,13 @@ static void do_auth(client_t *client, uint64_t id, const json_val *params)
         code = auth_start(client, id, token);
     /* else the reply comes with the answer of the web site */
     if (code != 0)
-        client_reply(client, &id, code, NULL);
+        client_reply_error(client, &id, code);
 }
 
 static void on_request(client_t *client, uint64_t id, const char *method, const json_val *params)
 {
     if (strcmp(method, "server.ping") == 0)
-        client_reply(client, &id, 0, "pong");
+        client_reply(client, id, 0, "pong");
     else if (strcmp(method, "server.time") == 0)
         reply_time(client, id);
     else if (strcmp(method, "server.auth") == 0)
@@ -409,7 +380,7 @@ static void on_request(client_t *client, uint64_t id, const char *method, const 
     else if (strcmp(method, "trade.unsubscribe_user") == 0)
         do_private_unsubscribe(client, id, PRIVATE_TRADE);
     else
-        client_reply(client, &id, ERR_METHOD_NOT_FOUND, NULL);
+        client_reply_error(client, &id, ERR_METHOD_NOT_FOUND);
 }
 
 static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
@@ -430,9 +401,9 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
     const char *method = json_get_str(json_obj_get(root, "method"));
     const json_val *params = json_obj_get(root, "params");
     if (json_obj_get_uint(root, "id", &id) < 0)
-        client_reply(client, NULL, ERR_INVALID_ARGUMENT, NULL);
+        client_reply_error(client, NULL, ERR_INVALID_ARGUMENT);
     else if (method == NULL || !json_is_arr(params))
-        client_reply(client, &id, ERR_INVALID_ARGUMENT, NULL);
+        client_reply_error(client, &id, ERR_INVALID_ARGUMENT);
     else
         on_request(client, id, method, params);
     json_free(root);

@@ -65,7 +65,7 @@ Before each parameter, a one-line comment says what it is and what its limits ar
 
 ```c
 /* side: 1 ask, 2 bid */
-if (get_uint32(params, 2, &task->put.side) < 0)
+if (jsonrpc_get_uint32(params, 2, &task->put.side) < 0)
     return ERR_INVALID_ARGUMENT;
 if (task->put.side != MARKET_ORDER_SIDE_ASK && task->put.side != MARKET_ORDER_SIDE_BID)
     return ERR_INVALID_ARGUMENT;
@@ -107,6 +107,7 @@ When a file has code that runs on several threads, make it plain which thread ru
 
 - Code comments are in English. Documents (`doc/`, README) are in English too.
 - What programs have to agree on is in `utils/ut_define.h`, not in configs: command numbers, error codes, the topics of Kafka.
+- The form of a reply, the messages of the error codes, and the readers of parameters that more than one service needs are in `utils/ut_jsonrpc`. A new error code gets its message there.
 - Times come from the loop of the thread: `nw_loop_now()` for the time of an event (an order, a trade, a record), `nw_loop_monotonic()` for intervals and timeouts. Inside `nw_loop_run` both are the time of the current turn of the loop, read once a turn. So to measure how long something takes within one callback (a write to the disk, a fork), read the clock itself (`current_timestamp()`): the loop time does not move during the callback.
 - Config files (`*.json`) have one field per line, indented by 4 spaces.
 - Commit messages are in English and say clearly what changed and why.

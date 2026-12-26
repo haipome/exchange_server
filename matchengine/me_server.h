@@ -12,6 +12,7 @@
 
 # include "ut_rpc_svr.h"
 # include "ut_json.h"
+# include "ut_jsonrpc.h"
 # include "me_market.h"
 # include "me_order.h"
 
@@ -100,18 +101,13 @@ typedef struct task_status {
  * then the parameters of its kind.
  */
 typedef struct me_task {
-    uint32_t       type;            /* TASK_ */
-    uint32_t       command;         /* CMD_ of a request */
-
-    /* where the reply goes */
-    uint64_t       ses_id;
-    uint32_t       sequence;
-    uint64_t       req_id;
+    uint32_t        type;           /* TASK_ */
+    jsonrpc_request request;        /* its command, and where the reply goes */
 
     /* who and what, for the requests that have them */
-    uint32_t       user_id;
-    market_t      *market;
-    const asset_t *asset;
+    uint32_t        user_id;
+    market_t       *market;
+    const asset_t  *asset;
 
     union {
         task_funds   funds;
@@ -125,8 +121,8 @@ typedef struct me_task {
         task_status  status;
     };
 
-    uint32_t       tail_len;
-    char           tail[];          /* asset.update: detail; asset.query: asset ids */
+    uint32_t        tail_len;
+    char            tail[];         /* asset.update: detail; asset.query: asset ids */
 } me_task;
 
 # define ME_TASK_TAIL_MAX 4096
@@ -160,8 +156,6 @@ void reply_release_failed(const void *data, size_t size);
  * binlog holds the request (writer_defer).
  */
 void reply_error(const me_task *task, int code);
-/* the message of an error code, as a reply has it; for logs too */
-const char *reply_error_text(int code);
 json_writer *reply_begin(void);
 void reply_end(const me_task *task, json_writer *w);
 /* the JSON writer of reply_begin freed: called by a thread that replied,

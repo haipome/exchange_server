@@ -13,7 +13,7 @@ INCS   := -I.. -I. -I../../asnw $(shell pkg-config --cflags libmariadb 2>/dev/nu
 LIBS   := ../libutils.a ../../asnw/libasnw.a -lev -lpthread -lm
 
 TESTS  := test_dec_unit test_dec test_dec_plain test_dec_str test_dec_str_tsan test_dec128 \
-          gen_dec128 gen_dec128_plain test_config test_dict test_list \
+          gen_dec128 gen_dec128_plain test_config test_dict test_jsonrpc test_list \
           test_misc test_pack test_rwlock test_rwlock_tsan test_skiplist
 
 .PHONY: test bench clean
@@ -30,6 +30,7 @@ test: $(TESTS)
 	./gen_dec128_plain 300000 | python3 -I check_dec128.py
 	./test_config
 	./test_dict
+	./test_jsonrpc
 	./test_list
 	./test_misc
 	./test_pack

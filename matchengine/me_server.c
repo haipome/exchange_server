@@ -27,19 +27,11 @@
 enum { HUB_ERROR = 1, HUB_SUCCESS, HUB_ORDER };
 
 typedef struct hub_reply {
-    uint32_t kind;
-    uint32_t command;
-    uint32_t sequence;
-    int32_t  code;
-    uint64_t req_id;
-    order_t  order;
+    uint32_t        kind;
+    int32_t         code;
+    jsonrpc_request request;
+    order_t         order;          /* of HUB_ORDER: the others end before it */
 } hub_reply;
-
-/* a reply of a writer while it waits for the binlog (me_writer.h) */
-typedef struct deferred_reply {
-    uint64_t  ses_id;
-    hub_reply reply;
-} deferred_reply;
 
 static rpc_svr *svr;
 static bool     stopping;
@@ -63,32 +55,12 @@ static __thread bool        tl_reply_ready;
  * Replies.
  */
 
-const char *reply_error_text(int code)
-{
-    switch (code) {
-    case ERR_INVALID_ARGUMENT:      return "invalid argument";
-    case ERR_INTERNAL:              return "internal error";
-    case ERR_SERVICE_UNAVAILABLE:   return "service unavailable";
-    case ERR_METHOD_NOT_FOUND:      return "method not found";
-    case ERR_SERVICE_BUSY:          return "service busy";
-    case ERR_BALANCE_NOT_ENOUGH:    return "balance not enough";
-    case ERR_AMOUNT_TOO_SMALL:      return "amount too small";
-    case ERR_ORDER_NOT_FOUND:       return "order not found";
-    case ERR_USER_NOT_MATCH:        return "user not match";
-    case ERR_REPEAT_UPDATE:         return "repeat update";
-    case ERR_MARKET_SUSPENDED:      return "market suspended";
-    case ERR_NO_LIQUIDITY:          return "no liquidity";
-    default:                        return "error";
-    }
-}
-
 static json_writer *thread_json(void)
 {
     if (!tl_reply_ready) {
         json_writer_init(&tl_reply, 0);
         tl_reply_ready = true;
     }
-    json_writer_reset(&tl_reply);
     return &tl_reply;
 }
 
@@ -100,116 +72,54 @@ void reply_thread_fini(void)
     tl_reply_ready = false;
 }
 
-static void send_body(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code,
-        const char *body, size_t size)
-{
-    rpc_pkg pkg;
-    memset(&pkg, 0, sizeof(pkg));
-    pkg.command = command;
-    pkg.pkg_type = RPC_PKG_TYPE_REPLY;
-    pkg.result = (uint32_t)code;
-    pkg.sequence = sequence;
-    pkg.req_id = req_id;
-    pkg.body = (void *)body;
-    pkg.body_size = (uint32_t)size;
-    if (rpc_svr_send(svr, ses_id, &pkg) < 0)
-        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", ses_id);
-}
-
-static void send_json(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code, json_writer *w)
-{
-    size_t len;
-    const char *text = json_writer_data(w, &len);
-    if (text == NULL) {
-        log_error("reply of command %u can't be written: %d", command, json_writer_error(w));
-        return;
-    }
-    send_body(ses_id, command, sequence, req_id, code, text, len);
-}
-
-static void error_to(uint64_t ses_id, uint32_t command, uint32_t sequence, uint64_t req_id, int code)
-{
-    json_writer *w = thread_json();
-    json_begin_obj(w);
-    json_add_obj(w, "error");
-    json_add_int(w, "code", code);
-    json_add_str(w, "message", reply_error_text(code));
-    json_end_obj(w);
-    json_add_null(w, "result");
-    json_add_uint(w, "id", req_id);
-    json_end_obj(w);
-    send_json(ses_id, command, sequence, req_id, code, w);
-}
-
 /* the values of a reply to the IO thread of its connection */
-static void post_reply(uint64_t ses_id, const hub_reply *r, size_t size)
+static void post_reply(const hub_reply *reply, size_t size)
 {
-    if (rpc_hub_send(svr, ses_id, r, size) < 0)
-        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", ses_id);
+    if (rpc_hub_send(svr, reply->request.ses_id, reply, size) < 0)
+        log_debug("reply to connection %"PRIu64" not sent: gone or its queue is full", reply->request.ses_id);
 }
 
 /* a reply of the values: from a writer once the binlog holds the request
  * (writer_defer), from any other thread at once */
 static void send_reply_values(const me_task *task, uint32_t kind, int code, const order_t *order)
 {
-    deferred_reply deferred;
-    hub_reply *values = &deferred.reply;
+    hub_reply reply;
     size_t size = offsetof(hub_reply, order);
-    deferred.ses_id = task->ses_id;
-    values->kind = kind;
-    values->command = task->command;
-    values->sequence = task->sequence;
-    values->code = code;
-    values->req_id = task->req_id;
+    reply.kind = kind;
+    reply.code = code;
+    reply.request = task->request;
     if (order) {
-        values->order = *order;
+        reply.order = *order;
         size = sizeof(hub_reply);
     }
-    if (writer_defer(WRITER_DEFER_REPLY, &deferred, offsetof(deferred_reply, reply) + size))
+    if (writer_defer(WRITER_DEFER_REPLY, &reply, size))
         return;
-    post_reply(task->ses_id, values, size);
+    post_reply(&reply, size);
 }
 
 void reply_release(const void *data, size_t size)
 {
-    const deferred_reply *d = data;
-    post_reply(d->ses_id, &d->reply, size - offsetof(deferred_reply, reply));
+    post_reply(data, size);
 }
 
 void reply_release_failed(const void *data, size_t size)
 {
-    const deferred_reply *d = data;
-    hub_reply r = d->reply;
-    r.kind = HUB_ERROR;
-    r.code = ERR_SERVICE_UNAVAILABLE;
-    post_reply(d->ses_id, &r, offsetof(hub_reply, order));
+    const hub_reply *kept = data;
+    hub_reply reply;
+    reply.kind = HUB_ERROR;
+    reply.code = ERR_SERVICE_UNAVAILABLE;
+    reply.request = kept->request;
+    post_reply(&reply, offsetof(hub_reply, order));
 }
 
 /* a reply without error: its result written by `result` */
-static void success_to(nw_ses *ses, const hub_reply *reply, void (*result)(json_writer *json, const hub_reply *reply))
+static void send_result(const hub_reply *reply, void (*result)(json_writer *json, const hub_reply *reply))
 {
     json_writer *json = thread_json();
-    json_begin_obj(json);
-    json_add_null(json, "error");
-    json_put_key(json, "result");
+    jsonrpc_begin_result(json);
     result(json, reply);
-    json_add_uint(json, "id", reply->req_id);
-    json_end_obj(json);
-    size_t len;
-    const char *text = json_writer_data(json, &len);
-    if (text == NULL) {
-        log_error("reply of command %u can't be written: %d", reply->command, json_writer_error(json));
-        return;
-    }
-    rpc_pkg pkg;
-    memset(&pkg, 0, sizeof(pkg));
-    pkg.command = reply->command;
-    pkg.pkg_type = RPC_PKG_TYPE_REPLY;
-    pkg.sequence = reply->sequence;
-    pkg.req_id = reply->req_id;
-    pkg.body = (void *)text;
-    pkg.body_size = (uint32_t)len;
-    rpc_send(ses, &pkg);
+    jsonrpc_end_result(json, reply->request.req_id);
+    jsonrpc_reply_result(svr, &reply->request, json);
 }
 
 static void result_success(json_writer *w, const hub_reply *r)
@@ -227,13 +137,13 @@ static void on_hub_send(nw_ses *ses, const void *data, size_t size)
     const hub_reply *r = data;
     switch (r->kind) {
     case HUB_ERROR:
-        error_to(ses->id, r->command, r->sequence, r->req_id, r->code);
+        jsonrpc_reply_error(svr, &r->request, r->code, thread_json());
         break;
     case HUB_SUCCESS:
-        success_to(ses, r, result_success);
+        send_result(r, result_success);
         break;
     case HUB_ORDER:
-        success_to(ses, r, result_order);
+        send_result(r, result_order);
         break;
     default:
         break;
@@ -253,17 +163,14 @@ void reply_order(const me_task *task, const order_t *order)
 json_writer *reply_begin(void)
 {
     json_writer *w = thread_json();
-    json_begin_obj(w);
-    json_add_null(w, "error");
-    json_put_key(w, "result");
+    jsonrpc_begin_result(w);
     return w;
 }
 
 void reply_end(const me_task *task, json_writer *w)
 {
-    json_add_uint(w, "id", task->req_id);
-    json_end_obj(w);
-    send_json(task->ses_id, task->command, task->sequence, task->req_id, 0, w);
+    jsonrpc_end_result(w, task->request.req_id);
+    jsonrpc_reply_result(svr, &task->request, w);
 }
 
 void reply_success(const me_task *task)
@@ -312,32 +219,11 @@ void write_order_detail(json_writer *json, const order_t *order, bool finished)
  * Parameters. Each returns 0, or -1 if the parameter is missing or wrong.
  */
 
-static int get_uint32(const json_val *params, size_t i, uint32_t *out)
-{
-    uint64_t v;
-    if (json_arr_get_uint(params, i, &v) < 0 || v > UINT32_MAX)
-        return -1;
-    *out = (uint32_t)v;
-    return 0;
-}
-
-static int get_name(const json_val *params, size_t i, char *out, size_t size)
-{
-    const char *s;
-    if (json_arr_get_str(params, i, &s) < 0)
-        return -1;
-    size_t len = json_get_len(json_arr_get(params, i));
-    if (len >= size || strlen(s) != len)
-        return -1;
-    memcpy(out, s, len + 1);
-    return 0;
-}
-
 /* a market or an asset, by its id */
 static market_t *get_market(const json_val *params, size_t i)
 {
     uint32_t id;
-    if (get_uint32(params, i, &id) < 0)
+    if (jsonrpc_get_uint32(params, i, &id) < 0)
         return NULL;
     return market_get_id(id);
 }
@@ -345,7 +231,7 @@ static market_t *get_market(const json_val *params, size_t i)
 static const asset_t *get_asset(const json_val *params, size_t i)
 {
     uint32_t id;
-    if (get_uint32(params, i, &id) < 0)
+    if (jsonrpc_get_uint32(params, i, &id) < 0)
         return NULL;
     return asset_get_id(id);
 }
@@ -387,7 +273,7 @@ static int check_asset_update(const json_val *params, me_task *task)
     /* user_id, asset_id, business, business_id, change[, detail] */
 
     /* user_id */
-    if (get_uint32(params, 0, &task->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &task->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* asset_id: an asset of assets.json */
@@ -396,7 +282,7 @@ static int check_asset_update(const json_val *params, me_task *task)
         return ERR_INVALID_ARGUMENT;
 
     /* business: a name, "deposit" say */
-    if (get_name(params, 2, task->funds.business, sizeof(task->funds.business)) < 0)
+    if (jsonrpc_get_name(params, 2, task->funds.business, sizeof(task->funds.business)) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* business_id: the same business and id are done once only */
@@ -426,7 +312,7 @@ static int check_asset_update(const json_val *params, me_task *task)
 static int check_order_who(const json_val *params, me_task *task)
 {
     /* user_id: not the system user, who gets the fees */
-    if (get_uint32(params, 0, &task->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &task->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
     if (task->user_id == SYSTEM_USER)
         return ERR_INVALID_ARGUMENT;
@@ -437,7 +323,7 @@ static int check_order_who(const json_val *params, me_task *task)
         return ERR_INVALID_ARGUMENT;
 
     /* side: 1 ask, 2 bid */
-    if (get_uint32(params, 2, &task->put.side) < 0)
+    if (jsonrpc_get_uint32(params, 2, &task->put.side) < 0)
         return ERR_INVALID_ARGUMENT;
     if (task->put.side != MARKET_ORDER_SIDE_ASK && task->put.side != MARKET_ORDER_SIDE_BID)
         return ERR_INVALID_ARGUMENT;
@@ -467,11 +353,11 @@ static int check_stock_amount(const json_val *params, size_t i, const market_t *
 static int check_order_extra(const json_val *params, size_t i, me_task *t)
 {
     /* source: a name, kept in the order */
-    if (has_param(params, i) && get_name(params, i, t->put.source, sizeof(t->put.source)) < 0)
+    if (has_param(params, i) && jsonrpc_get_name(params, i, t->put.source, sizeof(t->put.source)) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* option: for later */
-    if (has_param(params, i + 1) && get_uint32(params, i + 1, &t->put.option) < 0)
+    if (has_param(params, i + 1) && jsonrpc_get_uint32(params, i + 1, &t->put.option) < 0)
         return ERR_INVALID_ARGUMENT;
     return 0;
 }
@@ -540,7 +426,7 @@ static int check_asset_query(const json_val *params, me_task *task)
     /* user_id[, asset_id ...] */
 
     /* user_id */
-    if (get_uint32(params, 0, &task->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &task->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* asset_id ...: optional, none for all of them; their ids go in the tail */
@@ -564,7 +450,7 @@ static int check_cancel(const json_val *params, me_task *task)
     /* user_id, market_id, order_id */
 
     /* user_id: the owner of the order */
-    if (get_uint32(params, 0, &task->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &task->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* market_id */
@@ -588,7 +474,7 @@ static int check_depth(const json_val *params, me_task *task)
         return ERR_INVALID_ARGUMENT;
 
     /* limit: the levels of a side, 1 to ME_DEPTH_LIMIT_MAX */
-    if (get_uint32(params, 1, &task->depth.limit) < 0)
+    if (jsonrpc_get_uint32(params, 1, &task->depth.limit) < 0)
         return ERR_INVALID_ARGUMENT;
     if (task->depth.limit == 0 || task->depth.limit > ME_DEPTH_LIMIT_MAX)
         return ERR_INVALID_ARGUMENT;
@@ -616,12 +502,12 @@ static int check_pending(const json_val *params, me_task *task)
     /* user_id, market_id, offset, limit */
 
     /* user_id */
-    if (get_uint32(params, 0, &task->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &task->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* market_id: 0 for every market */
     uint32_t market_id;
-    if (get_uint32(params, 1, &market_id) < 0)
+    if (jsonrpc_get_uint32(params, 1, &market_id) < 0)
         return ERR_INVALID_ARGUMENT;
     if (market_id == 0) {
         task->market = NULL;
@@ -636,7 +522,7 @@ static int check_pending(const json_val *params, me_task *task)
         return ERR_INVALID_ARGUMENT;
 
     /* limit: 1 to ME_PENDING_LIMIT_MAX */
-    if (get_uint32(params, 3, &task->pending.limit) < 0)
+    if (jsonrpc_get_uint32(params, 3, &task->pending.limit) < 0)
         return ERR_INVALID_ARGUMENT;
     if (task->pending.limit == 0 || task->pending.limit > ME_PENDING_LIMIT_MAX)
         return ERR_INVALID_ARGUMENT;
@@ -653,13 +539,13 @@ static int check_book(const json_val *params, me_task *task)
         return ERR_INVALID_ARGUMENT;
 
     /* side: 1 ask, 2 bid */
-    if (get_uint32(params, 1, &task->book.side) < 0)
+    if (jsonrpc_get_uint32(params, 1, &task->book.side) < 0)
         return ERR_INVALID_ARGUMENT;
     if (task->book.side != MARKET_ORDER_SIDE_ASK && task->book.side != MARKET_ORDER_SIDE_BID)
         return ERR_INVALID_ARGUMENT;
 
     /* limit: 1 to ME_BOOK_LIMIT_MAX */
-    if (get_uint32(params, 2, &task->book.limit) < 0)
+    if (jsonrpc_get_uint32(params, 2, &task->book.limit) < 0)
         return ERR_INVALID_ARGUMENT;
     if (task->book.limit == 0 || task->book.limit > ME_BOOK_LIMIT_MAX)
         return ERR_INVALID_ARGUMENT;
@@ -761,10 +647,7 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     me_task *task = (me_task *)buf;
     memset(task, 0, sizeof(me_task));
     task->type = TASK_REQUEST;
-    task->command = pkg->command;
-    task->ses_id = ses->id;
-    task->sequence = pkg->sequence;
-    task->req_id = pkg->req_id;
+    jsonrpc_set_request(&task->request, ses, pkg);
 
     log_trace("request: connection %"PRIu64", command %u, sequence %u, req_id %"PRIu64": %.*s", ses->id,
             pkg->command, pkg->sequence, pkg->req_id, (int)(pkg->body_size > 512 ? 512 : pkg->body_size),
@@ -836,7 +719,7 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
 
     if (ret != 0) {
         log_debug("request: command %u from connection %"PRIu64" refused: %s", pkg->command, ses->id,
-                reply_error_text(ret));
+                jsonrpc_error_text(ret));
         reply_error(task, ret);
         goto out;
     }
@@ -861,7 +744,7 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
     }
     size_t size = sizeof(me_task) + task->tail_len;
     int posted;
-    if (write && task->command == CMD_ASSET_UPDATE)
+    if (write && pkg->command == CMD_ASSET_UPDATE)
         posted = writer_post_user(task->user_id, task, size);
     else if (write)
         posted = writer_post_market(task->market, task, size);    /* an order: the writer of its market */

@@ -274,8 +274,9 @@ static void do_market_status(const me_task *task)
 
 static void do_request(const me_task *task)
 {
-    log_trace("query: command %u, user %u, connection %"PRIu64, task->command, task->user_id, task->ses_id);
-    switch (task->command) {
+    log_trace("query: command %u, user %u, connection %"PRIu64, task->request.command, task->user_id,
+            task->request.ses_id);
+    switch (task->request.command) {
     case CMD_ASSET_QUERY:
         do_asset_query(task);
         break;

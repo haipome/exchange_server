@@ -28,8 +28,9 @@ typedef struct client_t {
     struct auth_request *auth;      /* its token is being checked; NULL else */
 } client_t;
 
-/* the reply to a request. id: NULL for one that had none. code 0: result, a
- * text; else the error */
-void client_reply(client_t *client, const uint64_t *id, int code, const char *result);
+/* the reply to a request. code 0: result, a text; else the error */
+void client_reply(client_t *client, uint64_t id, int code, const char *result);
+/* id: NULL for a request that had none */
+void client_reply_error(client_t *client, const uint64_t *id, int code);
 
 # endif

@@ -9,7 +9,6 @@
  * thread from the first byte to the reply, with no lock.
  */
 
-# include <inttypes.h>
 # include <math.h>
 # include <stdlib.h>
 # include <string.h>
@@ -17,6 +16,7 @@
 # include "hr_config.h"
 # include "hr_query.h"
 # include "hr_server.h"
+# include "ut_jsonrpc.h"
 
 /* rows of a page at most */
 # define LIMIT_MAX          100
@@ -25,10 +25,8 @@
 
 /* a query that waits for MySQL */
 typedef struct pending_query {
-    uint64_t      ses_id;           /* the connection to answer on */
-    uint32_t      sequence;
-    uint64_t      req_id;
-    history_query query;
+    jsonrpc_request request;
+    history_query   query;
 } pending_query;
 
 /* made by the main thread before a request can come, then only read */
@@ -42,105 +40,24 @@ static __thread json_writer    reply_json;
  * The worker threads: the replies.
  */
 
-static const char *error_text(int code)
-{
-    switch (code) {
-    case ERR_INVALID_ARGUMENT:
-        return "invalid argument";
-    case ERR_SERVICE_UNAVAILABLE:
-        return "service unavailable";
-    case ERR_METHOD_NOT_FOUND:
-        return "method not found";
-    case ERR_SERVICE_TIMEOUT:
-        return "service timeout";
-    default:
-        return "internal error";
-    }
-}
-
-static void send_reply(const pending_query *pending, int code, const char *body, size_t size)
-{
-    rpc_pkg pkg;
-    memset(&pkg, 0, sizeof(pkg));
-    pkg.command = pending->query.command;
-    pkg.pkg_type = RPC_PKG_TYPE_REPLY;
-    pkg.sequence = pending->sequence;
-    pkg.req_id = pending->req_id;
-    pkg.result = (uint32_t)code;
-    pkg.body = (void *)body;
-    pkg.body_size = (uint32_t)size;
-    if (rpc_svr_send(svr, pending->ses_id, &pkg) < 0)
-        log_debug("reply to connection %"PRIu64" not sent: the client is gone", pending->ses_id);
-}
-
 static void reply_error(const pending_query *pending, int code)
 {
-    json_writer *json = &reply_json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    json_add_obj(json, "error");
-    json_add_int(json, "code", code);
-    json_add_str(json, "message", error_text(code));
-    json_end_obj(json);
-    json_add_null(json, "result");
-    json_add_uint(json, "id", pending->req_id);
-    json_end_obj(json);
-    size_t size;
-    const char *body = json_writer_data(json, &size);
-    if (body == NULL) {
-        /* the client waits for its own timeout */
-        log_error("no memory for the reply of an error");
-        return;
-    }
-    send_reply(pending, code, body, size);
+    jsonrpc_reply_error(svr, &pending->request, code, &reply_json);
 }
 
 static void reply_rows(const pending_query *pending, MYSQL_RES *res)
 {
     json_writer *json = &reply_json;
-    json_writer_reset(json);
-    json_begin_obj(json);
-    json_add_null(json, "error");
-    json_put_key(json, "result");
+    jsonrpc_begin_result(json);
     query_result(&pending->query, res, json);
-    json_add_uint(json, "id", pending->req_id);
-    json_end_obj(json);
-    size_t size;
-    const char *body = json_writer_data(json, &size);
-    if (body == NULL) {
-        log_error("command %u, user %u: the reply can't be made: %d", pending->query.command, pending->query.user_id,
-                json_writer_error(json));
-        reply_error(pending, ERR_INTERNAL);
-        return;
-    }
-    send_reply(pending, 0, body, size);
+    jsonrpc_end_result(json, pending->request.req_id);
+    jsonrpc_reply_result(svr, &pending->request, json);
 }
 
 /*
  * The worker threads: the parameters. Each check returns 0, or the code of
  * the error.
  */
-
-static int get_uint32(const json_val *params, size_t i, uint32_t *out)
-{
-    uint64_t v;
-    if (json_arr_get_uint(params, i, &v) < 0 || v > UINT32_MAX)
-        return -1;
-    *out = (uint32_t)v;
-    return 0;
-}
-
-static int get_name(const json_val *params, size_t i, char *out, size_t size)
-{
-    const char *s;
-    if (json_arr_get_str(params, i, &s) < 0)
-        return -1;
-    size_t len = json_get_len(json_arr_get(params, i));
-    if (len >= size || strlen(s) != len)
-        return -1;
-    memcpy(out, s, len + 1);
-    return 0;
-}
 
 /* a time: seconds since the epoch, with decimals or not, as in the replies */
 static int get_time(const json_val *params, size_t i, uint64_t *out)
@@ -161,7 +78,7 @@ static int check_page(const json_val *params, size_t i, history_query *query)
     if (json_arr_get_uint(params, i, &query->before_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* limit: 1 to LIMIT_MAX rows */
-    if (get_uint32(params, i + 1, &query->limit) < 0)
+    if (jsonrpc_get_uint32(params, i + 1, &query->limit) < 0)
         return ERR_INVALID_ARGUMENT;
     if (query->limit < 1 || query->limit > LIMIT_MAX)
         return ERR_INVALID_ARGUMENT;
@@ -184,13 +101,13 @@ static int check_time_page(const json_val *params, size_t i, history_query *quer
 static int check_market_page(const json_val *params, history_query *query)
 {
     /* user_id */
-    if (get_uint32(params, 0, &query->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &query->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* market_id: 0 for all */
-    if (get_uint32(params, 1, &query->market_id) < 0)
+    if (jsonrpc_get_uint32(params, 1, &query->market_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* side: 1 ask, 2 bid, 0 for both */
-    if (get_uint32(params, 2, &query->side) < 0)
+    if (jsonrpc_get_uint32(params, 2, &query->side) < 0)
         return ERR_INVALID_ARGUMENT;
     if (query->side != 0 && query->side != MARKET_ORDER_SIDE_ASK && query->side != MARKET_ORDER_SIDE_BID)
         return ERR_INVALID_ARGUMENT;
@@ -201,7 +118,7 @@ static int check_market_page(const json_val *params, history_query *query)
 static int check_order(const json_val *params, history_query *query)
 {
     /* user_id */
-    if (get_uint32(params, 0, &query->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &query->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* order_id: not 0 */
     if (json_arr_get_uint(params, 1, &query->order_id) < 0)
@@ -224,13 +141,13 @@ static int check_order_trades(const json_val *params, history_query *query)
 static int check_balances(const json_val *params, history_query *query)
 {
     /* user_id */
-    if (get_uint32(params, 0, &query->user_id) < 0)
+    if (jsonrpc_get_uint32(params, 0, &query->user_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* asset_id: 0 for all */
-    if (get_uint32(params, 1, &query->asset_id) < 0)
+    if (jsonrpc_get_uint32(params, 1, &query->asset_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* business: "" for all */
-    if (get_name(params, 2, query->business, sizeof(query->business)) < 0)
+    if (jsonrpc_get_name(params, 2, query->business, sizeof(query->business)) < 0)
         return ERR_INVALID_ARGUMENT;
     return check_time_page(params, 3, query);
 }
@@ -280,19 +197,19 @@ static void on_rows(as_mysql_reply *reply, void *privdata)
 }
 
 /* 0, or the code of the error to answer with */
-static int start_query(const pending_query *request)
+static int start_query(const pending_query *checked)
 {
     char sql[QUERY_SQL_SIZE];
-    query_sql(&request->query, sql, sizeof(sql));
-    const char *params[] = { request->query.business };
+    query_sql(&checked->query, sql, sizeof(sql));
+    const char *params[] = { checked->query.business };
     int param_count = 0;
-    if (request->query.business[0] != '\0')
+    if (checked->query.business[0] != '\0')
         param_count = 1;
 
     pending_query *pending = malloc(sizeof(pending_query));
     if (pending == NULL)
         return ERR_INTERNAL;
-    *pending = *request;
+    *pending = *checked;
     if (as_mysql_query(pool, sql, param_count, params, on_rows, pending) < 0) {
         /* MySQL is away, or too many queries wait for it */
         free(pending);
@@ -305,22 +222,20 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
 {
     if (pkg->pkg_type != RPC_PKG_TYPE_REQUEST)
         return;
-    pending_query request;
-    memset(&request, 0, sizeof(request));
-    request.ses_id = ses->id;
-    request.sequence = pkg->sequence;
-    request.req_id = pkg->req_id;
-    request.query.command = pkg->command;
+    pending_query pending;
+    memset(&pending, 0, sizeof(pending));
+    jsonrpc_set_request(&pending.request, ses, pkg);
+    pending.query.command = pkg->command;
 
     json_val *params = json_parse(pkg->body, pkg->body_size, 0, NULL);
     int code = ERR_INVALID_ARGUMENT;
     if (json_is_arr(params))
-        code = check_params(params, &request.query);
+        code = check_params(params, &pending.query);
     json_free(params);
     if (code == 0)
-        code = start_query(&request);
+        code = start_query(&pending);
     if (code != 0)
-        reply_error(&request, code);
+        reply_error(&pending, code);
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
