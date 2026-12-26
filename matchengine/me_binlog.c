@@ -180,7 +180,8 @@ static uint64_t written_last;
  * records, from which a restart gets the state as it was then; and the
  * requests that change the state are refused (binlog_broken), as they
  * would be lost. The process is to be restarted. Set once, by the thread
- * of the binlog; read by any thread.
+ * of the binlog, or by a writer that has no memory for a record
+ * (lose_record); read by any thread.
  */
 static int broken;
 
@@ -385,11 +386,44 @@ void binlog_pack_global(void **p, size_t *left)
 }
 
 /*
+ * A record can't be written: the binlog is broken, see `broken`. The thread
+ * of the binlog, or a writer.
+ */
+static void break_binlog(const char *why)
+{
+    if (__atomic_exchange_n(&broken, 1, __ATOMIC_SEQ_CST) != 0)
+        return;
+    log_fatal("binlog: %s: no more is written, requests that change the state are refused, "
+            "restart the process", why);
+    writer_notify();        /* what waits for the binlog is failed */
+}
+
+/*
  * The writer threads: records into a buffer of their own (tl_buf), the
  * end of each request, and the hand-over of the buffer to the thread of
  * the binlog at a flush or a snapshot. No lock: the buffer is the
  * writer's until it is handed over.
  */
+
+/*
+ * No memory for a record: what it tells is in no file, and nothing that
+ * comes after it may be.
+ *
+ * It takes its sequence number all the same. The request in hand, and those
+ * of other writers that see its change, wait for that number or a higher one
+ * (defer_seal in me_writer.c), which is never written: they are failed.
+ * Without it a request with no other record would wait for nothing, and be
+ * told that it is done.
+ *
+ * What the thread of the binlog is writing now has nothing of this: the
+ * batches it has go up to the last watermark of this writer, which it gave
+ * before. The next batch of this writer comes after broken is set.
+ */
+static void lose_record(void)
+{
+    __atomic_add_fetch(&binlog_index, 1, __ATOMIC_SEQ_CST);
+    break_binlog("out of memory for a record of a writer");
+}
 
 /* where the payload of a new record goes, and how much room it has; the
  * sequence number is given in record_end, so that it is taken last */
@@ -402,7 +436,7 @@ static void *record_begin(size_t *left)
         return NULL;
     }
     if (buf_reserve(tl_buf, RECORD_MAX) < 0) {
-        log_fatal("out of memory: a binlog record is lost");
+        lose_record();
         return NULL;
     }
     *left = BINLOG_RECORD_MAX;
@@ -525,15 +559,24 @@ static void hand_over(bool final, bool snapshot, uint64_t watermark)
         return;
     }
 
-    /* a new buffer for what comes next; with none, the records wait for the
-     * next round, but the final round has no next: it goes without one */
+    /* a new buffer for what comes next; the final round goes without one, as
+     * nothing comes after it */
     binlog_buf *fresh = calloc(1, sizeof(binlog_buf));
     if (fresh != NULL && buf_reserve(fresh, BUF_INIT) < 0) {
         free(fresh);
         fresh = NULL;
     }
     if (fresh == NULL && !final) {
-        log_fatal("out of memory: the binlog of this round waits for the next");
+        /* the records stay here for the next round. This one needs a batch of
+         * every writer all the same, or the rounds of the writers part: none,
+         * with the number before the first of these records as the watermark.
+         * If it is a snapshot, the other writers say so */
+        log_error("binlog: out of memory for a new buffer: the records of writer %d wait for the next round", tl_writer);
+        task.buf = NULL;
+        task.snapshot = false;
+        task.watermark = record_index(tl_buf->data) - 1;
+        while (nw_exe_add(exe, &task, sizeof(task)) < 0)
+            usleep(100);
         return;
     }
     while (nw_exe_add(exe, &task, sizeof(task)) < 0)
@@ -1012,16 +1055,6 @@ int64_t binlog_replay(uint64_t from)
  * time, cut where no request is cut, merged and written.
  */
 
-/* a record can't be written: the binlog is broken, see `broken` */
-static void break_binlog(const char *why)
-{
-    if (__atomic_exchange_n(&broken, 1, __ATOMIC_SEQ_CST) != 0)
-        return;
-    log_fatal("binlog: %s: no more is written, requests that change the state are refused, "
-            "restart the process", why);
-    writer_notify();        /* what waits for the binlog is failed */
-}
-
 static int open_file(uint64_t start)
 {
     char path[1400];
@@ -1343,9 +1376,8 @@ static void drop_prefix(binlog_buf *buf, size_t prefix)
     buf->nends = kept;
 }
 
-/* the head of the segment in out, with its crc32 */
 /*
- * The head of the segment in out. The counters of ids are read now, after
+ * The head of the segment in out, with its crc32. The counters of ids are read now, after
  * the batches of its records were taken (take_batches): a request gave its
  * ids before its writer handed its records over, so they are no higher
  * than what is read here. In the head, the counters go to the file with

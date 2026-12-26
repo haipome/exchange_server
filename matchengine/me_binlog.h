@@ -77,9 +77,8 @@ int64_t binlog_replay(uint64_t from);
 int init_binlog(void);
 
 /*
- * In a writer thread, at a flush task: the id counters if they moved, then
- * the buffer to the binlog thread with the watermark (the watermark alone
- * if the buffer is empty). The binlog thread takes the batches of the
+ * In a writer thread, at a flush task: the buffer to the binlog thread with
+ * the watermark (the watermark alone if the buffer is empty). The binlog thread takes the batches of the
  * writers in the order they came, a round once every writer has handed
  * one; all the rounds that are ready go to the file in one write. With
  * final, every record handed over is written.
@@ -102,7 +101,7 @@ void fini_binlog(void);
  * snapshot kept. On the main thread */
 void binlog_clean(uint64_t index);
 
-/* the binlog could not write a record: nothing more is written, and the
+/* a record could not be written (disk, memory): nothing more is, and the
  * requests that change the state are to be refused. Any thread */
 bool binlog_broken(void);
 

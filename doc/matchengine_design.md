@@ -563,11 +563,14 @@ A segment contains only complete requests, and recovery replays a whole segment 
 
 ### 9.4 Write failures
 
-When the thread of the binlog can't write its records (disk, memory), the binlog enters the broken state:
+When a record can't be written, as the disk refuses it, or the thread of the binlog or a writer has no memory for it, the binlog enters the broken state:
 
 - No more records are written. The file stays a complete contiguous range of sequence numbers, and after a restart the state before the error can be restored.
 - A half-written segment is cut off with `ftruncate`.
 - All requests that would change state are rejected (error code 3), and cli `status` shows BROKEN. The process must be restarted.
+- A writer that has no memory for a record gives it a sequence number all the same, which is never written. So its request, and all that saw what the request changed, wait for a number that does not come, and are answered as failed (section 9.5); a request whose only record is lost would wait for nothing else, and be answered as done.
+
+A writer that has no memory for a new buffer at a flush loses nothing: it hands over a watermark below its records, and they wait for the next round.
 
 ### 9.5 Replies wait for the binlog
 
