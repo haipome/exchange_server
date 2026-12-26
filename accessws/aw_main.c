@@ -7,7 +7,7 @@
  *
  * See doc/websocket_design.md. The main thread gets the data: the depth from
  * the matching engine (aw_depth.c), the trades and orders from Kafka
- * (aw_event.c), the tickers from the K-line reader (aw_ticker.c), and hands
+ * (aw_event.c), the tickers from the K-line writer (aw_ticker.c), and hands
  * each message to the worker threads, which have the connections
  * (aw_server.c), know whose they are (aw_auth.c), and get the balances
  * (aw_private.c). What can be subscribed to follows from the markets of the engine (aw_topic.c): the start
@@ -36,7 +36,6 @@
 # define RETRY_INTERVAL     1.0
 
 static rpc_pool *engine_pool;
-static rpc_pool *reader_pool;
 static nw_timer  retry_timer;
 static char     *market_list;       /* the markets as text; NULL until they are known, and all has begun */
 static int       exit_code = EXIT_SUCCESS;
@@ -71,7 +70,7 @@ static int start_all(const json_val *markets)
         log_fatal("the consumer of Kafka can't be made");
         return -1;
     }
-    if (init_ticker(reader_pool) < 0) {
+    if (init_ticker() < 0) {
         log_fatal("the tickers can't be started");
         return -1;
     }
@@ -125,32 +124,24 @@ static void on_retry(nw_timer *timer, void *privdata)
 }
 
 /*
- * The connections to the engine and the K-line reader.
+ * The connections to the engine.
  */
 
-static void on_service_connect(rpc_pool *pool, nw_ses *ses)
+static void on_engine_connect(rpc_pool *pool, nw_ses *ses)
 {
     log_info("%s: connected to %s", pool->name, nw_sock_human_addr(&ses->peer_addr));
-    if (pool == engine_pool && market_list == NULL && !nw_timer_active(&retry_timer))
+    if (market_list == NULL && !nw_timer_active(&retry_timer))
         ask_markets();
 }
 
-static void on_service_close(rpc_pool *pool, nw_ses *ses)
+static void on_engine_close(rpc_pool *pool, nw_ses *ses)
 {
     log_error("%s: connection to %s lost", pool->name, nw_sock_human_addr(&ses->peer_addr));
 }
 
-static void on_service_error(rpc_pool *pool, const char *message)
+static void on_engine_error(rpc_pool *pool, const char *message)
 {
     log_error("%s: %s", pool->name, message);
-}
-
-static rpc_pool *make_pool(rpc_pool_cfg *cfg)
-{
-    cfg->on_connect = on_service_connect;
-    cfg->on_close = on_service_close;
-    cfg->on_error = on_service_error;
-    return rpc_pool_create(cfg);
 }
 
 /* a start that can't go on: said in the log, which is written out */
@@ -190,21 +181,20 @@ int main(int argc, char *argv[])
     nw_loop_init();
     log_vip("accessws starting: %u threads", settings.svr.thread_count);
     nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
-    reader_pool = make_pool(&settings.klinereader);
-    if (reader_pool == NULL)
-        return fail("the pool of the K-line reader can't be made");
-    engine_pool = make_pool(&settings.matchengine);
+    settings.matchengine.on_connect = on_engine_connect;
+    settings.matchengine.on_close = on_engine_close;
+    settings.matchengine.on_error = on_engine_error;
+    engine_pool = rpc_pool_create(&settings.matchengine);
     if (engine_pool == NULL)
         return fail("the pool of the engine can't be made");
     nw_loop_signal(SIGTERM, on_signal, NULL);
     nw_loop_signal(SIGINT, on_signal, NULL);
-    /* the rest starts once the engine is connected: on_service_connect */
+    /* the rest starts once the engine is connected: on_engine_connect */
     nw_loop_run();
 
     /* what makes messages first, then the server that takes them */
     nw_timer_stop(&retry_timer);
     rpc_pool_release(engine_pool);
-    rpc_pool_release(reader_pool);
     fini_ticker();
     fini_event();
     fini_depth();

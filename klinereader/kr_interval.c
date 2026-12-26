@@ -14,6 +14,7 @@
 # define MONDAY     (3 * DAY)
 
 static const interval_t intervals[] = {
+    { "1s",  KLINE_1S,  1,           0,      false },
     { "1m",  KLINE_1M,  MINUTE,      0,      false },
     { "3m",  KLINE_1M,  3 * MINUTE,  0,      false },
     { "5m",  KLINE_1M,  5 * MINUTE,  0,      false },

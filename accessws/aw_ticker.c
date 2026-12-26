@@ -1,8 +1,10 @@
 /*
- * The tickers: every ticker_interval all of them are read from the K-line
- * reader (ticker.list), if anyone is on one, and those that are not as they
- * were are published: each to its topic, and all of them together to the
- * topic of all markets.
+ * The tickers: the K-line writer pushes those of all markets right after each
+ * second. Those that are not as they were are published: each to its topic,
+ * and all of them together to the topic of all markets.
+ *
+ * What was pushed last is kept, for who comes on a topic later, and while the
+ * writer is away.
  *
  * All of it runs on the main thread.
  */
@@ -16,8 +18,9 @@
 # include "aw_topic.h"
 # include "nw_timer.h"
 # include "ut_define.h"
+# include "ut_rpc_clt.h"
 
-/* a look at who is new on a topic, for whom all tickers are read at once */
+/* a look at who is new on a topic, who gets its tickers at once */
 # define SCAN_INTERVAL  0.1
 
 typedef struct ticker_topic {
@@ -25,12 +28,10 @@ typedef struct ticker_topic {
     uint64_t    version;            /* of the last message, 0 for none since it is active */
 } ticker_topic;
 
-static rpc_pool     *reader_pool;
+static rpc_clt      *notify_clt;
 static nw_timer      scan_timer;
-static bool          asked;         /* a query is under way */
-static double        next_time;     /* nw_loop_monotonic() of the next */
-static char        **texts;         /* the ticker of each market, as it was read last; NULL for none */
-static bool         *changed;       /* of each market, by the last read */
+static char        **texts;         /* the ticker of each market, as it was pushed last; NULL for none */
+static bool         *changed;       /* of each market, by the last push */
 static ticker_topic *market_state;  /* of the topic of each market */
 static ticker_topic  all_state;     /* of the topic of all */
 static uint64_t      last_version;  /* one count for all */
@@ -115,7 +116,7 @@ static void publish_all(void)
 }
 
 /*
- * The query.
+ * The push.
  */
 
 static void keep_ticker(const json_val *ticker)
@@ -140,37 +141,36 @@ static void keep_ticker(const json_val *ticker)
     changed[index] = true;
 }
 
-static void on_tickers(rpc_pool_reply *reply, void *privdata)
+/* [ticker, ...] of all markets. None is taken away: the writer has none of
+ * them for a moment after its start */
+static void on_notify(nw_ses *ses, rpc_pkg *pkg)
 {
-    if (reply->status == RPC_POOL_SHUTDOWN)
+    if (pkg->command != CMD_TICKER_NOTIFY)
         return;
-    asked = false;
-    if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
-        log_error("the tickers can't be had: %s", reply->message);
-        return;
-    }
-    json_val *root = json_parse(reply->pkg->body, reply->pkg->body_size, 0, NULL);
-    const json_val *tickers = json_obj_get(root, "result");
+    json_val *tickers = json_parse(pkg->body, pkg->body_size, 0, NULL);
     memset(changed, 0, topic_market_count() * sizeof(bool));
     for (size_t i = 0; i < json_arr_size(tickers); i++)
         keep_ticker(json_arr_get(tickers, i));
-    json_free(root);
+    json_free(tickers);
     for (uint32_t i = 0; i < topic_market_count(); i++)
         publish_market(i);
     publish_all();
 }
 
-static void ask_tickers(void)
+static void on_notify_connect(nw_ses *ses, bool result)
 {
-    if (asked)
-        return;
-    rpc_pkg pkg;
-    memset(&pkg, 0, sizeof(pkg));
-    pkg.command = CMD_TICKER_LIST;
-    pkg.body = "[]";
-    pkg.body_size = 2;
-    if (rpc_pool_call(reader_pool, 0, &pkg, on_tickers, NULL) == 0)
-        asked = true;
+    if (result)
+        log_info("%s: connected to %s", rpc_clt_of(ses)->name, nw_sock_human_addr(&ses->peer_addr));
+}
+
+static void on_notify_close(nw_ses *ses)
+{
+    log_error("%s: connection to %s lost", rpc_clt_of(ses)->name, nw_sock_human_addr(&ses->peer_addr));
+}
+
+static void on_notify_error(nw_ses *ses, const char *msg)
+{
+    log_error("%s: %s", rpc_clt_of(ses)->name, msg);
 }
 
 /*
@@ -195,35 +195,20 @@ static bool scan_topic(uint32_t topic, ticker_topic *state)
 
 static void on_scan(nw_timer *timer, void *privdata)
 {
-    bool any = false;
-    bool fresh = false;
     for (uint32_t i = 0; i < topic_market_count(); i++) {
         if (scan_topic(topic_market_at(i)->ticker, &market_state[i]))
-            fresh = true;
-        if (market_state[i].active)
-            any = true;
+            publish_market(i);
     }
     if (scan_topic(topic_tickers(), &all_state))
-        fresh = true;
-    if (all_state.active)
-        any = true;
-
-    double now = nw_loop_monotonic();
-    if (!any)
-        return;
-    if (fresh || now >= next_time) {
-        ask_tickers();
-        next_time = now + settings.ticker_interval;
-    }
+        publish_all();
 }
 
 /*
  * Start and stop.
  */
 
-int init_ticker(rpc_pool *reader)
+int init_ticker(void)
 {
-    reader_pool = reader;
     size_t count = topic_market_count() + 1;
     texts = calloc(count, sizeof(char *));
     changed = calloc(count, sizeof(bool));
@@ -233,17 +218,28 @@ int init_ticker(rpc_pool *reader)
     json_writer_init(&text_json, 0);
     json_writer_init(&full_json, 0);
     json_writer_init(&update_json, 0);
+
+    rpc_clt_type type;
+    memset(&type, 0, sizeof(type));
+    type.on_recv_pkg = on_notify;
+    type.on_connect = on_notify_connect;
+    type.on_close = on_notify_close;
+    type.on_error_msg = on_notify_error;
+    notify_clt = rpc_clt_create(&settings.ticker_notify, &type, NULL);
+    if (notify_clt == NULL)
+        return -1;
+    rpc_clt_start(notify_clt);
     nw_timer_set(&scan_timer, SCAN_INTERVAL, true, on_scan, NULL);
     nw_timer_start(&scan_timer);
     return 0;
 }
 
-/* after the pool of the reader is released: no query ends any more */
 void fini_ticker(void)
 {
-    if (market_state == NULL)
+    if (notify_clt == NULL)
         return;
     nw_timer_stop(&scan_timer);
+    rpc_clt_release(notify_clt);
     for (uint32_t i = 0; i < topic_market_count(); i++)
         free(texts[i]);
     free(texts);

@@ -27,7 +27,7 @@ Status: **implemented** in `accessws/`: depth, trades, tickers, and a user's own
 ```
 matching engine ── depth notification, depth.query ──┐
 Kafka (trades, orders) ──────────────────────────────┼─▶ main thread ── nw_hub_post ──▶ worker threads 0 … N-1 ──▶ clients
-K-line reader ── ticker.list ──────────────────────┘   writes each message once,      own connections, own table
+K-line writer ── the tickers, each second ──────────┘   writes each message once,      own connections, own table
                                                          compresses it once             of who is on which topic
 ```
 
@@ -36,7 +36,7 @@ K-line reader ── ticker.list ───────────────�
 | Depth | The best levels of a market, merged by a price step | The matching engine: a notification of what is new, then `depth.query` |
 | Trades, orders | Every trade, every order that has ended | The matching engine's output, via Kafka |
 | Balances | Which have changed | The matching engine, on the port that tells of new depth; then `asset.query` |
-| Tickers | The last 24 hours of every market | `ticker.list` of the K-line reader, every second |
+| Tickers | The last 24 hours of every market | The K-line writer, which pushes all of them right after each second |
 
 Any thing that can be subscribed to is a **topic**: the depth of a market, a number of levels and a step, the trades of a market, the ticker of a market, the tickers of all. The list is made at the start, from `market.list` of the engine, with the `depth_steps` of each market, and does not change: so a topic is a number, and tables are arrays. A market can be added only with a restart of the engine, and accessws is restarted with it.
 
@@ -70,7 +70,7 @@ So the first on a topic waits up to 0.1 s longer for the first depth.
 |---|---|---|
 | Depth | Market, levels, step | At once the whole; then what changes, at most every `depth_interval_ms` of the engine (200 ms) |
 | Trades | Market (a request may name several) | Every trade, gathered for `trades_interval` (100 ms) |
-| Ticker | Market (a request may name several), or all | At once; then every `ticker_interval` (1 s) those that have changed |
+| Ticker | Market (a request may name several), or all | At once; then right after each second those that have changed |
 | Balances, orders, trades of the user | User | What is new: section 6 |
 
 The protocol is in `accessws/README.md`.
@@ -180,7 +180,7 @@ With permessage-deflate, each update is compressed once, by the main thread (`nw
 ## 9. Failures
 
 - **The engine is away:** no depth comes. When it is back, all topics in use are asked for, and the clients get what has changed since: they notice a pause and nothing else. The trades and tickers go on as far as there are any.
-- **The K-line reader is away:** no tickers; **Kafka is away:** no trades. The rest goes on.
+- **The K-line writer is away:** the tickers stay as they were; **Kafka is away:** no trades. The rest goes on.
 - **accessws is restarted:** the clients connect again, to any instance, and subscribe again.
 - The matching engine writes an event to its output only after the binlog holds its request (`matchengine_design.md`, section 9.5), so an event pushed to clients is not undone by a process crash. With `binlog_fsync` off (the default), a power loss can still lose the last binlog writes, and with them events already pushed.
 

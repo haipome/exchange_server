@@ -1,5 +1,6 @@
 /*
- * Redis: the markets, read at the start and written every flush_interval.
+ * Redis: the markets, read at the start and written every flush_interval
+ * (kw_main.c).
  *
  * All of a market is written by one script: its bars, its last trades, its
  * ticker and last_id, the last trade they count. So whoever reads them
@@ -31,10 +32,13 @@
 # include "kw_redis.h"
 # include "nw_loop.h"
 # include "nw_timer.h"
+# include "ut_misc.h"
 
 /* seconds before a write that failed is sent again */
 # define RETRY_INTERVAL     1.0
 # define CONFLICT           "CONFLICT"
+/* markets that are read at once, at the start */
+# define LOAD_COUNT         16
 /* the value of a macro, as text */
 # define TEXT(x)            TEXT_OF(x)
 # define TEXT_OF(x)         #x
@@ -92,15 +96,15 @@ static const char *script =
     "return 'written'\n";
 
 static as_redis_pool *pool;
-static nw_timer       flush_timer;
 static nw_timer       retry_timer;
 static void         (*on_load_done)(void);
 static void         (*on_fail)(void);
 static bool           failed;
 static bool           loaded;           /* all markets are read: nothing is written before */
-static uint32_t       loading;          /* markets that are not read yet */
+static uint32_t       loading;          /* markets that are being read */
+static market_t      *load_last;        /* the market that began to be read last */
 static write_t       *writing;          /* sent, or waiting to be sent again; NULL for none */
-static int64_t        ticker_minute;    /* the minute the tickers of all markets were written in */
+static int64_t        all_minute;       /* the minute that all markets were written in last */
 
 /* the state here and in Redis would part: the end is the only way */
 static void no_memory(void)
@@ -216,25 +220,23 @@ static void add_key(command_t *command, uint32_t market_id, const char *name)
     add_word(command, key);
 }
 
-static void make_command(command_t *command, market_t *market, double now, json_writer *json)
+static void make_command(command_t *command, market_t *market, json_writer *json)
 {
     add_word(command, "EVAL");
     add_word(command, script);
-    add_int(command, 3 + KLINE_STORED_COUNT);
+    add_int(command, 3 + market_series_count());
     add_key(command, market->id, "last_id");
     add_key(command, market->id, "trades");
     add_word(command, KLINE_TICKERS_KEY);
-    for (int i = 0; i < KLINE_STORED_COUNT; i++)
+    for (int i = 0; i < market_series_count(); i++)
         add_key(command, market->id, kline_intervals[i].name);
 
     add_id(command, market->stored_id);
     add_id(command, market->last_id);
     add_id(command, market->id);
-    json_writer_reset(json);
-    market_put_ticker(market, now, json);
-    add_json(command, json);
+    add_word(command, market->ticker);
     add_trades(command, market, json);
-    for (int i = 0; i < KLINE_STORED_COUNT; i++)
+    for (int i = 0; i < market_series_count(); i++)
         add_series(command, &market->series[i], kline_intervals[i].keep, json);
 }
 
@@ -269,12 +271,12 @@ static void write_release(write_t *write)
     free(write);
 }
 
-/* what has changed; every minute all markets, as their tickers move on
- * without a trade. NULL if there is nothing */
+/* what has changed; every minute all markets, to find out if Redis has lost
+ * writes. NULL if there is nothing */
 static write_t *make_write(void)
 {
     double now = nw_loop_now();
-    bool all = (int64_t)now / 60 != ticker_minute;
+    bool all = (int64_t)now / 60 != all_minute;
     write_t *write = calloc(1, sizeof(write_t));
     if (write == NULL)
         no_memory();
@@ -282,13 +284,16 @@ static write_t *make_write(void)
     json_writer_init(&json, 0);
     market_t *market = NULL;
     while ((market = market_next(market)) != NULL) {
+        /* the script has to have the ticker of its last trade */
+        if (market_update_ticker(market, now) < 0)
+            no_memory();
         if (!all && !market_changed(market))
             continue;
-        make_command(next_command(write), market, now, &json);
+        make_command(next_command(write), market, &json);
         market_clear_changed(market);
     }
     json_writer_clear(&json);
-    ticker_minute = (int64_t)now / 60;
+    all_minute = (int64_t)now / 60;
     if (write->count == 0) {
         write_release(write);
         return NULL;
@@ -374,11 +379,6 @@ void redis_flush(void)
         send_write();
 }
 
-static void on_flush_timer(nw_timer *timer, void *privdata)
-{
-    redis_flush();
-}
-
 bool redis_idle(void)
 {
     if (writing != NULL)
@@ -395,47 +395,83 @@ bool redis_idle(void)
  * The start: what Redis has.
  */
 
+static int get_bar(const redisReply *answer, size_t i, kline_bar *bar)
+{
+    return kline_bar_parse(bar, answer->element[i]->str, answer->element[i]->len);
+}
+
 /* every bar of an answer, to its place in the market */
 static int load_current(market_t *market, kline_stored stored, const redisReply *answer)
 {
     for (size_t i = 0; i < answer->elements; i++) {
         kline_bar bar;
-        if (kline_bar_parse(&bar, answer->element[i]->str, answer->element[i]->len) < 0)
-            return -1;
+        ERR_RET_LN(get_bar(answer, i, &bar));
         market_load_current(market, stored, &bar);
     }
     return 0;
 }
 
-static int load_day(market_t *market, const redisReply *answer)
+/* the bars of an answer from first to end into the window */
+static int load_window(market_t *market, const redisReply *answer, size_t first, size_t end)
 {
-    for (size_t i = 0; i < answer->elements; i++) {
+    for (size_t i = first; i < end; i++) {
         kline_bar bar;
-        if (kline_bar_parse(&bar, answer->element[i]->str, answer->element[i]->len) < 0)
-            return -1;
-        if (market_load_day(market, &bar) < 0)
-            return -1;
+        ERR_RET_LN(get_bar(answer, i, &bar));
+        ERR_RET_LN(window_add(&market->window, &bar));
+    }
+    return 0;
+}
+
+/* the window from the bars of a minute, or for each minute that Redis has them
+ * of, from those of its seconds. It has not all of them if kline_1s was off for
+ * a while, or was switched on in the middle of a minute: they count less trades
+ * than the bar of the minute then */
+static int load_seconds(market_t *market, const redisReply *minutes, const redisReply *seconds)
+{
+    size_t at = 0;                  /* the bar of a second whose turn it is */
+    for (size_t i = 0; i < minutes->elements; i++) {
+        kline_bar minute;
+        ERR_RET_LN(get_bar(minutes, i, &minute));
+        size_t first = at;
+        uint64_t count = 0;
+        while (at < seconds->elements) {
+            kline_bar second;
+            ERR_RET_LN(get_bar(seconds, at, &second));
+            if (second.start >= minute.start + 60)
+                break;
+            count += second.count;
+            at++;
+        }
+        if (count == minute.count)
+            ERR_RET_LN(load_window(market, seconds, first, at));
+        else
+            ERR_RET_LN(window_add(&market->window, &minute));
     }
     return 0;
 }
 
 /* the answers of load_market, in their order */
-static int load_answers(market_t *market, redisReply **answers)
+static int load_answers(market_t *market, const as_redis_reply *reply)
 {
+    int count = market_series_count();
+    redisReply **answers = reply->replies;
     if (answers[0]->type != REDIS_REPLY_STRING)
         return -1;
     market->last_id = strtoull(answers[0]->str, NULL, 10);
     market->stored_id = market->last_id;
-    for (int i = 0; i < KLINE_STORED_COUNT; i++) {
+    for (int i = 0; i < count; i++) {
         if (load_current(market, i, answers[1 + i]) < 0)
             return -1;
     }
-    if (load_day(market, answers[1 + KLINE_STORED_COUNT]) < 0)
-        return -1;
-    if (load_day(market, answers[1 + KLINE_STORED_COUNT + 1]) < 0)
-        return -1;
+    const redisReply *before = answers[1 + count];
+    const redisReply *minutes = answers[1 + count + 1];
+    ERR_RET_LN(load_window(market, before, 0, before->elements));
+    if (settings.kline_1s)
+        ERR_RET_LN(load_seconds(market, minutes, answers[1 + count + 2]));
+    else
+        ERR_RET_LN(load_window(market, minutes, 0, minutes->elements));
     /* the newest bar is never dropped */
-    if (market->day.count == 0)
+    if (market->window.end == market->window.first)
         return -1;
     return 0;
 }
@@ -444,9 +480,10 @@ static int load_answers(market_t *market, redisReply **answers)
 static void end_load(void)
 {
     loaded = true;
-    nw_timer_start(&flush_timer);
     on_load_done();
 }
+
+static void load_more(void);
 
 static void on_market(as_redis_reply *reply, void *privdata)
 {
@@ -458,18 +495,18 @@ static void on_market(as_redis_reply *reply, void *privdata)
         fail_once();
         return;
     }
-    if (load_answers(market, reply->replies) < 0) {
+    if (load_answers(market, reply) < 0) {
         log_fatal("market %u: what Redis has is not what this program writes", market->id);
         fail_once();
         return;
     }
     loading--;
-    if (loading == 0)
-        end_load();
+    load_more();
 }
 
-/* last_id, the last bar of each stored interval, and for the ticker the 1m
- * bars of the last 24 hours and the one before them */
+/* last_id, the last bar of each stored interval, and for the ticker the bars
+ * of the last 24 hours and the one before them: those of a minute, and those of
+ * a second if Redis has them */
 static int load_market(market_t *market)
 {
     char key[KLINE_KEY_SIZE];
@@ -478,7 +515,7 @@ static int load_market(market_t *market)
         return -1;
     kline_key(key, sizeof(key), market->id, "last_id");
     as_redis_batch_add(batch, "GET %s", key);
-    for (int i = 0; i < KLINE_STORED_COUNT; i++) {
+    for (int i = 0; i < market_series_count(); i++) {
         kline_key(key, sizeof(key), market->id, kline_intervals[i].name);
         as_redis_batch_add(batch, "ZREVRANGE %s 0 0", key);
     }
@@ -486,7 +523,31 @@ static int load_market(market_t *market)
     long long start = (long long)nw_loop_now() / 60 * 60 - 86400;
     as_redis_batch_add(batch, "ZREVRANGEBYSCORE %s (%lld -inf LIMIT 0 1", key, start);
     as_redis_batch_add(batch, "ZRANGEBYSCORE %s %lld +inf", key, start);
+    if (settings.kline_1s) {
+        kline_key(key, sizeof(key), market->id, kline_intervals[KLINE_1S].name);
+        as_redis_batch_add(batch, "ZRANGEBYSCORE %s %lld +inf", key, start);
+    }
     return as_redis_batch_send(pool, batch, on_market, market);
+}
+
+/* the next markets, LOAD_COUNT at once: the bars of a second of all of them
+ * may be some GB */
+static void load_more(void)
+{
+    while (loading < LOAD_COUNT) {
+        market_t *market = market_next(load_last);
+        if (market == NULL)
+            break;
+        if (load_market(market) < 0) {
+            log_fatal("market %u can't be read", market->id);
+            fail_once();
+            return;
+        }
+        load_last = market;
+        loading++;
+    }
+    if (loading == 0)
+        end_load();
 }
 
 /* the markets there are: each has a ticker */
@@ -501,19 +562,14 @@ static void on_market_ids(as_redis_reply *reply, void *privdata)
     }
     const redisReply *ids = reply->reply;
     log_info("Redis has %zu markets", ids->elements);
-    if (ids->elements == 0) {
-        end_load();
-        return;
-    }
-    loading = (uint32_t)ids->elements;
     for (size_t i = 0; i < ids->elements; i++) {
-        market_t *market = market_get((uint32_t)strtoul(ids->element[i]->str, NULL, 10));
-        if (market == NULL || load_market(market) < 0) {
+        if (market_get((uint32_t)strtoul(ids->element[i]->str, NULL, 10)) == NULL) {
             log_fatal("market %s can't be read", ids->element[i]->str);
             fail_once();
             return;
         }
     }
+    load_more();
 }
 
 static void on_redis_error(const char *message)
@@ -530,13 +586,11 @@ int init_redis(void (*on_loaded)(void), void (*on_failed)(void))
     if (pool == NULL)
         return -1;
     nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
-    nw_timer_set(&flush_timer, settings.flush_interval, true, on_flush_timer, NULL);
     return as_redis_command(pool, on_market_ids, NULL, "HKEYS %s", KLINE_TICKERS_KEY);
 }
 
 void fini_redis(void)
 {
-    nw_timer_stop(&flush_timer);
     nw_timer_stop(&retry_timer);
     as_redis_release(pool);
     if (writing != NULL)

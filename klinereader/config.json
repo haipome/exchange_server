@@ -18,5 +18,6 @@
         "max_pending": 10000,
         "timeout": 2
     },
+    "kline_1s": false,
     "ticker_cache": 1
 }

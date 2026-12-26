@@ -38,6 +38,7 @@
 # define CMD_TICKER_QUERY           502
 # define CMD_TICKER_LIST            503
 # define CMD_TRADE_QUERY            504
+# define CMD_TICKER_NOTIFY          505 /* pushed by the K-line writer: the tickers of all markets */
 
 /* the topics of Kafka that the engine writes (matchengine/README.md, "Reply and
  * output fields"), and the others read */

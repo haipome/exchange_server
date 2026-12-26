@@ -15,6 +15,7 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(load_cfg_log(root, "log", &settings.log, &settings.log_levels));
     ERR_RET_LN(load_cfg_rpc_svr(root, "svr", &settings.svr));
     ERR_RET_LN(load_cfg_redis(root, "redis", &settings.redis));
+    ERR_RET_LN(read_cfg_bool(root, "kline_1s", &settings.kline_1s, false, false));
     ERR_RET_LN(read_cfg_real(root, "ticker_cache", &settings.ticker_cache, false, 1));
     return 0;
 }

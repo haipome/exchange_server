@@ -6,10 +6,12 @@
  *     klinewriter <config.json>
  *
  * See doc/kline_design.md. One thread does all: it reads what Redis has
- * (kw_redis.c), then the trades (kw_consumer.c), counts them (kw_market.c),
- * and writes what has changed every flush_interval. Only one writer may run.
+ * (kw_redis.c), then the trades (kw_consumer.c), counts them (kw_market.c,
+ * kw_window.c), and every flush_interval pushes the tickers (kw_notify.c) and
+ * writes what has changed. Only one writer may run.
  */
 
+# include <math.h>
 # include <signal.h>
 # include <stdio.h>
 # include <stdlib.h>
@@ -17,6 +19,7 @@
 # include "kw_config.h"
 # include "kw_consumer.h"
 # include "kw_market.h"
+# include "kw_notify.h"
 # include "kw_redis.h"
 # include "nw_log.h"
 # include "nw_loop.h"
@@ -28,9 +31,50 @@
 # define STOP_TIMEOUT       10.0
 # define STOP_INTERVAL      0.02
 
+/* seconds after a whole second at which its tickers are made: the last trades
+ * of the second before are still on their way until then */
+# define TICK_DELAY         0.02
+
+static nw_timer tick_timer;
 static nw_timer stop_timer;
 static double   stop_time;          /* nw_loop_monotonic() when the stop began, 0 before */
 static int      exit_code = EXIT_SUCCESS;
+
+/*
+ * The ticks: every flush_interval by the clock, so that one comes right after
+ * each whole second, when the 24 hours of the tickers have moved on.
+ */
+
+static void start_tick_timer(void);
+
+static void on_tick(nw_timer *timer, void *privdata)
+{
+    double now = nw_loop_now();
+    market_t *market = NULL;
+    while ((market = market_next(market)) != NULL) {
+        if (market_update_ticker(market, now) < 0)
+            log_error("market %u: no memory for its ticker", market->id);
+    }
+    /* first who waits for them: Redis takes longer */
+    notify_tickers();
+    redis_flush();
+    start_tick_timer();
+}
+
+/* one tick at a time, as the clock may be set */
+static void start_tick_timer(void)
+{
+    double now = nw_loop_now();
+    /* a timer can be a little early: the tick that it was for is not due again */
+    double last = floor((now - TICK_DELAY + 0.002) / settings.flush_interval);
+    double next = (last + 1) * settings.flush_interval + TICK_DELAY;
+    nw_timer_set(&tick_timer, next - now, false, on_tick, NULL);
+    nw_timer_start(&tick_timer);
+}
+
+/*
+ * The start and the stop.
+ */
 
 static void on_stop_timer(nw_timer *timer, void *privdata)
 {
@@ -79,6 +123,7 @@ static void on_redis_loaded(void)
         on_redis_failed();
         return;
     }
+    start_tick_timer();
     log_vip("klinewriter started");
 }
 
@@ -110,9 +155,13 @@ int main(int argc, char *argv[])
     if (nw_log_catch_crashes(nw_log_default, NULL) < 0)
         return fail("the handlers of a crash can't be set");
 # endif
+    /* inside the network TCP's own check is enough */
+    rpc_set_checksum(false);
     nw_loop_init();
     log_vip("klinewriter starting: Kafka %s, group %s, Redis %s:%d", settings.kafka.brokers, settings.kafka.group,
             settings.redis.host, settings.redis.port);
+    if (init_notify() < 0)
+        return fail("the port of the tickers can't be opened");
     if (init_redis(on_redis_loaded, on_redis_failed) < 0)
         return fail("the pool of Redis can't be made");
     nw_loop_signal(SIGTERM, on_signal, NULL);
@@ -120,9 +169,11 @@ int main(int argc, char *argv[])
     nw_loop_run();
 
     /* Redis first: no write ends, and gives its place, once the consumer is gone */
+    nw_timer_stop(&tick_timer);
     nw_timer_stop(&stop_timer);
     fini_redis();
     fini_consumer();
+    fini_notify();
     fini_market();
     log_vip("klinewriter stopped");
     nw_log_release(nw_log_default);

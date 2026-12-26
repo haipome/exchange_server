@@ -11,7 +11,7 @@ make                                # builds ../asnw and ../utils first; SAN=1 o
 ./accessws config.json
 ```
 
-It gets the depth and the balances from the matching engine, the trades and orders from Kafka and the tickers from [`klinereader`](../klinereader/README.md). It listens once it has the markets of the engine; without the K-line reader there are no tickers, and the rest works. **Markets that are added to the engine need a restart of accessws too** (the log says so). There is no TLS: put a reverse proxy in front.
+It gets the depth and the balances from the matching engine, the trades and orders from Kafka and the tickers from [`klinewriter`](../klinewriter/README.md). It listens once it has the markets of the engine; without the K-line writer there are no tickers, or those it pushed last, and the rest works. **Markets that are added to the engine need a restart of accessws too** (the log says so). There is no TLS: put a reverse proxy in front.
 
 ## Protocol
 
@@ -59,7 +59,7 @@ What is pushed has a `method`, and `id` null.
 
 For those before: subscribe first, then ask `trade.query`, or `kline.query` for bars, and go on with the trades whose `id` is above its `last_id`.
 
-**The tickers:** at once those of the topic, then each second those that have changed, as `ticker.query` has them:
+**The tickers:** at once those of the topic, then right after each second those that have changed, as `ticker.query` has them:
 
 ```
 {"id": null, "method": "ticker.notify", "params": [[{"market_id": 1, "last": "100.5", …}, …]]}
@@ -101,12 +101,12 @@ A client that reads too slowly is closed, and has to connect and subscribe again
 | `log` | As the engine's |
 | `svr` | `bind`, `thread_count` (at least 1), `max_message_size` (of a request), `buf_limit` (× `max_message_size` is what may wait for a client before it is closed), `idle_timeout`, `ping_interval`, `origin`, `deflate`, `deflate_level`, `deflate_min_size`, `queue_limit` …: see `ut_config.h` and `nw_ws_svr.h` |
 | `matchengine`, `depth_notify` | The rpc port of the engine, and the one that tells of new depth |
-| `klinereader` | The K-line reader |
+| `ticker_notify` | The port of the K-line writer that pushes the tickers. `max_pkg_size` has to hold all of them, about 200 bytes for each market |
 | `kafka.brokers`, `kafka.config` | Required; more properties of librdkafka |
 | `auth_url` | Of the web site, to check a token; without it nobody can log in |
 | `auth_timeout`, `auth_connections` | Seconds, default 5; connections of each worker thread to the web site, default 32: when accessws was restarted, all users come at once, and those that wait too long get error 5 |
 | `depth_levels` | The numbers of levels of a side that a client may choose from: 8 at most, from few to many, each 1 to 1000; default `[10, 20, 50]`. The engine is asked once for all of them, for the most |
-| `trades_interval`, `ticker_interval` | Seconds that trades and orders are gathered, default 0.1; between two looks at the tickers, default 1 |
+| `trades_interval` | Seconds that trades and orders are gathered, default 0.1 |
 | `max_subscriptions` | Of a connection, default 100 |
 
 On 4 cores with everything on them: 10,000 clients on the depth of a market, 50,000 messages a second, take 0.4 of a core; half of the messages are there 20 ms after the engine made the depth, 99% after 43 ms, the client that counts them included. A message is 500 bytes compressed. 10,000 users who all trade (20,000 orders and cancels a second), each on its three channels: 27,000 messages a second, 0.3 of a core, and no more than 0.02 of a core of the engine.

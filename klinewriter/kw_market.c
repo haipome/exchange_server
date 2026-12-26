@@ -8,12 +8,11 @@
  * All of it runs on the main thread.
  */
 
-# include <math.h>
 # include <stdlib.h>
 # include <string.h>
 
+# include "kw_config.h"
 # include "kw_market.h"
-# include "nw_loop.h"
 # include "ut_misc.h"
 
 # define DAY            86400
@@ -43,14 +42,6 @@ static int list_add(bar_list *list, const kline_bar *bar)
     list->bars[list->count] = *bar;
     list->count++;
     return 0;
-}
-
-static void list_drop_first(bar_list *list, uint32_t count)
-{
-    if (count == 0)
-        return;
-    memmove(list->bars, list->bars + count, (list->count - count) * sizeof(kline_bar));
-    list->count -= count;
 }
 
 /*
@@ -105,7 +96,8 @@ void fini_market(void)
             continue;
         for (int j = 0; j < KLINE_STORED_COUNT; j++)
             free(market->series[j].closed.bars);
-        free(market->day.bars);
+        window_clear(&market->window);
+        free(market->ticker);
         free(market);
     }
     free(markets);
@@ -116,6 +108,13 @@ void fini_market(void)
 /*
  * The trades.
  */
+
+int market_series_count(void)
+{
+    if (settings.kline_1s)
+        return KLINE_STORED_COUNT;
+    return KLINE_1S;
+}
 
 static int series_add(bar_series *series, int64_t seconds, const kline_bar *trade)
 {
@@ -138,29 +137,6 @@ static int series_add(bar_series *series, int64_t seconds, const kline_bar *trad
     return 0;
 }
 
-static int64_t day_start(double now)
-{
-    return (int64_t)now / 60 * 60 - DAY;
-}
-
-/* the last 1m bar has changed, or is new. Of the bars before the day only
- * the last is kept: its close is the price at the start of the day */
-static int update_day(bar_list *day, const kline_bar *last)
-{
-    if (day->count > 0 && day->bars[day->count - 1].start == last->start) {
-        day->bars[day->count - 1] = *last;
-        return 0;
-    }
-    int64_t start = day_start(nw_loop_now());
-    uint32_t old = 0;
-    while (old + 1 < day->count && day->bars[old + 1].start < start)
-        old++;
-    /* not one by one: a move of all of them each minute would be waste */
-    if (old >= 60)
-        list_drop_first(day, old);
-    return list_add(day, last);
-}
-
 int market_add_trade(market_t *market, const trade_t *trade)
 {
     if (trade->id <= market->last_id)
@@ -170,11 +146,11 @@ int market_add_trade(market_t *market, const trade_t *trade)
     bar.volume = dec128_from_dec(trade->amount);
     bar.value = dec128_from_dec(trade->money);
     bar.count = 1;
-    for (int i = 0; i < KLINE_STORED_COUNT; i++) {
+    for (int i = 0; i < market_series_count(); i++) {
         if (series_add(&market->series[i], kline_intervals[i].seconds, &bar) < 0)
             return -1;
     }
-    if (update_day(&market->day, &market->series[KLINE_1M].current) < 0)
+    if (window_add(&market->window, &bar) < 0)
         return -1;
     market->trades[market->trade_count % KLINE_TRADES_MAX] = *trade;
     market->trade_count++;
@@ -187,14 +163,9 @@ void market_load_current(market_t *market, kline_stored stored, const kline_bar 
     market->series[stored].current = *bar;
 }
 
-int market_load_day(market_t *market, const kline_bar *bar)
-{
-    return list_add(&market->day, bar);
-}
-
 bool market_changed(const market_t *market)
 {
-    return market->last_id != market->stored_id;
+    return market->last_id != market->stored_id || market->ticker_changed;
 }
 
 void market_clear_changed(market_t *market)
@@ -207,6 +178,7 @@ void market_clear_changed(market_t *market)
     }
     market->trade_count = 0;
     market->stored_id = market->last_id;
+    market->ticker_changed = false;
 }
 
 uint32_t market_waiting_bars(void)
@@ -215,7 +187,8 @@ uint32_t market_waiting_bars(void)
 }
 
 /*
- * The ticker: the 1440 whole minutes before this one, and this one.
+ * The ticker: of the 86400 whole seconds before this one, and what this one
+ * has so far.
  */
 
 /* last / open - 1 */
@@ -230,44 +203,52 @@ static dec_t price_change(dec_t open, dec_t last)
     return change;
 }
 
-bool market_put_ticker(market_t *market, double now, json_writer *json)
+static void put_ticker(json_writer *json, const market_t *market, const kline_bar *sum)
 {
-    const bar_list *day = &market->day;
-    if (day->count == 0)
-        return false;
-    int64_t start = day_start(now);
-    uint32_t i = 0;
-    while (i < day->count && day->bars[i].start < start)
-        i++;
-
-    dec_t last = day->bars[day->count - 1].close;
-    /* the price at the start of the day: of the bar before it, or of the first
-     * in it if the market is younger */
-    dec_t open;
-    if (i > 0)
-        open = day->bars[i - 1].close;
-    else
-        open = day->bars[0].open;
-    kline_bar sum;
-    kline_bar_empty(&sum, start, last);
-    if (i < day->count) {
-        sum = day->bars[i];
-        i++;
-    }
-    for (; i < day->count; i++)
-        kline_bar_add(&sum, &day->bars[i]);
-
     json_begin_obj(json);
     json_add_uint(json, "market_id", market->id);
-    json_add_str(json, "open", dec_str(open, false));
-    json_add_str(json, "high", dec_str(sum.high, false));
-    json_add_str(json, "low", dec_str(sum.low, false));
-    json_add_str(json, "last", dec_str(last, false));
-    json_add_str(json, "change", dec_str(price_change(open, last), false));
-    json_add_str(json, "volume", dec128_str(sum.volume, false));
-    json_add_str(json, "value", dec128_str(sum.value, false));
-    json_add_uint(json, "count", sum.count);
+    json_add_str(json, "open", dec_str(sum->open, false));
+    json_add_str(json, "high", dec_str(sum->high, false));
+    json_add_str(json, "low", dec_str(sum->low, false));
+    json_add_str(json, "last", dec_str(sum->close, false));
+    json_add_str(json, "change", dec_str(price_change(sum->open, sum->close), false));
+    json_add_str(json, "volume", dec128_str(sum->volume, false));
+    json_add_str(json, "value", dec128_str(sum->value, false));
+    json_add_uint(json, "count", sum->count);
     json_add_uint(json, "last_id", market->last_id);
     json_end_obj(json);
-    return true;
+}
+
+/* keep the text of json as the ticker, if it is another than before */
+static int keep_ticker(market_t *market, json_writer *json)
+{
+    const char *text = json_writer_data(json, NULL);
+    if (text == NULL)
+        return -1;
+    if (market->ticker != NULL && strcmp(market->ticker, text) == 0)
+        return 0;
+    char *copy = strdup(text);
+    if (copy == NULL)
+        return -1;
+    free(market->ticker);
+    market->ticker = copy;
+    market->ticker_changed = true;
+    return 0;
+}
+
+int market_update_ticker(market_t *market, double now)
+{
+    bool moved = window_move(&market->window, (int64_t)now - DAY);
+    if (!moved && market->ticker != NULL && market->ticker_id == market->last_id)
+        return 0;
+    kline_bar sum;
+    if (!window_sum(&market->window, &sum))
+        return 0;
+    json_writer json;
+    json_writer_init(&json, 0);
+    put_ticker(&json, market, &sum);
+    int ret = keep_ticker(market, &json);
+    json_writer_clear(&json);
+    market->ticker_id = market->last_id;
+    return ret;
 }

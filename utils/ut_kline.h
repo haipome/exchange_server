@@ -35,6 +35,7 @@ typedef enum kline_stored {
     KLINE_15M,
     KLINE_1H,
     KLINE_1D,
+    KLINE_1S,                       /* the last, as it is an option: kline_1s in the configs */
     KLINE_STORED_COUNT,
 } kline_stored;
 
@@ -50,13 +51,13 @@ extern const kline_interval kline_intervals[KLINE_STORED_COUNT];
  * [start, "open", "high", "low", "close", "volume", "value", count] */
 typedef struct kline_bar {
     int64_t     start;              /* seconds since the epoch */
+    uint64_t    count;              /* of trades */
     dec_t       open;
     dec_t       high;
     dec_t       low;
     dec_t       close;
     dec128_t    volume;             /* the sum of the amounts of the trades, in stock */
     dec128_t    value;              /* of their values, in money */
-    uint64_t    count;              /* of trades */
 } kline_bar;
 
 /* the key of a market: name is "last_id", "trades", or that of an interval */

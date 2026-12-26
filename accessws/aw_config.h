@@ -21,7 +21,7 @@ typedef struct aw_settings {
     nw_ws_svr_cfg svr;
     rpc_pool_cfg  matchengine;          /* the depth, and the list of the markets */
     rpc_clt_cfg   depth_notify;         /* the port of the engine that says which depth is new */
-    rpc_pool_cfg  klinereader;          /* the tickers */
+    rpc_clt_cfg   ticker_notify;        /* the port of the K-line writer that has the tickers */
     as_kafka_consumer_cfg kafka;        /* the trades and the orders */
     char         *auth_url;             /* of the web site, to check a token; NULL: nobody can log in */
     double        auth_timeout;
@@ -29,7 +29,6 @@ typedef struct aw_settings {
     uint32_t      depth_levels[DEPTH_LEVELS_COUNT_MAX];     /* of each side, from few to many */
     uint32_t      depth_levels_count;
     double        trades_interval;      /* seconds that trades and orders are gathered for one message */
-    double        ticker_interval;      /* seconds from a look at the tickers to the next */
     uint32_t      max_subscriptions;    /* of a connection */
 } aw_settings;
 

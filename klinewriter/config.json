@@ -15,6 +15,13 @@
         "db": 0,
         "timeout": 5
     },
+    "ticker_notify": {
+        "bind": "tcp@127.0.0.1:7616",
+        "max_pkg_size": 65536,
+        "buf_limit": 256,
+        "heartbeat_timeout": 10
+    },
     "flush_interval": 1,
+    "kline_1s": false,
     "ack_delay": 120
 }

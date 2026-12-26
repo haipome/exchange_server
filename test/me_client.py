@@ -23,6 +23,7 @@ CMD_DEPTH_NOTIFY = 208          # pushed on the depth_notify port
 CMD_ASSET_NOTIFY = 209        # there too
 CMD_MARKET_LIST = 301
 CMD_MARKET_STATUS = 303
+CMD_TICKER_NOTIFY = 505         # pushed by klinewriter, on its ticker_notify port
 
 ASK, BID = 1, 2
 

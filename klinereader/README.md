@@ -23,10 +23,10 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 | `trade.query` | 504 | `market_id, limit` | `{"last_id", "trades": [trade, ...]}`, the newest first, 100 at most |
 
 - **`kline.query`** gives `limit` bars (1 to 1000), the last of which begins before `end_time` (seconds since the epoch, 0 for now). For the bars before those, ask again with the start of the first one as `end_time`.
-- `interval`: `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`, `1w`, `1M`. `tz` is a time zone, in whole hours east of UTC (-12 to 14): it moves the bars of 2h to 12h, which begin at a multiple of their length from its midnight. Days, weeks (from Monday) and months are always of UTC.
+- `interval`: `1s` (with `kline_1s`), `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`, `1w`, `1M`. `tz` is a time zone, in whole hours east of UTC (-12 to 14): it moves the bars of 2h to 12h, which begin at a multiple of their length from its midnight. Days, weeks (from Monday) and months are always of UTC.
 - **A bar** is `[start, "open", "high", "low", "close", "volume", "value", count]`: volume in stock, value in money, count of trades. A time with no trade has a bar with the last price and no volume; before the first trade of a market there are none, so there can be fewer than `limit`.
-- How far back: `1m` to `5m` 7 days, `15m` and `30m` 90 days, `1h` to `12h` a year, days and longer all there is.
-- **A ticker:** `market_id, open, high, low, last, change, volume, value, count, last_id`, of the last 24 hours. `open` is the price 24 hours ago, `change` is `last / open - 1`. It follows the trades each second; what is older than 24 hours leaves it minute by minute. The reader keeps the tickers for `ticker_cache`, so one can be up to 2 seconds old, with the second between two writes.
+- How far back: `1s` a day, `1m` to `5m` 7 days, `15m` and `30m` 90 days, `1h` to `12h` a year, days and longer all there is.
+- **A ticker:** `market_id, open, high, low, last, change, volume, value, count, last_id`, of the last 24 hours. `open` is the price 24 hours ago, `change` is `last / open - 1`. It follows the trades each second; what is older than 24 hours leaves it second by second. The reader keeps the tickers for `ticker_cache`, so one can be up to 2 seconds old, with the second between two writes.
 - **A trade:** `id, time, side, price, amount`; the side is the taker's, 1 ask, 2 bid.
 - `last_id` is the id of the last trade that is counted: a client that gets the trades as they come adds those with a greater id by itself.
 
@@ -43,6 +43,7 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 | `redis.host`, `port`, `password`, `db` | A replica, or the primary |
 | `redis.pool_size` | Connections of each thread, default 2 |
 | `redis.max_pending` | Queries of a thread that may wait, default 100000: more are refused |
+| `kline_1s` | `true`: the interval `1s` can be asked for, of the last day; the writer has to have it on too. Default `false` |
 | `ticker_cache` | Seconds that the tickers are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked |
 | `redis.timeout` | Seconds a query may take, default 5: set it to less than its caller waits, 2 say |
 

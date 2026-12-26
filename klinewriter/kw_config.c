@@ -31,7 +31,9 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(load_cfg_redis(root, "redis", &settings.redis));
     /* one write at a time */
     settings.redis.size = 1;
+    ERR_RET_LN(load_cfg_rpc_svr(root, "ticker_notify", &settings.ticker_notify));
     ERR_RET_LN(read_cfg_real(root, "flush_interval", &settings.flush_interval, false, 1));
+    ERR_RET_LN(read_cfg_bool(root, "kline_1s", &settings.kline_1s, false, false));
     ERR_RET_LN(read_cfg_real(root, "ack_delay", &settings.ack_delay, false, 120));
     return 0;
 }
@@ -42,8 +44,12 @@ static int check_settings(void)
         fprintf(stderr, "config: redis.timeout: less than 0\n");
         return -1;
     }
-    if (settings.flush_interval <= 0) {
-        fprintf(stderr, "config: flush_interval: more than 0\n");
+    if (settings.ticker_notify.thread_count != 0) {
+        fprintf(stderr, "config: ticker_notify.thread_count: 0, the server runs on the main thread\n");
+        return -1;
+    }
+    if (settings.flush_interval <= 0 || settings.flush_interval > 1) {
+        fprintf(stderr, "config: flush_interval: more than 0, 1 at most\n");
         return -1;
     }
     if (settings.ack_delay < 0) {

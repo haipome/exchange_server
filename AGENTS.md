@@ -122,7 +122,7 @@ make -C accesshttp && python3 test/ah_test.py matchengine/matchengine accesshttp
 make -C historywriter && make -C historyreader                                            # they need libmariadb-dev
 (cd test && python3 history_test.py ../matchengine/matchengine ../historywriter/historywriter ../historyreader/historyreader ../accesshttp/accesshttp ./me_bench)   # the history, 40 s; needs Kafka and mysqld
 make -C klinewriter && make -C klinereader                                                # they need libhiredis-dev
-python3 test/kline_test.py matchengine/matchengine klinewriter/klinewriter klinereader/klinereader accesshttp/accesshttp    # K-lines, 30 s; needs Kafka and redis-server
+python3 test/kline_test.py matchengine/matchengine klinewriter/klinewriter klinereader/klinereader accesshttp/accesshttp    # K-lines, 45 s; needs Kafka and redis-server
 make -C accessws                       # needs zlib1g-dev and libcurl4-openssl-dev
 python3 test/ws_test.py matchengine/matchengine klinewriter/klinewriter klinereader/klinereader accesshttp/accesshttp accessws/accessws test/me_bench    # accessws, 1 minute; needs Kafka and redis-server
 make -C utils/test test                # utils tests, about 6 minutes

@@ -9,6 +9,7 @@
 # include <stdbool.h>
 # include <stdint.h>
 
+# include "kw_window.h"
 # include "ut_kline.h"
 
 /* ids of markets are small, and are an index here */
@@ -42,8 +43,11 @@ typedef struct market_t {
     uint64_t    last_id;            /* the last trade that is counted */
     uint64_t    stored_id;          /* last_id as Redis has it, once the write under way is done */
     bar_series  series[KLINE_STORED_COUNT];
-    /* the 1m bars of the last 24 hours, and one before them: the ticker */
-    bar_list    day;
+    /* the ticker, and the last 24 hours that it is made of */
+    window_t    window;
+    char       *ticker;             /* JSON, as market_update_ticker made it last; NULL for none */
+    uint64_t    ticker_id;          /* last_id then */
+    bool        ticker_changed;     /* Redis does not have it */
     /* the trades that Redis does not have, the last KLINE_TRADES_MAX of them:
      * trade_count of them came, trade i is at i % KLINE_TRADES_MAX */
     trade_t     trades[KLINE_TRADES_MAX];
@@ -60,10 +64,11 @@ market_t *market_next(const market_t *market);
 /* count a trade, if it is not counted yet. -1 without memory */
 int market_add_trade(market_t *market, const trade_t *trade);
 
-/* a bar that Redis has, at the start: the last one of an interval, and the 1m
- * bars of the day, from the oldest on */
+/* the stored intervals that Redis gets: all, or all but the last, KLINE_1S */
+int market_series_count(void);
+
+/* the last bar that Redis has of an interval, at the start */
 void market_load_current(market_t *market, kline_stored stored, const kline_bar *bar);
-int market_load_day(market_t *market, const kline_bar *bar);
 
 /* does it have anything that Redis does not */
 bool market_changed(const market_t *market);
@@ -73,8 +78,9 @@ void market_clear_changed(market_t *market);
 /* closed bars, of all markets, that Redis does not have */
 uint32_t market_waiting_bars(void);
 
-/* the ticker at a time, as JSON. A market with no bar at all has none: false */
-bool market_put_ticker(market_t *market, double now, json_writer *json);
+/* make the ticker anew, if it is not that of the second of now, or of the
+ * last trade. -1 without memory */
+int market_update_ticker(market_t *market, double now);
 
 void fini_market(void);
 
