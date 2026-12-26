@@ -49,7 +49,7 @@ What is pushed has a `method`, and `id` null.
 ```
 
 - `full`: true: put it in place of what you have. False: set the amount of each price; the amount `"0"` takes the price away.
-- `prev_version` is the `version` you have. If it ever is not, subscribe again, which brings the whole depth. It also comes by itself, when it is shorter than what has changed.
+- `prev_version` is the `version` you have. If it ever is not, subscribe again, which brings the whole depth. It also comes by itself: when it is shorter than what has changed, and after `depth_full_interval` (60 s) with the next change, so that a client that has made a mistake is right again.
 
 **The trades:** every trade, those of `trades_interval` (0.1 s) in one message, the oldest first:
 
@@ -106,6 +106,7 @@ A client that reads too slowly is closed, and has to connect and subscribe again
 | `auth_url` | Of the web site, to check a token; without it nobody can log in |
 | `auth_timeout`, `auth_connections` | Seconds, default 5; connections of each worker thread to the web site, default 32: when accessws was restarted, all users come at once, and those that wait too long get error 5 |
 | `depth_levels` | The numbers of levels of a side that a client may choose from: 8 at most, from few to many, each 1 to 1000; default `[10, 20, 50]`. The engine is asked once for all of them, for the most |
+| `depth_full_interval` | Seconds after which the whole depth is sent again, with the next change, to those who have it already; default 60, 0 for never |
 | `trades_interval` | Seconds that trades and orders are gathered, default 0.1 |
 | `max_subscriptions` | Of a connection, default 100 |
 

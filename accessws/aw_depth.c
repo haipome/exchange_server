@@ -7,7 +7,9 @@
  * most levels that a client can have: the topics of fewer have the first of
  * them. For each topic that is used it is compared with what was published
  * last, and published: the whole of it, for who comes later, and the levels
- * that have changed.
+ * that have changed. Once in depth_full_interval those who are there already
+ * get the whole of it too: a client that has made a mistake with the changes is
+ * right again then.
  *
  * A topic that has got its first user is found by a look at all of them, every
  * SCAN_INTERVAL, and asked for at once. One that has lost the last is
@@ -28,6 +30,7 @@
 # include "aw_private.h"
 # include "aw_server.h"
 # include "aw_topic.h"
+# include "nw_loop.h"
 # include "nw_timer.h"
 # include "ut_dec.h"
 # include "ut_define.h"
@@ -57,6 +60,7 @@ typedef struct depth_topic {
     uint32_t    topic;
     bool        active;             /* it is used, and kept up to date */
     depth_t     last;               /* as it was published last */
+    double      full_time;          /* nw_loop_monotonic() when all on it got the whole of it last */
 } depth_topic;
 
 /* the depth of a market and a step: one query, for the topics of all numbers
@@ -221,6 +225,20 @@ static void copy_side(side_t *to, const side_t *from)
     to->count = from->count;
 }
 
+/* does everybody get the whole depth, and not what has changed */
+static bool is_full_due(const depth_topic *depth, const message_t *message)
+{
+    /* the first: nobody has anything yet */
+    if (message->prev_version == 0)
+        return true;
+    /* most levels have moved: the whole is shorter than what has changed */
+    if (message->full_size <= message->update_size)
+        return true;
+    if (settings.depth_full_interval == 0)
+        return false;
+    return nw_loop_monotonic() - depth->full_time >= settings.depth_full_interval;
+}
+
 /* next is the depth now, of as many levels as a topic can have, or more */
 static void publish_depth(depth_topic *depth, double time)
 {
@@ -256,10 +274,10 @@ static void publish_depth(depth_topic *depth, double time)
         log_error("no memory for a depth");
         return;
     }
-    /* most levels have moved: the whole is shorter than what has changed */
-    if (message.full_size <= message.update_size) {
+    if (is_full_due(depth, &message)) {
         message.update = message.full;
         message.update_size = message.full_size;
+        depth->full_time = nw_loop_monotonic();
     }
     server_publish(&message);
     depth->last.version = next.version;

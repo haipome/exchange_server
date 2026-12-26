@@ -38,6 +38,7 @@
     "auth_timeout": 5,
     "auth_connections": 32,
     "depth_levels": [10, 20, 50],
+    "depth_full_interval": 60,
     "trades_interval": 0.1,
     "max_subscriptions": 100
 }

@@ -58,6 +58,7 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(read_cfg_real(root, "auth_timeout", &settings.auth_timeout, false, 5));
     ERR_RET_LN(read_cfg_uint32(root, "auth_connections", &settings.auth_connections, false, 32));
     ERR_RET_LN(read_depth_levels(root));
+    ERR_RET_LN(read_cfg_real(root, "depth_full_interval", &settings.depth_full_interval, false, 60));
     ERR_RET_LN(read_cfg_real(root, "trades_interval", &settings.trades_interval, false, 0.1));
     ERR_RET_LN(read_cfg_uint32(root, "max_subscriptions", &settings.max_subscriptions, false, 100));
     return 0;
@@ -68,6 +69,10 @@ static int check_settings(void)
     /* 0 is no worker threads, which have the subscriptions (aw_server.c) */
     if (settings.svr.thread_count == 0) {
         fprintf(stderr, "config: svr.thread_count: at least 1\n");
+        return -1;
+    }
+    if (settings.depth_full_interval < 0) {
+        fprintf(stderr, "config: depth_full_interval: less than 0\n");
         return -1;
     }
     if (settings.trades_interval <= 0) {

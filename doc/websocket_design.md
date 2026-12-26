@@ -85,6 +85,8 @@ The protocol is in `accessws/README.md`.
 
 The matching engine makes the depth of a market anew every `depth_interval_ms`, if its book has changed, and says so on its depth notification port (`matchengine_design.md`, section 13). accessws then asks `depth.query` once for each step of that market that somebody is on. One query of a step runs at a time; if a notification comes meanwhile, one more follows. After the port is connected again, all topics in use are asked for.
 
+**The whole again, once a minute** (`depth_full_interval`): a client that follows the versions misses nothing. But one that does not look at them, or that has a bug in the way it puts the changes in, keeps a wrong level until its price changes. So each topic is sent whole again with the first change after 60 s. It is a few KB for each connection in a minute, and a client has nothing to do for it: a whole depth takes the place of what it has. A book that does not change is not sent.
+
 **The number of levels** is the client's to choose, of those in the config (`depth_levels`, 10, 20 and 50): few levels are less traffic. The engine is asked for the most, once, and the topics of fewer take the first of them: so the choice costs the engine nothing. For each number that is in use, accessws compares, writes and compresses once.
 
 Only `"0"` (not merged) and the `depth_steps` of a market can be subscribed to: any other step would be one more query of the engine for each depth, and a client could ask for thousands.

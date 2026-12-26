@@ -28,6 +28,7 @@ typedef struct aw_settings {
     uint32_t      auth_connections;     /* to the web site, of each worker thread */
     uint32_t      depth_levels[DEPTH_LEVELS_COUNT_MAX];     /* of each side, from few to many */
     uint32_t      depth_levels_count;
+    double        depth_full_interval;  /* seconds after which a depth is sent whole again, 0 for never */
     double        trades_interval;      /* seconds that trades and orders are gathered for one message */
     uint32_t      max_subscriptions;    /* of a connection */
 } aw_settings;

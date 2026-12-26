@@ -36,6 +36,7 @@ LEVELS = (5, 10, 20)    # depth_levels: fewer than the shipped, so that levels g
 ERR_ARGUMENT, ERR_UNAVAILABLE, ERR_NO_METHOD, ERR_TIMEOUT = 1, 3, 4, 5
 ERR_AUTH_REQUIRED, ERR_AUTH_FAILED, ERR_BUSY, ERR_TOO_MANY = 6, 7, 8, 9
 AUTH_TIMEOUT = 1
+FULL_INTERVAL = 2       # depth_full_interval
 check = T.check
 
 
@@ -363,6 +364,35 @@ def trades_flow(h, client, market):
     return client.trades.get(market)
 
 
+def test_full(h, btc):
+    """the whole depth comes again after FULL_INTERVAL, with the next change: a mistake of the client is gone then"""
+    c, key = Client(), (btc, LEVELS[-1], "0")
+    c.subscribe("depth", *key)
+    wait_for("the depth", lambda: key in c.depth)
+    start, fulls, updates = time.time(), c.fulls[key], c.updates
+    c.depth[key][1]["77777"] = "1"
+    times, wrong_until = [], None
+    price = c.book(key)["bids"][0][0]
+    while time.time() - start < 2.6 * FULL_INTERVAL:
+        # one level changes, so what has changed is always the shorter
+        order = h.call("order.put_limit", 1, btc, BID, "0.001", price)[1]
+        time.sleep(0.15)
+        h.call("order.cancel", 1, btc, order["id"])
+        time.sleep(0.15)
+        if c.fulls[key] > fulls:
+            fulls = c.fulls[key]
+            times.append(time.time() - start)
+        if wrong_until is None and "77777" not in c.depth[key][1]:
+            wrong_until = time.time() - start
+    # the first may come early: the topic was in use before
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    check(gaps and all(FULL_INTERVAL - 0.4 < gap < FULL_INTERVAL + 1 for gap in gaps), f"the whole depth came after {times} s")
+    check(wrong_until is not None and wrong_until < FULL_INTERVAL + 1, f"the mistake was there for {wrong_until} s")
+    check(c.updates - updates > 5 and not c.wrong, f"{c.updates - updates} updates, wrong: {c.wrong[:1]}")
+    same_depth(h, c, key)
+    c.ws.close()
+
+
 def test_forget(h, btc):
     """nobody on a topic: it is forgotten; and who comes again has a new full one, and what is new"""
     key = (btc, 10, "10")
@@ -457,6 +487,7 @@ def main():
         cfg["kafka"].update(brokers=T.KAFKA)
         cfg["auth_url"], cfg["auth_timeout"] = f"http://127.0.0.1:{SITE_PORT}/auth?a=1", AUTH_TIMEOUT
         cfg["depth_levels"], cfg["max_subscriptions"] = list(LEVELS), 5
+        cfg["depth_full_interval"] = FULL_INTERVAL
     kw, kr, ws = Program(kw_bin, work, kw_cfg), Program(kr_bin, work, kr_cfg), Program(ws_bin, work, ws_cfg)
     server = access = None
     try:
@@ -488,6 +519,7 @@ def main():
         test_requests(h, btc, eth, steps)
         test_auth(h, A)
         first, clients, users, since = test_load(h, eng, bench_bin, btc, eth, steps, rnd)
+        test_full(h, btc)
         test_forget(h, btc)
         test_restart(h, eng, clients, users, since, bench_bin)
         test_slow(ws, bench_bin, btc, steps, clients)
