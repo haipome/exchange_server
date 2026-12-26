@@ -7,7 +7,7 @@ Trades are made up here, over a year, and every interval is compared with
 what is counted here from the trades, one by one; and so are the tickers, each
 second while trades leave their 24 hours. Then trades come all the time, while
 the writer is killed and Redis loses its last writes, and all is compared
-again; and then with the bars of a second switched off, and on again. Needs a Kafka (as me_test.py), redis-server, and the Python
+again. Needs a Kafka (as me_test.py), redis-server, and the Python
 packages redis and confluent_kafka.
 """
 import json
@@ -72,42 +72,22 @@ class Market:
         self.id, self.trades = id, []
         self.bars = {name: {} for name in STORED}       # start -> [open, high, low, close, volume, value, count]
         self.last = dict.fromkeys(STORED, 0)
-        self.window = self.bars["1s"]       # what the writer has the ticker from: start -> bar, as above
-        self.kline_1s = True
 
     def add(self, id, t, side, price, amount):
         value = price * amount
         self.trades.append((id, t, side, price, amount))
         trade = [price, price, price, price, amount, value, 1]
         for name, (seconds, _) in STORED.items():
-            if name == "1s" and not self.kline_1s:
-                continue
             start = max(int(t) // seconds * seconds, self.last[name])   # a clock that stepped back
             self.last[name] = start
             add_bar(self.bars[name].setdefault(start, [price, price, price, price, D(0), D(0), 0]), trade)
-        if self.window is not self.bars["1s"]:
-            add_bar(self.window.setdefault(max(int(t), max(self.window)), [price, price, price, price, D(0), D(0), 0]), trade)
         return json.dumps({"i": id, "t": t, "mi": self.id, "m": "X", "ts": side, "p": str(price), "q": str(amount),
                            "mn": str(value), "ao": 1, "au": 1, "af": "0", "afi": 1, "bo": 2, "bu": 2, "bf": "0", "bfi": 1})
 
 
-    def restarted(self, kline_1s):
-        """the writer has started again, and has the window from what is in Redis: for each minute the bars of its
-        seconds, if those have all of its trades, or else the bar of the minute"""
-        self.kline_1s, self.window = kline_1s, {}
-        seconds = {}
-        for start, bar in self.bars["1s"].items():
-            seconds.setdefault(start // 60 * 60, {})[start] = bar
-        for start, bar in self.bars["1m"].items():
-            own = seconds.get(start, {})
-            if kline_1s and sum(b[6] for b in own.values()) == bar[6]:
-                self.window.update({s: list(b) for s, b in own.items()})
-            else:
-                self.window[start] = list(bar)
-
     def ticker(self, start):
         """of the window that begins at start"""
-        bars = self.window
+        bars = self.bars["1s"]
         before = [s for s in bars if s < start]
         inside = [bars[s] for s in sorted(bars) if s >= start]
         last = self.trades[-1][3]
@@ -381,30 +361,6 @@ def test_failures(h, trades, markets, rnd, writer, server):
     check("Redis has lost writes" in writer.log_text(), "the log of the lost writes")
 
 
-def test_switch(h, trades, markets, writer, reader, kline_1s):
-    """the writer and the reader started again with kline_1s off, or on"""
-    for program in (writer, reader):
-        program.stop()
-        cfg = json.load(open(program.config))
-        cfg["kline_1s"] = kline_1s
-        json.dump(cfg, open(program.config, "w"))
-        program.start()
-    wait_for("the reader", lambda: h.call("ticker.list")[0] == 0)
-    code = h.call("kline.query", markets[0].id, "1s", 0, 10)[0]
-    check(code == (0 if kline_1s else ERR_ARGUMENT), f"kline_1s {kline_1s}: {code}")
-    for market in markets:
-        market.restarted(kline_1s)
-    wait_for("the tickers", lambda: "klinewriter started" in writer.log_text())
-    time.sleep(1)
-    for market in markets:
-        compare_ticker(h, market)
-        trades.add(market, round(time.time(), 6))
-    trades.producer.flush()
-    for market in markets:
-        wait_for(f"market {market.id}", lambda: h.call("ticker.query", market.id)[1]["last_id"] == market.trades[-1][0])
-        compare_ticker(h, market)
-
-
 def main():
     engine_bin, writer_bin, reader_bin, access_bin = (os.path.abspath(p) for p in sys.argv[1:5])
     work = tempfile.mkdtemp(prefix="kline_test_")
@@ -423,13 +379,11 @@ def main():
         cfg["redis"]["port"] = REDIS_PORT
         cfg["flush_interval"], cfg["ack_delay"] = 0.2, 4
         cfg["ticker_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
-        cfg["kline_1s"] = True
 
     def reader_cfg(cfg):
         cfg["redis"]["port"] = REDIS_PORT
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{READER_PORT}"
         cfg["ticker_cache"] = TICKER_CACHE
-        cfg["kline_1s"] = True
     writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
     server = access = None
     try:
@@ -458,8 +412,6 @@ def main():
         writer.start()
         compare(h, markets, rnd, 3)
         test_failures(h, trades, markets, rnd, writer, server)
-        for kline_1s in (False, True):
-            test_switch(h, trades, markets, writer, reader, kline_1s)
         # not a trade: the writer says which, and ends
         trades.producer.produce(T.TOPICS["trades"], b'{"i": 1}', partition=1)
         trades.producer.flush()

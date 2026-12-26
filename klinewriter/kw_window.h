@@ -25,9 +25,7 @@ typedef struct price_queue {
 } price_queue;
 
 typedef struct window_t {
-    /* the bars in the window: of a second each, but for those that were read
-     * from Redis as bars of a minute (kw_redis.c). A second with no trade has
-     * none */
+    /* the bars of a second in the window. A second with no trade has none */
     kline_bar  *bars;
     uint32_t    first;
     uint32_t    end;                /* one after the last */

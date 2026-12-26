@@ -31,11 +31,11 @@
 
 /* the intervals that are stored: the others are merged from them */
 typedef enum kline_stored {
+    KLINE_1S,
     KLINE_1M,
     KLINE_15M,
     KLINE_1H,
     KLINE_1D,
-    KLINE_1S,                       /* the last, as it is an option: kline_1s in the configs */
     KLINE_STORED_COUNT,
 } kline_stored;
 

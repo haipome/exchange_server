@@ -247,14 +247,12 @@ static int check_bars(const json_val *params, pending_query *query)
     int code = check_market(params, query);
     if (code != 0)
         return code;
-    /* interval: "1m" ... "1M", and "1s" if Redis gets it */
+    /* interval: "1s" ... "1M" */
     char name[8];
     if (get_name(params, 1, name, sizeof(name)) < 0)
         return ERR_INVALID_ARGUMENT;
     const interval_t *interval = interval_find(name);
     if (interval == NULL)
-        return ERR_INVALID_ARGUMENT;
-    if (interval->stored == KLINE_1S && !settings.kline_1s)
         return ERR_INVALID_ARGUMENT;
     /* end_time: bars that begin before it, 0 for now */
     int64_t end;

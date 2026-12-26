@@ -17,7 +17,6 @@ typedef struct kw_settings {
     as_redis_cfg redis;
     rpc_svr_cfg  ticker_notify;     /* the port that the tickers are pushed on */
     double       flush_interval;    /* seconds from one time that the tickers are pushed, and Redis is written, to the next */
-    bool         kline_1s;          /* Redis gets the bars of a second too */
     double       ack_delay;         /* seconds what is in Redis waits for its ack: what Redis may lose */
 } kw_settings;
 

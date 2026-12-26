@@ -22,6 +22,5 @@
         "heartbeat_timeout": 10
     },
     "flush_interval": 1,
-    "kline_1s": false,
     "ack_delay": 120
 }

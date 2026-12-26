@@ -11,13 +11,13 @@
 # define DAY    86400
 
 const kline_interval kline_intervals[KLINE_STORED_COUNT] = {
+    /* a minute more than the 24 hours of the ticker, which are read back from
+     * them from a whole minute on (kw_redis.c) */
+    [KLINE_1S]  = { "1s",  1,    DAY + 60 },
     [KLINE_1M]  = { "1m",  60,   7 * DAY },
     [KLINE_15M] = { "15m", 900,  90 * DAY },
     [KLINE_1H]  = { "1h",  3600, 366 * DAY },
     [KLINE_1D]  = { "1d",  DAY,  0 },
-    /* a minute more than the window of the ticker, which is read back from
-     * them by whole minutes (kw_redis.c) */
-    [KLINE_1S]  = { "1s",  1,    DAY + 60 },
 };
 
 void kline_key(char *buf, size_t size, uint32_t market_id, const char *name)

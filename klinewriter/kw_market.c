@@ -11,7 +11,6 @@
 # include <stdlib.h>
 # include <string.h>
 
-# include "kw_config.h"
 # include "kw_market.h"
 # include "ut_misc.h"
 
@@ -109,13 +108,6 @@ void fini_market(void)
  * The trades.
  */
 
-int market_series_count(void)
-{
-    if (settings.kline_1s)
-        return KLINE_STORED_COUNT;
-    return KLINE_1S;
-}
-
 static int series_add(bar_series *series, int64_t seconds, const kline_bar *trade)
 {
     kline_bar *current = &series->current;
@@ -146,7 +138,7 @@ int market_add_trade(market_t *market, const trade_t *trade)
     bar.volume = dec128_from_dec(trade->amount);
     bar.value = dec128_from_dec(trade->money);
     bar.count = 1;
-    for (int i = 0; i < market_series_count(); i++) {
+    for (int i = 0; i < KLINE_STORED_COUNT; i++) {
         if (series_add(&market->series[i], kline_intervals[i].seconds, &bar) < 0)
             return -1;
     }

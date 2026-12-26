@@ -33,7 +33,6 @@ static int read_settings(const json_val *root)
     settings.redis.size = 1;
     ERR_RET_LN(load_cfg_rpc_svr(root, "ticker_notify", &settings.ticker_notify));
     ERR_RET_LN(read_cfg_real(root, "flush_interval", &settings.flush_interval, false, 1));
-    ERR_RET_LN(read_cfg_bool(root, "kline_1s", &settings.kline_1s, false, false));
     ERR_RET_LN(read_cfg_real(root, "ack_delay", &settings.ack_delay, false, 120));
     return 0;
 }

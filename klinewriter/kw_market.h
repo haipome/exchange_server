@@ -64,9 +64,6 @@ market_t *market_next(const market_t *market);
 /* count a trade, if it is not counted yet. -1 without memory */
 int market_add_trade(market_t *market, const trade_t *trade);
 
-/* the stored intervals that Redis gets: all, or all but the last, KLINE_1S */
-int market_series_count(void);
-
 /* the last bar that Redis has of an interval, at the start */
 void market_load_current(market_t *market, kline_stored stored, const kline_bar *bar);
 

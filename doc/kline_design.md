@@ -16,7 +16,7 @@ Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implem
 **In scope**
 
 - Bars of every market: open, high, low, close, volume, value and number of trades.
-- Intervals: 1s, as an option (section 3.2); 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h, aligned to a time zone of whole hours; 1d, 1w and 1M in UTC.
+- Intervals: 1s; 1m, 3m, 5m, 15m, 30m; 1h, 2h, 4h, 6h, 12h, aligned to a time zone of whole hours; 1d, 1w and 1M in UTC.
 - Queries of a range of bars, the last bar included, with the id of the last trade that is counted in them (`last_id`).
 - History as far back as Redis keeps each interval (section 8). *Not yet:* a database that keeps every bar, for analysis and to fill Redis again; queries never read it.
 - The ticker of every market: the last 24 hours, rolling, and the last price (section 4.6).
@@ -77,13 +77,11 @@ The writer stores a few intervals, the readers derive the others from them:
 
 | Stored | Derived from it when read |
 |---|---|
-| 1s (option) | — |
+| 1s | — |
 | 1m | 3m, 5m |
 | 15m | 30m |
 | 1h | 2h, 4h, 6h, 12h, in the time zone of the query |
 | 1d UTC | 1w UTC (weeks begin on Monday), 1M UTC (calendar months) |
-
-**The 1s bars are an option**, `kline_1s` in the configs of the writer and of the readers, off by default. The writer always has those of the last 24 hours in memory, for the ticker (section 4.6). With the option it writes them to Redis too, where they can be queried, and where it reads them back at its start.
 
 Every stored interval is updated by every trade (section 4.2): it costs a few comparisons and additions each, and the readers merge few bars.
 
@@ -154,7 +152,7 @@ The database is the archive of the bars, for analysis and to fill Redis again (s
 
 ### 4.5 Start
 
-1. Read from Redis the markets there are (those with a ticker), and of each its `last_id`, the last bar of each stored interval, and for the ticker the 1m bars of the last 24 hours, with the one before them, or with `kline_1s` the 1s bars (section 4.6).
+1. Read from Redis the markets there are (those with a ticker), and of each its `last_id`, the last bar of each stored interval, and for the ticker the 1s bars of the last 24 hours, with the price before them (section 4.6).
 2. Read the trades from the place the group has acked; those already counted are skipped. A group that has acked nothing begins with the oldest trade.
 
 A market that is new begins with its first trade. Redis keeps each stored interval for a limited time (section 8): with a new bar, the script drops those that are too old. A market with no trades drops none, so its last bar, and with it its price, stays for ever.
@@ -175,7 +173,7 @@ For each market, over the last 24 hours, rolling:
 - **To the second:** the window is the 86400 whole seconds before the current one, and what the current one has so far. The writer keeps, for each market, a bar of each second of the last 24 hours that had a trade. When a second has passed, the window moves on, and the bars that have left it are taken out, also of a market that has no new trade.
 - **What it costs:** nothing is a look at all the bars. Volume, value and count are sums that a bar is added to when it comes, and taken off when it leaves. For the highest and the lowest price there is a queue each, of the prices that are or will become the highest: a new price removes those before it that are not higher, as it stays longer; the first is the highest of all (`kw_window.c`). Measured, 1000 markets with 20,000 trades a second, and a bar of each leaving in every second: 0.06 of a core for all the writer does.
 - **Memory:** a bar is 144 bytes, about 170 with the queues and the room to grow (measured). A market with a trade in every second of the day takes 15 MB, up to twice that while its arrays grow; most markets have trades in few of the seconds.
-- **After a restart** the bars of a second are gone from memory. Without `kline_1s` the writer has the 1m bars in their place: they leave the window whole, when their first second does, so for the next 24 hours what is in it can be up to a minute short at its old end; what comes from then on is by the second again. With `kline_1s` it reads the 1s bars back, and the window is right at once. For a minute that Redis has not all the 1s bars of, as the option was off, the 1m bar is taken: the count of trades tells.
+- **After a restart** the writer reads the 1s bars of the last 24 hours back from Redis, of a few markets at a time, and the window is right to the second at once. The price at its start may be of a bar that Redis no longer has as 1s: it comes from the 1m bars.
 - **Pushed right after the second:** the ticks of the writer follow the clock, not its start: one comes 20 ms after each whole second (`TICK_DELAY`), by when the last trades of the second before have arrived. It makes the tickers that have changed, pushes all of them, and then writes to Redis, which takes longer. Measured: the push of 1000 tickers is with its receiver 24 ms after the second; from a trade to the ticker at a WebSocket client it takes 0.5 s on average and 1 s at most, as the trade waits for the end of its second, and none missed the push of its second.
 - **All tickers, each time** (`CMD_TICKER_NOTIFY`, a JSON array, on the port `ticker_notify`; about 200 KB for 1000 markets): who gets them replaces what it has. There is no order to keep, nothing to ask for after a gap, and a new connection gets them at once. The receiver, accessws, finds out what has changed, and sends its clients only that.
 - It goes to Redis in the script of its market (section 4.3), into one hash of all markets, which a reader reads whole for all tickers.
@@ -252,13 +250,13 @@ Readers read Redis only, so what Redis keeps of a stored interval is how far bac
 
 | Interval | Kept in Redis, so queried back to | Bars, 1000 markets |
 |---|---|---|
-| 1s (option) | 1 day | up to 86.4 million, far fewer as most markets are quiet |
+| 1s | 1 day | up to 86.4 million, far fewer as most markets are quiet |
 | 1m | 7 days | up to 10 million |
 | 15m | 90 days | 8.6 million |
 | 1h | 1 year | 8.8 million |
 | 1d UTC | for ever | 0.37 million a year |
 
-At about 200 bytes a bar in a sorted set (measured), that is up to 6 GB without 1s, if every market has a trade in every minute. With 1s each market takes up to 17 MB more, if it has a trade in every second. Bars of no trade are not stored, and most markets are quiet most of the time.
+At about 200 bytes a bar in a sorted set (measured), that is up to 6 GB without the 1s bars, if every market has a trade in every minute. The 1s bars of a market take up to 17 MB, if it has a trade in every second: 1.7 GB for 1000 markets that have one in every tenth second on average (estimate). Bars of no trade are not stored, and most markets are quiet most of the time.
 
 The database keeps every closed bar of every stored interval but 1s, for ever: for 1000 markets, about 36 GB a year at 64 bytes a bar before compression, most of it the 1m bars (estimate).
 
