@@ -3,7 +3,7 @@
  * the messages to them.
  *
  * Threads: the main thread accepts, and makes the messages (aw_depth.c,
- * aw_trades.c, aw_ticker.c): each is written, and compressed, once, and
+ * aw_event.c, aw_ticker.c): each is written, and compressed, once, and
  * handed to every worker thread. A worker thread has its own connections and
  * its own table of who is on which topic, and sends each message to those of
  * its own that want it, with no lock.
