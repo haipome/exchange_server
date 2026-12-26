@@ -301,8 +301,6 @@ static void send_balances(uint32_t user_id, const json_val *result)
     send_to_user(user_id, PRIVATE_ASSET, text);
 }
 
-static void on_retry(nw_timer *timer, void *privdata);
-
 /* the balances of a user could not be had: all of them are asked for again */
 static void ask_again(uint32_t user_id)
 {
@@ -310,9 +308,6 @@ static void ask_again(uint32_t user_id)
     if (user == NULL)
         return;
     user->ask_again = true;
-    if (nw_timer_active(&retry_timer))
-        return;
-    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     nw_timer_start(&retry_timer);
 }
 
@@ -448,6 +443,7 @@ int private_thread_start(void)
     if (users == NULL)
         return -1;
     json_writer_init(&balance_json, 0);
+    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     rpc_pool_cfg cfg = settings.matchengine;
     cfg.size = 1;
     cfg.on_connect = on_engine_connect;

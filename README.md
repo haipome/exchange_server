@@ -153,8 +153,8 @@ For the interface, config and command line, see [`matchengine/README.md`](matche
 ## Layout
 
 ```
-asnw/          Network framework: multithreaded server, client, task queue, WebSocket, log, etc., based on libev; and asynchronous clients of Kafka, MySQL and Redis (as_kafka, as_mysql, as_redis, each a library of its own)
-utils/         Common components: fixed-point numbers, dictionary, skip list, JSON, config, rpc protocol, read-write lock (the log and the crash handler are asnw's nw_log)
+asnw/          A copy of [asnw](https://github.com/haipome/asnw), the network framework: multithreaded server, client, task queue, HTTP, WebSocket, rpc protocol, log, etc., based on libev; and asynchronous clients of Kafka, MySQL and Redis (as_kafka, as_mysql, as_redis, each a library of its own)
+utils/         Common components: fixed-point numbers, dictionary, skip list, JSON, config, read-write lock (the log and the crash handler are asnw's nw_log)
 matchengine/   Matching engine
 accesshttp/    HTTP JSON-RPC to the rpc of the engine and the readers
 accessws/      Depth, trades, tickers, and what is a user's own, to clients over WebSocket
@@ -164,6 +164,7 @@ klinewriter/   Kafka to Redis: K-lines, tickers and the last trades
 klinereader/   K-lines, tickers and the last trades, from Redis, over rpc
 test/          Functional tests (me_test.py, ah_test.py of accesshttp, history_test.py of the history, kline_test.py of the K-lines, ws_test.py of accessws), crash test (me_crash_test.py), the benchmark tool (me_bench.c) and its prices (prices.json)
 doc/           Design documents
+scripts/       sync_asnw.sh: copies asnw from its repository, or checks the copy
 ```
 
 ## Key design

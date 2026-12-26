@@ -4,7 +4,8 @@
 #   make TSAN=1     with ThreadSanitizer
 
 CC      := gcc
-CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw -I../utils
+CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP
+CFLAGS  += -I../asnw/base -I../asnw/http -I../asnw/clients -I../asnw/rpc -I../utils
 LDLIBS  := -lrdkafka -lcurl -lz -lev -lpthread -lm
 
 SOURCE  := $(wildcard aw_*.c)
@@ -17,11 +18,11 @@ ifeq ($(SAN),1)
 # AW_SANITIZER: no crash handler of our own, the sanitizer has its (aw_main.c)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -DAW_SANITIZER
 LDFLAGS += -fsanitize=address,undefined
-DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined -I../asnw"
+DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined"
 else ifeq ($(TSAN),1)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DAW_SANITIZER
 LDFLAGS += -fsanitize=thread
-DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
+DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread"
 # the threads of librdkafka made so that TSan sees them, and what it can't see
 OBJS    += me_tsan.o hw_tsan.o
 else

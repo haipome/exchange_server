@@ -27,7 +27,7 @@ CMD_TICKER_NOTIFY = 505         # pushed by klinewriter, on its ticker_notify po
 
 ASK, BID = 1, 2
 
-HEAD = struct.Struct("<IIHHIIIQII")   # 40 bytes, see utils/ut_rpc_pkg.h
+HEAD = struct.Struct("<IIHHIIIQII")   # 40 bytes, see asnw/rpc/rpc_pkg.h
 MAGIC = 0x70656562                  # "beep"
 REQUEST, REPLY, PUSH = 0, 1, 2
 
@@ -41,7 +41,7 @@ def fold(a, b):
 
 
 def checksum(sum, data):
-    """that of a packet, rpc_checksum of utils/ut_rpc_pkg.h: sum is that of the bytes before"""
+    """that of a packet, rpc_checksum of asnw/rpc/rpc_pkg.h: sum is that of the bytes before"""
     h = (sum << 32 | len(data)) ^ CHECKSUM_K
     for i in range(0, len(data), 16):
         a = int.from_bytes(data[i:i + 8], "little")

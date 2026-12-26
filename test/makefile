@@ -3,7 +3,8 @@
 #   make clean
 
 CC      := gcc
-CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O2 -g -I../asnw -I../utils
+CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -O2 -g
+CFLAGS  += -I../asnw/base -I../asnw/http -I../asnw/clients -I../asnw/rpc -I../utils
 LIBS    := ../utils/libutils.a ../asnw/libasnw.a
 LDLIBS  := -lev -lpthread -lm
 

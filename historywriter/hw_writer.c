@@ -69,16 +69,13 @@ static bool           flushing;     /* the stop: nothing waits for more rows */
 static void         (*on_wrong_server)(void);
 
 static void send_if_due(table *t);
-static void on_retry(nw_timer *timer, void *privdata);
 
-/* the statement of a table again, in RETRY_INTERVAL. The timer is set each
- * time: one that has fired would go on with what is left, which is nothing */
+/* the statement of a table again, in RETRY_INTERVAL */
 static void start_retry(table *t)
 {
     if (t->failures == 0)
         t->failed_time = nw_loop_monotonic();
     t->failures++;
-    nw_timer_set(&t->retry_timer, RETRY_INTERVAL, false, on_retry, t);
     nw_timer_start(&t->retry_timer);
 }
 
@@ -281,6 +278,8 @@ int init_writer(void (*on_wrong)(void))
     pool = as_mysql_create(&settings.mysql);
     if (pool == NULL)
         return -1;
+    for (int i = 0; i < HISTORY_KIND_COUNT; i++)
+        nw_timer_set(&tables[i].retry_timer, RETRY_INTERVAL, false, on_retry, &tables[i]);
     nw_timer_set(&tick_timer, settings.flush_interval / TICKS, true, on_tick, NULL);
     nw_timer_start(&tick_timer);
     return 0;

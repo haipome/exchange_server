@@ -150,7 +150,7 @@ There are M limiters. The limiter of a user is `user_id % M`; all gateways compu
 
 When that one is down, the user goes to `alive[(user_id / M) % alive_count]`, `alive` being the limiters that are up, in order. Only the users of the limiter that is down move, and they spread evenly over the others (for them, `user_id / M` is spread evenly), not all onto one neighbor. When it is up again, they go back.
 
-- **Down:** for a gateway, a limiter is down when all its connections to it are down (`ut_rpc_clt` sees a lost connection, and its heartbeat one that hangs). It is up again once connected for a few seconds, so that a limiter that flaps does not move users back and forth.
+- **Down:** for a gateway, a limiter is down when all its connections to it are down (`rpc_clt` sees a lost connection, and its heartbeat one that hangs). It is up again once connected for a few seconds, so that a limiter that flaps does not move users back and forth.
 - **What it costs:** a user who moves starts with full buckets on the new limiter, and can go over the limit for a moment; gateways that see the change a little apart send a user to two limiters for that moment. Both for seconds, and accepted.
 - **Requests already sent** to a limiter that goes down are answered with error 5 and never sent again: placing an order twice is worse than failing once. A query could be sent again; it is not, to keep one rule.
 
@@ -158,7 +158,7 @@ When that one is down, the user goes to `alive[(user_id / M) % alive_count]`, `a
 
 `nw_hub` hands the connections it accepts to its IO threads in turn (`hub->turn++ % thread_count` in `nw_hub.c`). So the connections from a gateway to a limiter, if there are as many as the IO threads of the limiter or more (best a multiple), spread over all of them; with one connection, every request of that gateway would go to one IO thread of the limiter.
 
-- Each worker of a gateway holds its own connections to each limiter, `pool_size` of them, run by its own loop: no lock between workers. `rpc_pool` (`utils/ut_rpc_pool.h`) is that, with the timeouts and the lost connections; accesshttp uses it. The connections of all workers of a gateway to one limiter add up to at least the limiter's IO threads.
+- Each worker of a gateway holds its own connections to each limiter, `pool_size` of them, run by its own loop: no lock between workers. `rpc_pool` (`asnw/rpc/rpc_pool.h`) is that, with the timeouts and the lost connections; accesshttp uses it. The connections of all workers of a gateway to one limiter add up to at least the limiter's IO threads.
 - The same holds from the limiters, and the web gateway, to the services: to the matching engine as many connections as its `svr.thread_count` or more, and so to each reader.
 - A lost connection connects again, and lands on an IO thread in turn: the spread comes back by itself.
 

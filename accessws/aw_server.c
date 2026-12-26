@@ -611,16 +611,6 @@ static void on_thread_stop(nw_ws_svr *svr, uint32_t index)
  * The main thread.
  */
 
-static void on_repost(nw_timer *timer, void *privdata);
-
-static void start_repost(void)
-{
-    if (nw_timer_active(&repost_timer))
-        return;
-    nw_timer_set(&repost_timer, REPOST_INTERVAL, false, on_repost, NULL);
-    nw_timer_start(&repost_timer);
-}
-
 static void drop_unsent(uint32_t topic)
 {
     if (unsent[topic].data == NULL)
@@ -645,7 +635,7 @@ static void post_topic(uint32_t topic, char *data, size_t size)
     unsent[topic].data = data;
     unsent[topic].size = size;
     unsent_count++;
-    start_repost();
+    nw_timer_start(&repost_timer);
 }
 
 static void on_repost(nw_timer *timer, void *privdata)
@@ -727,7 +717,7 @@ void server_post(post_kind kind, const void *data, size_t size)
     data_unsent = nw_hub_post(ws_svr->hub, buf, sizeof(head) + size) < 0;
     if (data_unsent) {
         log_error("a post of kind %d did not come to every worker thread: its queue is full", kind);
-        start_repost();
+        nw_timer_start(&repost_timer);
     }
     free(buf);
 }
@@ -746,6 +736,7 @@ int init_server(void)
     unsent = calloc(topic_count(), sizeof(unsent_message));
     if (unsent == NULL)
         return -1;
+    nw_timer_set(&repost_timer, REPOST_INTERVAL, false, on_repost, NULL);
     nw_ws_svr_type type;
     memset(&type, 0, sizeof(type));
     type.on_open = on_open;

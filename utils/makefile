@@ -2,7 +2,7 @@ SOURCE  := $(wildcard *.c)
 OBJS    := $(patsubst %.c, %.o, $(SOURCE))
 CC      := gcc
 CFLAGS  := -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -O2 -g -std=gnu11 -MMD -MP
-INCS    := -I ../asnw
+INCS    := -I../asnw/base -I../asnw/http -I../asnw/clients -I../asnw/rpc
 # where mysql.h is, if it is: ut_config.c has the loaders of MySQL and Redis
 # only where their headers are installed. Clean after installing them
 INCS    += $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)

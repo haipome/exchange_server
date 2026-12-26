@@ -18,7 +18,7 @@
 # include "aw_topic.h"
 # include "nw_timer.h"
 # include "ut_define.h"
-# include "ut_rpc_clt.h"
+# include "rpc_clt.h"
 
 /* a look at who is new on a topic, who gets its tickers at once */
 # define SCAN_INTERVAL  0.1

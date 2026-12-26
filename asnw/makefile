@@ -1,7 +1,9 @@
-# the library: every nw_*.c of base/ of the asnw repository. The servers of
-# HTTP and WebSocket (nw_http*.c and nw_ws*.c, from its http/) are a library
-# each, and so is each of the clients (as_*.c, from its clients/), as they
-# need one more library:
+# A copy of the asnw repository: base/, http/, clients/ and rpc/ are as they
+# are there, at the commit in VERSION (scripts/sync_asnw.sh). Only this makefile
+# is ours.
+#
+# The library, libasnw.a, is base/ and rpc/. What needs one more library is a
+# library of its own, so that a program is built without those it does not use:
 #   make http     libnwhttp.a, needs nothing more
 #   make ws       libnwws.a, needs zlib (zlib1g-dev), links -lnwhttp -lz
 #   make httpclt  libnwhttpclt.a, the client, needs libcurl
@@ -11,12 +13,11 @@
 #                 a program that includes as_mysql.h needs $(MYSQL_CFLAGS)
 #                 too, and links -lmariadb
 #   make redis    libas_redis.a, needs hiredis (libhiredis-dev), links -lhiredis
-HTTP_SOURCE := nw_http.c nw_http_svr.c
-WS_SOURCE   := $(wildcard nw_ws*.c)
-SOURCE  := $(filter-out as_%.c nw_http_clt.c $(HTTP_SOURCE) $(WS_SOURCE), $(wildcard *.c))
-OBJS    := $(patsubst %.c, %.o, $(SOURCE))
+SOURCE  := $(wildcard base/*.c rpc/*.c)
+OBJS    := $(SOURCE:.c=.o)
 CC      := gcc
 CFLAGS  := -Wall -Wextra -Wno-unused-parameter -Wno-pointer-arith -Wno-strict-aliasing -O2 -g -std=gnu11 -MMD -MP
+INCS    := -Ibase -Ihttp -Iclients -Irpc
 
 # where mysql.h is
 MYSQL_CFLAGS := $(shell pkg-config --cflags libmariadb 2>/dev/null || echo -I/usr/include/mariadb)
@@ -46,40 +47,40 @@ mysql : $(MYSQL)
 redis : $(REDIS)
 
 clean :
-	rm -rf *.d *.o $(TARGET) $(HTTP) $(WS) $(HTTPCLT) libas_*.a
+	rm -rf *.d *.o */*.d */*.o $(TARGET) $(HTTP) $(WS) $(HTTPCLT) libas_*.a
 
 $(TARGET) : $(OBJS)
 	rm -f $@
 	ar -rs $@ $^
 
-$(HTTP) : $(HTTP_SOURCE:.c=.o)
+$(HTTP) : http/nw_http.o http/nw_http_svr.o
 	rm -f $@
 	ar -rs $@ $^
 
-$(WS) : $(WS_SOURCE:.c=.o)
+$(WS) : http/nw_ws_svr.o
 	rm -f $@
 	ar -rs $@ $^
 
-$(HTTPCLT) : nw_http_clt.o
+$(HTTPCLT) : http/nw_http_clt.o
 	rm -f $@
 	ar -rs $@ $^
 
-$(KAFKA) : as_kafka.o
+$(KAFKA) : clients/as_kafka.o
 	rm -f $@
 	ar -rs $@ $^
 
-$(MYSQL) : as_mysql.o
+$(MYSQL) : clients/as_mysql.o
 	rm -f $@
 	ar -rs $@ $^
 
-$(REDIS) : as_redis.o
+$(REDIS) : clients/as_redis.o
 	rm -f $@
 	ar -rs $@ $^
 
 # INCS, not CFLAGS: the engine passes its CFLAGS on the command line
-as_mysql.o : INCS += $(MYSQL_CFLAGS)
+clients/as_mysql.o : INCS += $(MYSQL_CFLAGS)
 
 .c.o :
 	$(CC) $(CFLAGS) -c -o $@ $< $(INCS)
 
--include $(OBJS:.o=.d) $(HTTP_SOURCE:.c=.d) $(WS_SOURCE:.c=.d) nw_http_clt.d as_kafka.d as_mysql.d as_redis.d
+-include $(OBJS:.o=.d) $(wildcard http/*.d clients/*.d)

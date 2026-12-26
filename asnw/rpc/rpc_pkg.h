@@ -20,7 +20,7 @@
  *   - a pool of such clients, for requests that are each told their reply
  * what it does not have: versions of the protocol, and anything that tells
  * who the peer is (no TLS, as in the library).
- * see ut_rpc_svr.h, ut_rpc_clt.h, ut_rpc_pool.h, and example/rpc_server.c and
+ * see rpc_svr.h, rpc_clt.h, rpc_pool.h, and example/rpc_server.c and
  * example/rpc_clt.c.
  *
  * a packet on the wire, all integers little endian:

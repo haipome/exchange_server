@@ -4,7 +4,8 @@
 #   make TSAN=1     with ThreadSanitizer
 
 CC      := gcc
-CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw -I../utils
+CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP
+CFLAGS  += -I../asnw/base -I../asnw/http -I../asnw/clients -I../asnw/rpc -I../utils
 # librdkafka: the output goes to Kafka (as_kafka of asnw, me_message.c); zlib:
 # its crc32, of the binlog and the snapshots
 LDLIBS  := -lrdkafka -lz -lev -lpthread -lm
@@ -13,12 +14,12 @@ ifeq ($(SAN),1)
 # ME_SANITIZER: no crash handler of our own, the sanitizer has its (me_main.c)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -DME_SANITIZER
 LDFLAGS += -fsanitize=address,undefined
-DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined -I../asnw"
+DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined"
 else ifeq ($(TSAN),1)
 # ME_TSAN_THRD: the threads of librdkafka made so that TSan sees them (me_tsan.c)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DME_TSAN_THRD -DME_SANITIZER
 LDFLAGS += -fsanitize=thread
-DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
+DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread"
 else
 CFLAGS  += -O2
 # jemalloc: glibc frees memory made by another thread under the lock of

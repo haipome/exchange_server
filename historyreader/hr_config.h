@@ -7,7 +7,7 @@
 
 # include "as_mysql.h"
 # include "nw_log.h"
-# include "ut_rpc_svr.h"
+# include "rpc_svr.h"
 
 typedef struct hr_settings {
     nw_log_cfg   log;

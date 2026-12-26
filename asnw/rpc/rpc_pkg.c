@@ -1,5 +1,5 @@
 /*
- * a simple rpc protocol on top of asnw: packet format, see ut_rpc_pkg.h.
+ * a simple rpc protocol on top of asnw: packet format, see rpc_pkg.h.
  */
 
 # include <stdlib.h>
@@ -9,7 +9,7 @@
 # include <endian.h>
 # include <pthread.h>
 
-# include "ut_rpc_pkg.h"
+# include "rpc_pkg.h"
 
 /* htole16/32/64 and le16/32/64toh come from <endian.h> */
 

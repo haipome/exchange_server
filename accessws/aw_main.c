@@ -51,17 +51,6 @@ static void on_signal(int signum, void *privdata)
  */
 
 static void ask_markets(void);
-static void on_retry(nw_timer *timer, void *privdata);
-
-/* the markets are asked for again in RETRY_INTERVAL. The timer is set each
- * time: one that has fired would go on with what is left, which is nothing */
-static void start_retry(void)
-{
-    if (nw_timer_active(&retry_timer))
-        return;
-    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
-    nw_timer_start(&retry_timer);
-}
 
 static int start_all(const json_val *markets)
 {
@@ -115,7 +104,7 @@ static void on_markets(rpc_pool_reply *reply, void *privdata)
             log_error("the markets can't be had: error %u", reply->pkg->result);
         else
             log_error("the markets can't be had: %s", reply->message);
-        start_retry();
+        nw_timer_start(&retry_timer);
         return;
     }
     on_market_text(reply->pkg->body, reply->pkg->body_size);
@@ -129,7 +118,7 @@ static void ask_markets(void)
     pkg.body = "[]";
     pkg.body_size = 2;
     if (rpc_pool_call(engine_pool, 0, &pkg, on_markets, NULL) < 0)
-        start_retry();
+        nw_timer_start(&retry_timer);
 }
 
 static void on_retry(nw_timer *timer, void *privdata)
@@ -203,6 +192,7 @@ int main(int argc, char *argv[])
     settings.matchengine.on_connect = on_engine_connect;
     settings.matchengine.on_close = on_engine_close;
     settings.matchengine.on_error = on_engine_error;
+    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     engine_pool = rpc_pool_create(&settings.matchengine);
     if (engine_pool == NULL)
         return fail("the pool of the engine can't be made");

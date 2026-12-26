@@ -10,7 +10,7 @@
 # include "as_kafka.h"
 # include "nw_log.h"
 # include "nw_ws_svr.h"
-# include "ut_rpc_pool.h"
+# include "rpc_pool.h"
 
 /* the numbers of levels of a depth that a client may choose from, at most */
 # define DEPTH_LEVELS_COUNT_MAX     8

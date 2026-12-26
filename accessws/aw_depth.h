@@ -5,7 +5,7 @@
 # ifndef _AW_DEPTH_H_
 # define _AW_DEPTH_H_
 
-# include "ut_rpc_pool.h"
+# include "rpc_pool.h"
 
 /* connect to the port of the engine that says which depth is new, and publish
  * the depth of the topics that are used. engine: the pool for the queries.

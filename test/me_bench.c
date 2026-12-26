@@ -94,7 +94,7 @@
 # include "nw_loop.h"
 # include "nw_timer.h"
 # include "nw_sock.h"
-# include "ut_rpc_clt.h"
+# include "rpc_clt.h"
 # include "ut_json.h"
 # include "ut_config.h"
 

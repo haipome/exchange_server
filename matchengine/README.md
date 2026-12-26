@@ -60,7 +60,7 @@ A level that is off costs one load and one branch, so `trace` can stay in the co
 
 ## rpc
 
-The rpc protocol of asnw (`utils/ut_rpc_pkg.h`). The request body is a JSON array of parameters; the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For command numbers and error codes, see [`utils/ut_define.h`](../utils/ut_define.h).
+The rpc protocol of asnw (`asnw/rpc/rpc_pkg.h`). The request body is a JSON array of parameters; the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For command numbers and error codes, see [`utils/ut_define.h`](../utils/ut_define.h).
 
 The command is the `command` number of the rpc header, so the request body holds only the parameters. The reply copies `command`, `sequence` and `req_id` from the request, puts `req_id` in its `id` too, and has the error code in the header's `result` (0 on success). In front of the matching engine there is usually a gateway that takes JSON-RPC 1.0 style requests over HTTP (`{"id", "method", "params"}`), turns the method into a command number and `id` into `req_id`, and sends the reply body back to the client as it is: what the client gets is a JSON-RPC 1.0 response.
 

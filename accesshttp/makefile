@@ -4,18 +4,19 @@
 #   make TSAN=1     with ThreadSanitizer
 
 CC      := gcc
-CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw -I../utils
+CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP
+CFLAGS  += -I../asnw/base -I../asnw/http -I../asnw/clients -I../asnw/rpc -I../utils
 LDLIBS  := -lev -lpthread -lm
 
 ifeq ($(SAN),1)
 # AH_SANITIZER: no crash handler of our own, the sanitizer has its (ah_main.c)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -DAH_SANITIZER
 LDFLAGS += -fsanitize=address,undefined
-DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined -I../asnw"
+DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined"
 else ifeq ($(TSAN),1)
 CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DAH_SANITIZER
 LDFLAGS += -fsanitize=thread
-DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread -I../asnw"
+DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread"
 else
 CFLAGS  += -O2
 endif

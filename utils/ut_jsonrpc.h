@@ -16,7 +16,7 @@
 # include <stdint.h>
 
 # include "ut_json.h"
-# include "ut_rpc_svr.h"
+# include "rpc_svr.h"
 
 /* the message of an error code (ERR_ of ut_define.h), as a reply has it; for
  * logs too */

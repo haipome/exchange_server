@@ -324,14 +324,10 @@ static write_t *make_write(void)
  * The write: sent, and answered.
  */
 
-static void on_retry(nw_timer *timer, void *privdata);
-
-/* the write again, in RETRY_INTERVAL. The timer is set each time: one that has
- * fired would go on with what is left, which is nothing */
+/* the write again, in RETRY_INTERVAL */
 static void start_retry(void)
 {
     writing->failures++;
-    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     nw_timer_start(&retry_timer);
 }
 
@@ -592,6 +588,7 @@ int init_redis(void (*on_loaded)(void), void (*on_failed)(void))
     pool = as_redis_create(&settings.redis);
     if (pool == NULL)
         return -1;
+    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     return as_redis_command(pool, on_market_ids, NULL, "HKEYS %s", KLINE_TICKERS_KEY);
 }
 

@@ -41,13 +41,16 @@ The engine works under the conditions of a crypto exchange. They decide much of 
 
 ```
 exchange_server/
-├── asnw/                   network library (the base/ directory of haipome/asnw, and its HTTP, WebSocket, Kafka, MySQL and Redis)
+├── asnw/                   network library, a copy of haipome/asnw (at the commit in VERSION)
+│   ├── base/               servers, clients, the loop, timers, the log and the crash handler
+│   ├── http/               HTTP and WebSocket
+│   ├── clients/            Kafka, MySQL, Redis
+│   └── rpc/                rpc protocol, server, client
 ├── utils/                  common components
 │   ├── ut_define.h         shared by all services: rpc command numbers, error codes, common constants
 │   ├── ut_dec.c/.h         int64 fixed-point number (a copy of sdec)
 │   ├── ut_skiplist.c/.h    skip list, used by the order book
 │   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
-│   ├── ut_rpc*.c/.h        rpc protocol, server, client (the rpc/ directory of haipome/asnw)
 │   ├── ...                 dict, list, JSON, config, pack (the log and the crash handler are nw_log, in asnw)
 │   └── test/               tests of utils
 ├── matchengine/
