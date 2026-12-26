@@ -56,6 +56,7 @@
 # include <unistd.h>
 # include <dirent.h>
 # include <inttypes.h>
+# include <zlib.h>
 # include <sys/stat.h>
 
 # include "me_binlog.h"
@@ -68,7 +69,6 @@
 # include "me_message.h"
 # include "nw_exe.h"
 # include "ut_pack.h"
-# include "ut_crc32.h"
 # include "nw_log.h"
 # include "ut_misc.h"
 
@@ -856,7 +856,8 @@ static int read_segment(int fd, const char *path, size_t size, size_t pos, binlo
         log_error("binlog: read %s: it got shorter", path);
         return -1;
     }
-    if (ut_crc32(buf->data + SEGMENT_CRC_AT, SEGMENT_HEAD - SEGMENT_CRC_AT + (size_t)records_size) != crc) {
+    size_t covered = SEGMENT_HEAD - SEGMENT_CRC_AT + (size_t)records_size;
+    if (crc32_z(0, (const Bytef *)buf->data + SEGMENT_CRC_AT, covered) != crc) {
         *why = "checksum";
         return 1;
     }
@@ -1397,7 +1398,7 @@ static void segment_close(uint64_t first, uint64_t last, uint64_t count)
     pack_uint64_le(&p, &left, __atomic_load_n(&order_id_last, __ATOMIC_ACQUIRE));
     pack_uint64_le(&p, &left, __atomic_load_n(&trade_id_last, __ATOMIC_ACQUIRE));
     pack_uint64_le(&p, &left, __atomic_load_n(&balance_id_last, __ATOMIC_ACQUIRE));
-    uint32_t crc = ut_crc32(out.data + SEGMENT_CRC_AT, out.size - SEGMENT_CRC_AT);
+    uint32_t crc = (uint32_t)crc32_z(0, (const Bytef *)out.data + SEGMENT_CRC_AT, out.size - SEGMENT_CRC_AT);
     p = out.data + 4;
     left = 4;
     pack_uint32_le(&p, &left, crc);

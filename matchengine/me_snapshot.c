@@ -42,6 +42,7 @@
 # include <pthread.h>
 # include <sys/stat.h>
 # include <sys/wait.h>
+# include <zlib.h>
 
 # include "me_snapshot.h"
 # include "me_config.h"
@@ -55,7 +56,6 @@
 # include "me_reader.h"
 # include "nw_timer.h"
 # include "ut_pack.h"
-# include "ut_crc32.h"
 # include "nw_log.h"
 # include "ut_misc.h"
 # include "ut_json.h"
@@ -312,7 +312,8 @@ static int write_snapshot(snap_out *out, uint64_t index, const char *name)
         return -1;
     buf->data[buf->size] = 0;     /* the end of the items */
     buf->size++;
-    uint32_t crc = ut_crc32(buf->data, buf->size);
+    /* crc32_z, whose size is a size_t: a snapshot can be bigger than 4 GB */
+    uint32_t crc = (uint32_t)crc32_z(0, (const Bytef *)buf->data, buf->size);
     cursor = buf->data + buf->size;
     left = 4;
     pack_uint32_le(&cursor, &left, crc);
@@ -730,7 +731,7 @@ static int load_file(const snap_file *file, uint64_t *index)
     size_t left = 4;
     uint32_t crc;
     unpack_uint32_le(&cursor, &left, &crc);
-    if (ut_crc32(data, size - 4) != crc) {
+    if (crc32_z(0, (const Bytef *)data, size - 4) != crc) {
         log_error("snapshot: %s: checksum", file->path);
         free(data);
         return -1;

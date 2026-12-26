@@ -48,7 +48,7 @@ exchange_server/
 │   ├── ut_skiplist.c/.h    skip list, used by the order book
 │   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
 │   ├── ut_rpc*.c/.h        rpc protocol, server, client (the rpc/ directory of haipome/asnw)
-│   ├── ...                 dict, list, JSON, config, pack, crc32 (the log and the crash handler are nw_log, in asnw)
+│   ├── ...                 dict, list, JSON, config, pack (the log and the crash handler are nw_log, in asnw)
 │   └── test/               tests of utils
 ├── matchengine/
 │   ├── README.md           usage: build, run, rpc, fields, cli, tests
@@ -163,7 +163,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 | `worker_queue` | Task queue size in bytes for each writer thread and reader thread (like `worker_spin_us`, shared by writers and readers), default 4 MB |
 | `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 10000, default 20 |
 | `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 1000000, default 0 |
-| `rpc_checksum` | Whether replies carry a crc32, default false. Requests that carry a crc32 are still verified; requests without one are not |
+| `rpc_checksum` | Whether replies carry a checksum, default false. Requests that carry one are still verified; requests without one are not |
 | `depth_interval_ms` | Depth snapshot interval for each market, default 200, 20 to 10000, must be a multiple of 10 (section 13) |
 | `balance_notify_interval_ms` | How often the balances that changed are told on the depth notification port, default 1000, 10 to 60000; 0: never (section 13) |
 | `depth_max_orders` | Maximum number of orders per side used to build a snapshot, default 1000, 100 to 1000000. Building a snapshot walks these orders under the market read lock; the larger the value, the more it slows matching |
@@ -534,7 +534,7 @@ A file consists of segments. Each write round (section 9.2) is one segment:
 | size u32 | crc32 u32 | first seq u64 | last seq u64 | record count u32 | order id u64 | trade id u64 | balance id u64 | records ... |
 ```
 
-`size` is the length of the record part, and crc32 is the checksum of everything after it (the two sequence numbers, the record count, the three counters of ids and the records). A record:
+`size` is the length of the record part, and crc32 (the usual one, zlib's) is the checksum of everything after it (the two sequence numbers, the record count, the three counters of ids and the records). A record:
 
 ```
 | size u32 | seq u64 | type u8 | content |

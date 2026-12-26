@@ -131,7 +131,7 @@ Commands:
 
 ## Quick start
 
-Requires Linux, gcc, make, libev, jemalloc and librdkafka (`apt-get install build-essential libev-dev libjemalloc-dev librdkafka-dev`). The engine sends its output to Kafka, so it needs a broker; one node in KRaft mode is enough (see [`matchengine/README.md`](matchengine/README.md)). The tests need Python 3 and `pip install confluent-kafka`.
+Requires Linux, 64 bit, gcc, make, libev, jemalloc, zlib and librdkafka (`apt-get install build-essential libev-dev libjemalloc-dev zlib1g-dev librdkafka-dev`). The engine sends its output to Kafka, so it needs a broker; one node in KRaft mode is enough (see [`matchengine/README.md`](matchengine/README.md)). The tests need Python 3 and `pip install confluent-kafka`.
 
 ```
 cd matchengine && make && cd ..

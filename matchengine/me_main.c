@@ -17,7 +17,7 @@
 
 # include "me_config.h"
 # include "ut_rwlock.h"
-# include "ut_rpc.h"
+# include "ut_rpc_pkg.h"
 # include "me_asset.h"
 # include "me_balance.h"
 # include "me_binlog.h"
@@ -120,7 +120,7 @@ int main(int argc, char *argv[])
 # endif
     rwlock_set_spin((uint32_t)settings.lock_spin_us * 1000);
     /* before any thread sends: inside the network of the exchange TCP's own
-     * check is enough, the crc32 of every packet costs both sides */
+     * check is enough, the checksum of every packet costs both sides */
     rpc_set_checksum(settings.rpc_checksum);
     log_vip("matchengine starting");
     log_info("config %s: data %s, %d shared writers, %d readers, %u IO threads, binlog every %d ms%s, "

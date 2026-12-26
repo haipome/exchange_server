@@ -4,7 +4,7 @@ A spot matching engine demo: limit orders and market orders, user balances (avai
 
 ## Build
 
-Depends on libev, jemalloc and librdkafka (`apt-get install libev-dev libjemalloc-dev librdkafka-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
+Depends on libev, jemalloc, zlib and librdkafka (`apt-get install libev-dev libjemalloc-dev zlib1g-dev librdkafka-dev`). The normal build links jemalloc; the `SAN=1` and `TSAN=1` builds use the sanitizer's own malloc.
 
 ```
 make            # builds ../asnw and ../utils first, then matchengine
@@ -60,7 +60,7 @@ A level that is off costs one load and one branch, so `trace` can stay in the co
 
 ## rpc
 
-The ut_rpc protocol. The request body is a JSON array of parameters; the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For command numbers and error codes, see [`utils/ut_define.h`](../utils/ut_define.h).
+The rpc protocol of asnw (`utils/ut_rpc_pkg.h`). The request body is a JSON array of parameters; the reply is `{"error": null | {"code", "message"}, "result": ..., "id": ...}`. For command numbers and error codes, see [`utils/ut_define.h`](../utils/ut_define.h).
 
 The command is the `command` number of the rpc header, so the request body holds only the parameters. The reply copies `command`, `sequence` and `req_id` from the request, puts `req_id` in its `id` too, and has the error code in the header's `result` (0 on success). In front of the matching engine there is usually a gateway that takes JSON-RPC 1.0 style requests over HTTP (`{"id", "method", "params"}`), turns the method into a command number and `id` into `req_id`, and sends the reply body back to the client as it is: what the client gets is a JSON-RPC 1.0 response.
 
@@ -210,11 +210,11 @@ Common parameters of the benchmark tool:
 | `-Z` / `--zipf` | Spread orders over markets with a Zipf distribution: the share of market k (from 0) is proportional to 1/(k+1)^S; resting order counts decrease with the same weights from `-d` (first market) to `-D`. With this set, `-H` is not needed | 0 (off) |
 | `-S` / `--sweep` | Multiplier for taker order amounts, to simulate large orders that take several levels at once | 1 |
 | `-P` / `--prices` | A JSON file of markets and their middle prices, used instead of the 4 markets and their copies. `test/prices.json` has the 92 markets of `markets.json`. Decimals and `min_amount` come from the server; an order is 10 to 100 times `min_amount`. Every user gets all assets of these markets. Without `-m`, all markets of the file are used | Off |
-| `-C` / `--checksum` | Send requests with a crc32 checksum | Off |
+| `-C` / `--checksum` | Send requests with a checksum | Off |
 
 The benchmark has two modes:
 
 - **Closed loop (default):** each connection always keeps `-w` requests in flight, and sends the next request when it gets a reply. This measures the throughput limit, but the latency is then queuing time, about the total requests in flight divided by the throughput.
 - **Fixed rate (`-r`):** requests become due at fixed intervals. Each thread handles a share, and sends each due request from one of its connections with fewer than `-w` requests in flight. Latency counts from the moment the request is due, so waiting in the client counts too (all connections are full, or the thread cannot send in time). This measures the server's latency at this load. A thread uses timerfd to wake up when the next request is due, so it neither spins on the CPU nor depends on epoll's millisecond sleep. When the actual rate is below 95% of the target, the result says the target rate was not reached; the latency is then queuing time again.
 
-By default the matching engine's replies carry no checksum (config `rpc_checksum`), and the benchmark tool's requests carry none either, so neither side computes crc32. The benchmark tool takes CPU of its own, so it is best to run it on another machine than the matching engine.
+By default the matching engine's replies carry no checksum (config `rpc_checksum`), and the benchmark tool's requests carry none either, so neither side computes one. The benchmark tool takes CPU of its own, so it is best to run it on another machine than the matching engine.

@@ -1,5 +1,5 @@
 /*
- * ut_rpc server, a nw_svr speaking rpc_pkg.
+ * rpc server, a nw_svr speaking rpc_pkg.
  */
 
 # include <stdlib.h>

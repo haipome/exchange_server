@@ -1,5 +1,5 @@
 /*
- * ut_rpc pool, see ut_rpc_pool.h.
+ * rpc pool, see ut_rpc_pool.h.
  */
 
 # include <stdlib.h>

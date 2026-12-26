@@ -5,8 +5,9 @@
 
 CC      := gcc
 CFLAGS  := -std=gnu11 -Wall -Wextra -Wno-unused-parameter -g -MMD -MP -I../asnw -I../utils
-# librdkafka: the output goes to Kafka (as_kafka of asnw, me_message.c)
-LDLIBS  := -lrdkafka -lev -lpthread -lm
+# librdkafka: the output goes to Kafka (as_kafka of asnw, me_message.c); zlib:
+# its crc32, of the binlog and the snapshots
+LDLIBS  := -lrdkafka -lz -lev -lpthread -lm
 
 ifeq ($(SAN),1)
 # ME_SANITIZER: no crash handler of our own, the sanitizer has its (me_main.c)

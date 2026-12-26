@@ -1,5 +1,5 @@
 /*
- * ut_rpc client, a nw_clt speaking rpc_pkg with failover.
+ * rpc client, a nw_clt speaking rpc_pkg with failover.
  */
 
 # include <stdlib.h>

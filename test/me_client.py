@@ -8,7 +8,6 @@ import json
 import socket
 import struct
 import time
-import zlib
 
 CMD_ASSET_LIST = 101
 CMD_ASSET_QUERY = 103
@@ -27,9 +26,28 @@ CMD_TICKER_NOTIFY = 505         # pushed by klinewriter, on its ticker_notify po
 
 ASK, BID = 1, 2
 
-HEAD = struct.Struct("<IIHHIIIQII")   # 40 bytes, see utils/ut_rpc.h
-MAGIC = 0x6D637072
+HEAD = struct.Struct("<IIHHIIIQII")   # 40 bytes, see utils/ut_rpc_pkg.h
+MAGIC = 0x70656562                  # "beep"
 REQUEST, REPLY, PUSH = 0, 1, 2
+
+
+CHECKSUM_K = 0xA0761D6478BD642F
+
+
+def fold(a, b):
+    product = a * b
+    return (product ^ product >> 64) & 0xFFFFFFFFFFFFFFFF
+
+
+def checksum(sum, data):
+    """that of a packet, rpc_checksum of utils/ut_rpc_pkg.h: sum is that of the bytes before"""
+    h = (sum << 32 | len(data)) ^ CHECKSUM_K
+    for i in range(0, len(data), 16):
+        a = int.from_bytes(data[i:i + 8], "little")
+        b = int.from_bytes(data[i + 8:i + 16], "little")
+        h ^= fold(h ^ a, b ^ CHECKSUM_K)
+    h = fold(h, CHECKSUM_K)
+    return (h ^ h >> 32) & 0xFFFFFFFF
 
 
 class RpcError(Exception):
@@ -52,8 +70,10 @@ class Client:
     def _send(self, command, body):
         self.seq += 1
         head = HEAD.pack(MAGIC, command, REQUEST, 0, 0, 0, self.seq, self.seq, len(body), 0)
-        crc = zlib.crc32(head + body) & 0xFFFFFFFF
-        head = HEAD.pack(MAGIC, command, REQUEST, 0, 0, crc, self.seq, self.seq, len(body), 0)
+        sum = checksum(0, head)
+        if body:
+            sum = checksum(sum, body)
+        head = HEAD.pack(MAGIC, command, REQUEST, 0, 0, sum or 1, self.seq, self.seq, len(body), 0)
         self.sock.sendall(head + body)
         return self.seq
 
