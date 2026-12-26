@@ -60,6 +60,7 @@ static method_t method_list[] = {
     { "order.put_market",       "matchengine",   CMD_ORDER_PUT_MARKET, 0 },
     { "order.cancel",           "matchengine",   CMD_ORDER_CANCEL, 0 },
     { "depth.query",            "matchengine",   CMD_DEPTH_QUERY, 0 },
+    { "order.book",             "matchengine",   CMD_ORDER_BOOK, 0 },
     { "order.pending",          "matchengine",   CMD_ORDER_PENDING, 0 },
     { "order.pending_detail",   "matchengine",   CMD_ORDER_PENDING_DETAIL, 0 },
     { "market.list",            "matchengine",   CMD_MARKET_LIST, 0 },

@@ -18,6 +18,8 @@
 /* the most levels of a side depth.query gives, and orders order.pending */
 # define ME_DEPTH_LIMIT_MAX     1000
 # define ME_PENDING_LIMIT_MAX   100
+/* and in a reply of order.book */
+# define ME_BOOK_LIMIT_MAX      100
 
 enum {
     TASK_REQUEST = 1,       /* a request of a client */
@@ -68,6 +70,15 @@ typedef struct task_pending {
     uint32_t limit;
 } task_pending;
 
+/* order.book */
+typedef struct task_book {
+    uint32_t side;
+    uint32_t limit;
+    bool     has_start;
+    dec_t    price;             /* with has_start: from this price on */
+    uint64_t order_id;          /* and there after this order, 0 for from the first */
+} task_book;
+
 /* asset.query: the asset ids are in the tail */
 typedef struct task_query {
     uint32_t count;             /* 0 for all */
@@ -108,6 +119,7 @@ typedef struct me_task {
         task_order   order;
         task_depth   depth;
         task_pending pending;
+        task_book    book;
         task_query   query;
         task_flush   flush;
         task_status  status;

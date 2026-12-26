@@ -32,6 +32,7 @@ Text messages of JSON. A request, and its reply:
 | `order.subscribe`, `order.unsubscribe` | — | Of the user |
 | `trade.subscribe_user`, `trade.unsubscribe_user` | — | Of the user |
 | `server.ping` | — | `"pong"` |
+| `server.time` | — | The time of the server, seconds since the epoch with decimals: for the start of the bars that a client makes |
 
 A connection can be on many topics, by one request or several; each request does all it names, or nothing. What is pushed is a message for each market, but for the tickers of all, which come together.
 

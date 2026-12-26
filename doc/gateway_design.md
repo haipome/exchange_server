@@ -91,7 +91,7 @@ Both gateways and the limiter share one table, from a file (`accesshttp` has its
 | `permission` | What an API key needs: `read` or `trade` |
 | `timeout` | Seconds to wait for the service |
 
-A method that is not in the table is refused: the API gateway's table holds only what customers may call (no `asset.update`, no command of operations).
+A method that is not in the table is refused: the API gateway's table holds only what customers may call (no `asset.update`, no `order.book`, which tells whose the orders are, no command of operations).
 
 The request is HTTP `POST /` with a JSON-RPC body, `{"id": …, "method": …, "params": […]}`. The params, once checked and turned into ids, become the body of the rpc request; the reply of the service, already `{"error": …, "result": …, "id": …}`, goes back as it is, the id of the client put back. A gateway does not parse what a service returns.
 

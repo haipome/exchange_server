@@ -248,6 +248,7 @@ def bench(binary, seconds):
 def test_requests(h, btc, eth, steps):
     c = Client()
     check(c.call("server.ping") == "pong", "ping")
+    check(abs(c.call("server.time") - time.time()) < 0.5, "the time")
     for method, *params in (("depth.subscribe", btc, 10, "7"), ("depth.subscribe", btc, 10), ("depth.subscribe", 9999, 10, "0"),
                             ("depth.subscribe", str(btc), 10, "0"), ("depth.subscribe", btc, 15, "0"), ("depth.subscribe", btc, "10", "0"), ("trade.subscribe",), ("trade.subscribe", 9999),
                             ("ticker.subscribe", 9999), ("depth.unsubscribe", btc, 10, "7")):

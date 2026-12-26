@@ -199,6 +199,21 @@ void client_reply(client_t *client, const uint64_t *id, int code, const char *re
         nw_ws_send_text(client->ses, text);
 }
 
+/* the time here, in seconds since the epoch with decimals */
+static void reply_time(client_t *client, uint64_t id)
+{
+    json_writer *json = &reply_json;
+    json_writer_reset(json);
+    json_begin_obj(json);
+    json_add_null(json, "error");
+    json_add_real(json, "result", nw_loop_now());
+    json_add_uint(json, "id", id);
+    json_end_obj(json);
+    const char *text = json_writer_data(json, NULL);
+    if (text != NULL)
+        nw_ws_send_text(client->ses, text);
+}
+
 /* market_id, levels, step */
 static uint32_t read_depth_topic(const json_val *params)
 {
@@ -336,6 +351,8 @@ static void on_request(client_t *client, uint64_t id, const char *method, const 
 {
     if (strcmp(method, "server.ping") == 0)
         client_reply(client, &id, 0, "pong");
+    else if (strcmp(method, "server.time") == 0)
+        reply_time(client, id);
     else if (strcmp(method, "server.auth") == 0)
         do_auth(client, id, params);
     else if (strcmp(method, "depth.subscribe") == 0)

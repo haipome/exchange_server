@@ -114,6 +114,8 @@ def test_methods(h):
     check(err == 0, f"depth.query: {err}")
     err, pending = h.call("order.pending", 1, M["BTCUSDT"], 0, 10)
     check(err == 0 and [o["id"] for o in pending["records"]] == [order["id"]], f"order.pending: {err}, {pending}")
+    err, book = h.call("order.book", M["BTCUSDT"], BID, 10)
+    check(err == 0 and [(o["id"], o["user"]) for o in book["records"]] == [(order["id"], 1)], f"order.book: {err}, {book}")
     err, detail = h.call("order.pending_detail", M["BTCUSDT"], order["id"])
     check(err == 0 and detail["id"] == order["id"], f"order.pending_detail: {err}, {detail}")
     err, taker = h.call("order.put_market", 2, M["BTCUSDT"], ASK, "0.4")

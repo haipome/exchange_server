@@ -947,6 +947,32 @@ const order_t *order_get_finished(market_t *m, uint64_t order_id)
     return e ? e->val : NULL;
 }
 
+size_t order_book(market_t *m, uint32_t side, const order_t *start, size_t limit, order_t *out, size_t *total)
+{
+    skiplist_t *book = m->bids;
+    if (side == MARKET_ORDER_SIDE_ASK)
+        book = m->asks;
+    *total = skiplist_len(book);
+
+    skiplist_node *node = skiplist_first(book);
+    if (start != NULL)
+        node = skiplist_find_ge(book, start);
+    skiplist_iter iter;
+    skiplist_iter_from(&iter, node);
+    size_t count = 0;
+    while (count < limit) {
+        node = skiplist_next(&iter);
+        if (node == NULL)
+            break;
+        const order_t *order = node->value;
+        if (start != NULL && order->id == start->id)
+            continue;       /* the last of the page before */
+        out[count] = *order;
+        count++;
+    }
+    return count;
+}
+
 size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total)
 {
     dict_entry *e = dict_find(m->user_orders, (void *)(uintptr_t)user_id);

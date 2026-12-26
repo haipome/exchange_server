@@ -76,6 +76,12 @@ const order_t *order_get(market_t *m, uint64_t order_id);
  * NULL if it is not one, or no longer kept */
 const order_t *order_get_finished(market_t *m, uint64_t order_id);
 
+/* the orders of a side of the book, the best price first, and of a price in
+ * the order they came; *total in all. With start, those after it: the place of
+ * its side, price and id, whether that order is in the book or not. So a page
+ * takes no longer however far down it begins */
+size_t order_book(market_t *m, uint32_t side, const order_t *start, size_t limit, order_t *out, size_t *total);
+
 /* the orders of a user in a market, newest first, from offset on */
 size_t order_pending(market_t *m, uint32_t user_id, size_t offset, size_t limit, order_t *out, size_t *total);
 /* the orders of a user in every market, newest first, from offset on, *count

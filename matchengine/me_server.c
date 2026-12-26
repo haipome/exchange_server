@@ -643,6 +643,46 @@ static int check_pending(const json_val *params, me_task *task)
     return 0;
 }
 
+static int check_book(const json_val *params, me_task *task)
+{
+    /* market_id, side, limit[, price[, order_id]] */
+
+    /* market_id */
+    task->market = get_market(params, 0);
+    if (task->market == NULL)
+        return ERR_INVALID_ARGUMENT;
+
+    /* side: 1 ask, 2 bid */
+    if (get_uint32(params, 1, &task->book.side) < 0)
+        return ERR_INVALID_ARGUMENT;
+    if (task->book.side != MARKET_ORDER_SIDE_ASK && task->book.side != MARKET_ORDER_SIDE_BID)
+        return ERR_INVALID_ARGUMENT;
+
+    /* limit: 1 to ME_BOOK_LIMIT_MAX */
+    if (get_uint32(params, 2, &task->book.limit) < 0)
+        return ERR_INVALID_ARGUMENT;
+    if (task->book.limit == 0 || task->book.limit > ME_BOOK_LIMIT_MAX)
+        return ERR_INVALID_ARGUMENT;
+
+    /* price: optional, the orders from it on, > 0 */
+    if (has_param(params, 3)) {
+        if (get_dec(params, 3, task->market->price_prec, &task->book.price) < 0)
+            return ERR_INVALID_ARGUMENT;
+        if (dec_sign(task->book.price) <= 0)
+            return ERR_INVALID_ARGUMENT;
+        task->book.has_start = true;
+    }
+
+    /* order_id: optional, with a price: of that price those after this order */
+    if (has_param(params, 4)) {
+        if (!task->book.has_start)
+            return ERR_INVALID_ARGUMENT;
+        if (json_arr_get_uint(params, 4, &task->book.order_id) < 0)
+            return ERR_INVALID_ARGUMENT;
+    }
+    return 0;
+}
+
 static int check_pending_detail(const json_val *params, me_task *t)
 {
     /* market_id, order_id */
@@ -776,6 +816,9 @@ static void handle_pkg(nw_ses *ses, rpc_pkg *pkg)
         break;
     case CMD_DEPTH_QUERY:
         ret = check_depth(params, task);
+        break;
+    case CMD_ORDER_BOOK:
+        ret = check_book(params, task);
         break;
     case CMD_ORDER_PENDING:
         ret = check_pending(params, task);

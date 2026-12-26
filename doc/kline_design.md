@@ -238,7 +238,7 @@ The client builds the last bar from the trades of the WebSocket service:
 1. Subscribe to the trades of the market, and keep them in a buffer.
 2. Query the bars. The reply carries `last_id`.
 3. Drop the buffered trades with an id not greater than `last_id`, and add the others to the bars, as the writer does (section 4.2); then keep adding the trades as they come.
-4. When the time of the server passes the end of the last bar with no trade, start a bar of no trades. Bars begin by the time of the server, not of the client: the client keeps the offset between the two.
+4. When the time of the server passes the end of the last bar with no trade, start a bar of no trades. Bars begin by the time of the server, not of the client: the client keeps the offset between the two, from `server.time` of the WebSocket service.
 5. After a reconnect, query the last bars again and start over from step 1: trades missed while disconnected can't be added.
 
 This needs every trade in the trade channel. If the WebSocket service merges trades to send less, a merged message must carry the high, the low, the volume, the value and the count of what it merges, and the id of its last trade, not just the last trade.

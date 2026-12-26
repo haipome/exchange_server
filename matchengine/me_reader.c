@@ -191,6 +191,33 @@ static void do_pending(const me_task *task)
     reply_end(task, json);
 }
 
+static void do_book(const me_task *task)
+{
+    order_t start;
+    const order_t *after = NULL;
+    if (task->book.has_start) {
+        memset(&start, 0, sizeof(start));
+        start.price = task->book.price;
+        start.id = task->book.order_id;
+        after = &start;
+    }
+    order_t orders[ME_BOOK_LIMIT_MAX];
+    size_t total;
+    market_lock_read(task->market);
+    size_t count = order_book(task->market, task->book.side, after, task->book.limit, orders, &total);
+    market_unlock(task->market);
+
+    json_writer *json = reply_begin();
+    json_begin_obj(json);
+    json_add_uint(json, "total", total);
+    json_add_arr(json, "records");
+    for (size_t i = 0; i < count; i++)
+        write_order(json, &orders[i]);
+    json_end_arr(json);
+    json_end_obj(json);
+    reply_end(task, json);
+}
+
 /* an order in the book, or one that finished lately (me_order.h) */
 static void do_order_detail(const me_task *task)
 {
@@ -254,6 +281,9 @@ static void do_request(const me_task *task)
         break;
     case CMD_DEPTH_QUERY:
         do_depth(task);
+        break;
+    case CMD_ORDER_BOOK:
+        do_book(task);
         break;
     case CMD_ORDER_PENDING:
         do_pending(task);

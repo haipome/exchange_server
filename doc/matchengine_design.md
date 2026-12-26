@@ -397,7 +397,7 @@ Checked when an order is placed: the coefficient of the amount converted to stoc
 | Level | Lock | How it is held |
 |---|---|---|
 | 1 | Entry in the business id dedup table (`dict_funds`) | For the whole `asset.update`. The key is (user_id, asset_id, business, business_id) |
-| 1 | Market lock (`market_t.lock`) | Write requests hold the write lock for the whole request; `order.pending`, `order.pending_detail`, `market.status`, the depth thread and the cli hold the read lock (`depth.query` reads the depth snapshot and takes none) |
+| 1 | Market lock (`market_t.lock`) | Write requests hold the write lock for the whole request; `order.book`, `order.pending`, `order.pending_detail`, `market.status`, the depth thread and the cli hold the read lock (`depth.query` reads the depth snapshot and takes none) |
 | 2 | Balance lock (an entry of `dict_balance`, one per user) | Short lock: taken once per user per step (freeze, one side of a trade, unfreeze, `asset.update`) and released after its changes; at unlock, one binlog record is written for each asset changed |
 | 2 | Entry in the user's market table (`dict_user_markets`, one per user) | Short lock: writers change it inside the market write lock; readers take it while holding no market lock, and release it as soon as the market list is copied |
 
@@ -496,6 +496,7 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 | `order.put_limit` | 201 | Write |
 | `order.put_market` | 202 | Write |
 | `order.cancel` | 203 | Write |
+| `order.book` | 204 | Read |
 | `depth.query` | 205 | Read |
 | `order.pending` | 206 | Read |
 | `order.pending_detail` | 207 | Read; an order of the book, or one finished lately (section 5), with `finished` |
@@ -506,6 +507,7 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 
 - Requests always use ids for assets and markets; names remain in the config, replies, output and logs. The binlog and snapshots also use ids, so renaming does not affect restart recovery.
 - Error codes: 1 invalid argument, 2 internal error, 3 service unavailable, 4 no such command, 8 service busy, 10 insufficient balance, 11 amount too small, 12 order not found, 13 user mismatch, 14 duplicate business id, 15 market suspended, 16 opposite side empty for a market order. Command numbers and error codes are defined in `utils/ut_define.h`.
+- `order.book` lists the single orders of a side, page by page. The next page begins after the price and the id of the last order, and not at an offset: its place in the skip list is found by a search, whether that order is still there or not. So the read lock of the market, which holds up its writer, is held as long for a page far down as for the first, and an order that is in the book all the time is told once, whatever comes and goes between two pages.
 
 ---
 

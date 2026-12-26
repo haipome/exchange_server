@@ -17,6 +17,7 @@
 # define CMD_ORDER_PUT_LIMIT        201
 # define CMD_ORDER_PUT_MARKET       202
 # define CMD_ORDER_CANCEL           203
+# define CMD_ORDER_BOOK             204
 # define CMD_DEPTH_QUERY            205
 # define CMD_ORDER_PENDING          206
 # define CMD_ORDER_PENDING_DETAIL   207

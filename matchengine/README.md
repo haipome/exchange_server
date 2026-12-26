@@ -72,6 +72,7 @@ The command is the `command` number of the rpc header, so the request body holds
 | `order.put_limit` | 201 | `user_id, market_id, side (1 ask, 2 bid), amount, price[, source[, option]]` |
 | `order.put_market` | 202 | `user_id, market_id, side (1 ask, 2 bid), amount[, source[, option]]`; for an ask, `amount` is the stock to sell; for a bid, it is the money to spend |
 | `order.cancel` | 203 | `user_id, market_id, order_id` |
+| `order.book` | 204 | `market_id, side (1 ask, 2 bid), limit (1 to 100)[, price[, order_id]]`; the orders of all users, from `price` on, and with `order_id` those after that order |
 | `depth.query` | 205 | `market_id, limit (1 to 1000)[, interval[, version]]` |
 | `order.pending` | 206 | `user_id, market_id, offset, limit (1 to 100)`; when `market_id` is 0, it returns the open orders of all markets |
 | `order.pending_detail` | 207 | `market_id, order_id` |
@@ -95,7 +96,7 @@ The command is the `command` number of the rpc header, so the request body holds
 The depth notification port (`depth_notify`, 7318 in the shipped config.json) uses the same rpc protocol. It also tells which balances have changed. After you connect, do not send requests, only heartbeats. If you send any other request, the connection is closed.
 
 - When a market's depth snapshot updates, the matching engine sends a push packet: command 208, type push (2), body `[[market_id, version, time], ...]`. One packet can cover several markets. Markets whose order book has not changed get no notification.
-- On a notification, call `depth.query` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, the next snapshot already exists; wait for the next notification.
+- On a notification, call `depth.query` as needed. If the `version` in the reply equals the version in the notification, it is the snapshot the notification refers to. If it is larger, it is the next snapshot already, which can be used as well.
 - Every `balance_notify_interval_ms` (default 1000, 0 for never), if any balance has changed since: a push packet of command 209, body `[[user_id, asset_id], ...]`, 2000 at most in one packet, so there may be several. Changes that only freeze or unfreeze count too; those of the system user do not. Ask `asset.query` for what they are. A balance may be told of twice; one that has changed is never left out, but on a connection that was not there.
 - A connection that cannot keep up (pending data above `buf_limit` × `max_pkg_size` bytes) is closed. After you connect or reconnect, first query all markets you care about, then update from notifications.
 
@@ -105,7 +106,7 @@ A **trade** is one match between a taker and a maker, and involves both a buyer 
 
 The output is large, so it uses short field names. A short name means the same thing in all three topics: `i` the record's own id, `t` time, `u` user, `m` / `mi` market name / id, `p` price, `q` amount. The tables below list both names.
 
-**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail`, and the output `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default; a market keeps `finished_keep_max` of them at most, 10,000 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
+**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending` and `order.book`, the reply of `order.pending_detail`, and the output `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default; a market keeps `finished_keep_max` of them at most, 10,000 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
 
 | Reply | `orders` topic | Meaning |
 |------|------|------|
@@ -163,6 +164,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 | `asset.query` | `{"asset name": {"id", "available", "frozen"}, ...}`; every asset id given is listed, with 0 when there is no balance; with no asset ids, it lists the assets where the user has a balance |
 | `asset.update` | `"success"` |
 | `depth.query` | `{"version", "time", "asks": [[price, amount], ...], "bids": [...]}`; when the given `version` has not changed, it is `{"version", "time", "unchanged": true}` |
+| `order.book` | `{"total", "records": [order, ...]}`, the best price first, and of a price in the order they came; `total` is of the side. For the next page, give the `price` and the `id` of the last record; a page with fewer than `limit` is the last. It says whose each order is: for operations inside, not for customers |
 | `order.pending` | `{"offset", "limit", "total", "records": [order, ...]}`, newest orders first; for all markets, orders are sorted by order id across markets, and `total` is the sum over the markets |
 | `market.status` | `{"id", "name", "status": "normal" or "suspended", "last", "ask", "bid", "orders"}`; `last` is the latest trade price, 0 when there are no trades; `ask` and `bid` are the best ask and best bid prices, `null` when there are no resting orders; `orders` is the number of resting orders |
 

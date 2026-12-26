@@ -348,6 +348,7 @@ def test_basic(c, n, eng):
     test_market(c)
     test_max(c)
     test_pending_all(c)
+    test_order_book(c)
 
     # cancel: by another user no, by the owner yes, the frozen money comes back
     try:
@@ -581,6 +582,49 @@ def test_pending_all(c):
         check(False, "an unknown market")
     except RpcError as e:
         check(e.code == 1, f"unknown market: code {e.code}")
+
+
+def test_order_book(c):
+    """order.book: every order of a side, the best price first; page by page, also when the last order of a page is
+    gone, or others have come before it"""
+    bnb = M["BNBUSDT"]
+    c.call(CMD_ASSET_UPDATE, 70, A["USDT"], "deposit", 70, "10000", None)
+    c.call(CMD_ASSET_UPDATE, 71, A["BNB"], "deposit", 71, "100", None)
+    check(c.call(CMD_ORDER_BOOK, bnb, BID, 10) == {"total": 0, "records": []}, "an empty side")
+    orders = {ASK: [], BID: []}
+    for i in range(40):
+        side = ASK if i % 2 else BID
+        price = 700 + i * 7 % 5 if side == ASK else 600 - i * 7 % 5
+        orders[side].append(c.call(CMD_ORDER_PUT_LIMIT, 71 if side == ASK else 70, bnb, side, "0.1", str(price), "book"))
+    for side, sign in ((ASK, 1), (BID, -1)):
+        want = sorted(orders[side], key=lambda o: (D(o["price"]) * sign, o["id"]))
+        got = c.call(CMD_ORDER_BOOK, bnb, side, 100)
+        check(got == {"total": 20, "records": want}, f"side {side}: {[(o['price'], o['id']) for o in got['records']]}")
+        pages, last = [], []
+        while True:
+            page = c.call(CMD_ORDER_BOOK, bnb, side, 7, *last)["records"]
+            pages += page
+            if len(page) < 7:
+                break
+            last = [page[-1]["price"], page[-1]["id"]]
+        check(pages == want, f"side {side}: {len(pages)} orders by pages")
+        third = want[8]["price"]
+        check(c.call(CMD_ORDER_BOOK, bnb, side, 100, third)["records"] == [o for o in want if D(o["price"]) * sign >= D(third) * sign],
+              f"side {side}: from a price on")
+        # the last order of a page is cancelled before the next is asked for
+        c.call(CMD_ORDER_CANCEL, want[6]["user"], bnb, want[6]["id"])
+        got = c.call(CMD_ORDER_BOOK, bnb, side, 3, want[6]["price"], want[6]["id"])
+        check(got == {"total": 19, "records": want[7:10]}, f"side {side}: after an order that is gone")
+        check(c.call(CMD_ORDER_BOOK, bnb, side, 5, want[-1]["price"], want[-1]["id"])["records"] == [], "after the last")
+        for o in want[:6] + want[7:]:
+            c.call(CMD_ORDER_CANCEL, o["user"], bnb, o["id"])
+    for params in ((999, ASK, 10), (bnb, 3, 10), (bnb, ASK, 0), (bnb, ASK, 101), (bnb, ASK), (bnb, ASK, 10, 700),
+                   (bnb, ASK, 10, "0"), (bnb, ASK, 10, "-1"), (bnb, ASK, 10, None, 5), (bnb, ASK, 10, "700", "x")):
+        try:
+            c.call(CMD_ORDER_BOOK, *params)
+            check(False, f"not refused: {params}")
+        except RpcError as e:
+            check(e.code == 1, f"{params}: code {e.code}")
 
 
 def check_pending_all(c, users):
