@@ -26,9 +26,6 @@
 # define KLINE_TICKERS_KEY  "k:tickers"
 # define KLINE_KEY_SIZE     40
 
-/* the trades of a market that are kept */
-# define KLINE_TRADES_MAX   100
-
 /* the intervals that are stored: the others are merged from them */
 typedef enum kline_stored {
     KLINE_1S,

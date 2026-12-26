@@ -39,9 +39,6 @@
 # define CONFLICT           "CONFLICT"
 /* markets that are read at once, at the start */
 # define LOAD_COUNT         16
-/* the value of a macro, as text */
-# define TEXT(x)            TEXT_OF(x)
-# define TEXT_OF(x)         #x
 
 /* a command: its words */
 typedef struct command_t {
@@ -61,9 +58,9 @@ typedef struct write_t {
 
 /*
  * KEYS: last_id, trades, tickers, and the bars of each stored interval.
- * ARGV: last_id before and after, the market, its ticker, how many trades and
- * the trades, and for each interval: how many bars, the seconds they are
- * kept, and of each bar its start and the bar.
+ * ARGV: last_id before and after, the market, its ticker, how many trades are
+ * kept, how many are new and the new ones, and for each interval: how many
+ * bars, the seconds they are kept, and of each bar its start and the bar.
  */
 static const char *script =
     "local stored = redis.call('GET', KEYS[1]) or '0'\n"
@@ -72,13 +69,13 @@ static const char *script =
     "    return redis.error_reply('" CONFLICT ": last_id is ' .. stored .. ', not ' .. ARGV[1])\n"
     "end\n"
     "redis.call('HSET', KEYS[3], ARGV[3], ARGV[4])\n"
-    "local at = 6\n"
-    "local count = tonumber(ARGV[5])\n"
+    "local at = 7\n"
+    "local count = tonumber(ARGV[6])\n"
     "for i = 1, count do\n"
     "    redis.call('LPUSH', KEYS[2], ARGV[at])\n"
     "    at = at + 1\n"
     "end\n"
-    "redis.call('LTRIM', KEYS[2], 0, " TEXT(KLINE_TRADES_MAX) " - 1)\n"
+    "redis.call('LTRIM', KEYS[2], 0, tonumber(ARGV[5]) - 1)\n"
     "for key = 4, #KEYS do\n"
     "    count = tonumber(ARGV[at])\n"
     "    local keep = tonumber(ARGV[at + 1])\n"
@@ -192,15 +189,16 @@ static void add_series(command_t *command, const bar_series *series, int64_t kee
         add_bar(command, &series->current, json);
 }
 
-/* the last trades, the oldest first */
+/* how many are kept, and the new ones, the oldest first */
 static void add_trades(command_t *command, const market_t *market, json_writer *json)
 {
     uint64_t count = market->trade_count;
-    if (count > KLINE_TRADES_MAX)
-        count = KLINE_TRADES_MAX;
+    if (count > settings.trades_max)
+        count = settings.trades_max;
+    add_id(command, settings.trades_max);
     add_id(command, count);
     for (uint64_t i = market->trade_count - count; i < market->trade_count; i++) {
-        const trade_t *trade = &market->trades[i % KLINE_TRADES_MAX];
+        const trade_t *trade = &market->trades[i % settings.trades_max];
         json_writer_reset(json);
         json_begin_obj(json);
         json_add_uint(json, "id", trade->id);

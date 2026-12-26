@@ -32,6 +32,7 @@ from me_client import ASK, BID, CMD_TICKER_NOTIFY, Client
 
 REDIS_PORT, READER_PORT, NOTIFY_PORT = 17379, 17516, 17616
 TICKER_CACHE = 0.3
+TRADES_MAX = 700            # that the writer keeps: less than a query may ask for
 ERR_ARGUMENT, ERR_UNAVAILABLE = 1, 3
 DAY = 86400
 STORED = {"1s": (1, DAY + 60), "1m": (60, 7 * DAY), "15m": (900, 90 * DAY), "1h": (3600, 366 * DAY), "1d": (DAY, 10 ** 10)}
@@ -228,9 +229,9 @@ def test_ticker_notify(markets):
 
 
 def compare_trades(h, market):
-    result = h.call("trade.query", market.id, 100)[1]
+    result = h.call("trade.query", market.id, 1000)[1]
     got = [(t["id"], t["time"], t["side"], D(t["price"]), D(t["amount"])) for t in result["trades"]]
-    check(got == market.trades[::-1][:100], f"the last trades of market {market.id}")
+    check(got == market.trades[::-1][:TRADES_MAX], f"the last trades of market {market.id}")
     check(h.call("trade.query", market.id, 3)[1]["trades"] == result["trades"][:3], "three trades")
 
 
@@ -276,7 +277,7 @@ def make_history(trades, markets, rnd):
 def test_errors(h):
     for method, *params in (("kline.query", 1, "7m", 0, 10), ("kline.query", 1, "1m", 0, 0), ("kline.query", 1, "1m", 0, 1001),
                             ("kline.query", 1, "1m", -1, 10), ("kline.query", 1, "1m", 0, 10, 15), ("kline.query", 1, "1m", 0),
-                            ("kline.query", "1", "1m", 0, 10), ("trade.query", 1, 101), ("trade.query", 1), ("ticker.query",)):
+                            ("kline.query", "1", "1m", 0, 10), ("trade.query", 1, 1001), ("trade.query", 1), ("ticker.query",)):
         check(h.call(method, *params)[0] == ERR_ARGUMENT, f"not refused: {method} {params}")
     check(h.call("kline.query", 77, "1m", 0, 10) == (0, {"last_id": 0, "bars": []}), "the bars of a market with no trade")
     check(h.call("trade.query", 77, 10) == (0, {"last_id": 0, "trades": []}), "its trades")
@@ -378,6 +379,7 @@ def main():
                             config={"session.timeout.ms": "6000"})      # a writer that is killed is missed sooner
         cfg["redis"]["port"] = REDIS_PORT
         cfg["flush_interval"], cfg["ack_delay"] = 0.2, 4
+        cfg["trades_max"] = TRADES_MAX
         cfg["ticker_notify"]["bind"] = f"tcp@127.0.0.1:{NOTIFY_PORT}"
 
     def reader_cfg(cfg):

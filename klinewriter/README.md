@@ -35,6 +35,7 @@ On a machine of 4 cores, with Kafka and Redis on it too: 20,000 trades a second 
 | `redis.timeout` | Seconds a write may take, default 5 |
 | `ticker_notify` | The port that the tickers are pushed on: `bind`, `max_pkg_size`, `buf_limit`, `heartbeat_timeout` |
 | `flush_interval` | Seconds from a push and a write to the next, default 1, and at most that; a part of a second that divides it, such as 0.2, has new trades in the tickers sooner |
+| `trades_max` | The last trades of each market that Redis keeps, default 1000 |
 | `ack_delay` | Seconds from a write until its trades are acked, default 120: more than Redis may lose, and than the minute it takes to find out |
 
 ## Test

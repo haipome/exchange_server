@@ -48,9 +48,9 @@ typedef struct market_t {
     char       *ticker;             /* JSON, as market_update_ticker made it last; NULL for none */
     uint64_t    ticker_id;          /* last_id then */
     bool        ticker_changed;     /* Redis does not have it */
-    /* the trades that Redis does not have, the last KLINE_TRADES_MAX of them:
-     * trade_count of them came, trade i is at i % KLINE_TRADES_MAX */
-    trade_t     trades[KLINE_TRADES_MAX];
+    /* the trades that Redis does not have, the last settings.trades_max of
+     * them: trade_count of them came, trade i is at i % trades_max */
+    trade_t    *trades;
     uint64_t    trade_count;
 } market_t;
 

@@ -20,7 +20,7 @@ Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implem
 - Queries of a range of bars, the last bar included, with the id of the last trade that is counted in them (`last_id`).
 - History as far back as Redis keeps each interval (section 8). *Not yet:* a database that keeps every bar, for analysis and to fill Redis again; queries never read it.
 - The ticker of every market: the last 24 hours, rolling, and the last price (section 4.6).
-- The recent trades of every market, the last 100 (section 4.7).
+- The recent trades of every market, the last 1000 (section 4.7).
 
 **Out of scope**
 
@@ -180,7 +180,7 @@ For each market, over the last 24 hours, rolling:
 
 ### 4.7 Recent trades
 
-For each market, the last 100 trades, newest first: id, time, price, amount, side of the taker. A new trade goes to the head of `k:{<market id>}:trades` in the script of the flush, and the list is cut to 100 (`LPUSH`, `LTRIM`). The trades skipped by step 1 of section 4.2 are skipped here too, so a trade is never in the list twice.
+For each market, the last `trades_max` trades (1000), newest first: id, time, price, amount, side of the taker. A new trade goes to the head of `k:{<market id>}:trades` in the script of the flush, and the list is cut to `trades_max` (`LPUSH`, `LTRIM`). The trades skipped by step 1 of section 4.2 are skipped here too, so a trade is never in the list twice.
 
 ### 4.8 Failures
 
@@ -219,7 +219,7 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 ### 6.2 Tickers and recent trades
 
 - `ticker.query(market)`: the ticker of a market. `ticker.list()`: of every market, one hash read whole. Both are answered from memory for a second (section 6.3).
-- `trade.query(market, limit)`: the newest `limit` trades, at most 100, with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
+- `trade.query(market, limit)`: the newest `limit` trades, at most 1000 (`trades_max` of the reader), with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
 - The ticker moves without trades (section 4.6): a client that shows it gets it from the WebSocket service, or asks again every few seconds. What a query gives is older than what is pushed: by up to a second in Redis, and one in the reader.
 
 ### 6.3 Caching
@@ -256,7 +256,7 @@ Readers read Redis only, so what Redis keeps of a stored interval is how far bac
 | 1h | 1 year | 8.8 million |
 | 1d UTC | for ever | 0.37 million a year |
 
-At about 200 bytes a bar in a sorted set (measured), that is up to 6 GB without the 1s bars, if every market has a trade in every minute. The 1s bars of a market take up to 17 MB, if it has a trade in every second: 1.7 GB for 1000 markets that have one in every tenth second on average (estimate). Bars of no trade are not stored, and most markets are quiet most of the time.
+At about 200 bytes a bar in a sorted set (measured), that is up to 6 GB without the 1s bars, if every market has a trade in every minute. The 1s bars of a market take up to 17 MB, if it has a trade in every second: 1.7 GB for 1000 markets that have one in every tenth second on average (estimate). Bars of no trade are not stored, and most markets are quiet most of the time. The last 1000 trades of a market take 90 KB (measured), 90 MB for 1000 markets.
 
 The database keeps every closed bar of every stored interval but 1s, for ever: for 1000 markets, about 36 GB a year at 64 bytes a bar before compression, most of it the 1m bars (estimate).
 
@@ -265,6 +265,5 @@ The database keeps every closed bar of every stored interval but 1s, for ever: f
 ## 9. To be decided
 
 - Where the trades are archived for making bars again: the database, or object storage.
-- How many recent trades a market keeps (100 above).
 - How far back Redis keeps each interval: it is how far back clients can see it.
 - A Redis Cluster, if what Redis keeps outgrows one instance: `as_redis` would have to follow its redirections, with a pool for each node.

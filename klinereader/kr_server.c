@@ -287,10 +287,10 @@ static int check_trades(const json_val *params, pending_query *query)
     int code = check_market(params, query);
     if (code != 0)
         return code;
-    /* limit: 1 to KLINE_TRADES_MAX */
+    /* limit: 1 to trades_max */
     if (get_uint32(params, 1, &query->limit) < 0)
         return ERR_INVALID_ARGUMENT;
-    if (query->limit < 1 || query->limit > KLINE_TRADES_MAX)
+    if (query->limit < 1 || query->limit > settings.trades_max)
         return ERR_INVALID_ARGUMENT;
     return 0;
 }

@@ -11,6 +11,7 @@
 # include <stdlib.h>
 # include <string.h>
 
+# include "kw_config.h"
 # include "kw_market.h"
 # include "ut_misc.h"
 
@@ -69,6 +70,11 @@ market_t *market_get(uint32_t id)
         market_t *market = calloc(1, sizeof(market_t));
         if (market == NULL)
             return NULL;
+        market->trades = malloc(settings.trades_max * sizeof(trade_t));
+        if (market->trades == NULL) {
+            free(market);
+            return NULL;
+        }
         market->id = id;
         markets[id] = market;
     }
@@ -96,6 +102,7 @@ void fini_market(void)
         for (int j = 0; j < KLINE_STORED_COUNT; j++)
             free(market->series[j].closed.bars);
         window_clear(&market->window);
+        free(market->trades);
         free(market->ticker);
         free(market);
     }
@@ -144,7 +151,7 @@ int market_add_trade(market_t *market, const trade_t *trade)
     }
     if (window_add(&market->window, &bar) < 0)
         return -1;
-    market->trades[market->trade_count % KLINE_TRADES_MAX] = *trade;
+    market->trades[market->trade_count % settings.trades_max] = *trade;
     market->trade_count++;
     market->last_id = trade->id;
     return 0;

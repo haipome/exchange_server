@@ -22,5 +22,6 @@
         "heartbeat_timeout": 10
     },
     "flush_interval": 1,
+    "trades_max": 1000,
     "ack_delay": 120
 }

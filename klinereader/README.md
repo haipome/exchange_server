@@ -20,7 +20,7 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 | `kline.query` | 501 | `market_id, interval, end_time, limit[, tz]` | `{"last_id", "bars": [bar, ...]}`, the oldest first |
 | `ticker.query` | 502 | `market_id` | A ticker, `null` for a market with no trade |
 | `ticker.list` | 503 | — | The tickers of all markets |
-| `trade.query` | 504 | `market_id, limit` | `{"last_id", "trades": [trade, ...]}`, the newest first, 100 at most |
+| `trade.query` | 504 | `market_id, limit` | `{"last_id", "trades": [trade, ...]}`, the newest first, `trades_max` at most |
 
 - **`kline.query`** gives `limit` bars (1 to 1000), the last of which begins before `end_time` (seconds since the epoch, 0 for now). For the bars before those, ask again with the start of the first one as `end_time`.
 - `interval`: `1s`, `1m`, `3m`, `5m`, `15m`, `30m`, `1h`, `2h`, `4h`, `6h`, `12h`, `1d`, `1w`, `1M`. `tz` is a time zone, in whole hours east of UTC (-12 to 14): it moves the bars of 2h to 12h, which begin at a multiple of their length from its midnight. Days, weeks (from Monday) and months are always of UTC.
@@ -43,6 +43,7 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 | `redis.host`, `port`, `password`, `db` | A replica, or the primary |
 | `redis.pool_size` | Connections of each thread, default 2 |
 | `redis.max_pending` | Queries of a thread that may wait, default 100000: more are refused |
+| `trades_max` | The last trades of a market that a query may ask for, default 1000. There are as many as the writer keeps (its `trades_max`) |
 | `ticker_cache` | Seconds that the tickers are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked |
 | `redis.timeout` | Seconds a query may take, default 5: set it to less than its caller waits, 2 say |
 
