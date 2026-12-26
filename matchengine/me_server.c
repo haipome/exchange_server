@@ -282,7 +282,7 @@ static int check_asset_update(const json_val *params, me_task *task)
         return ERR_INVALID_ARGUMENT;
 
     /* business: a name, "deposit" say */
-    if (jsonrpc_get_name(params, 2, task->funds.business, sizeof(task->funds.business)) < 0)
+    if (jsonrpc_get_str(params, 2, task->funds.business, sizeof(task->funds.business)) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* business_id: the same business and id are done once only */
@@ -353,7 +353,7 @@ static int check_stock_amount(const json_val *params, size_t i, const market_t *
 static int check_order_extra(const json_val *params, size_t i, me_task *t)
 {
     /* source: a name, kept in the order */
-    if (has_param(params, i) && jsonrpc_get_name(params, i, t->put.source, sizeof(t->put.source)) < 0)
+    if (has_param(params, i) && jsonrpc_get_str(params, i, t->put.source, sizeof(t->put.source)) < 0)
         return ERR_INVALID_ARGUMENT;
 
     /* option: for later */

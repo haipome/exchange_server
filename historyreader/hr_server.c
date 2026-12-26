@@ -147,7 +147,7 @@ static int check_balances(const json_val *params, history_query *query)
     if (jsonrpc_get_uint32(params, 1, &query->asset_id) < 0)
         return ERR_INVALID_ARGUMENT;
     /* business: "" for all */
-    if (jsonrpc_get_name(params, 2, query->business, sizeof(query->business)) < 0)
+    if (jsonrpc_get_str(params, 2, query->business, sizeof(query->business)) < 0)
         return ERR_INVALID_ARGUMENT;
     return check_time_page(params, 3, query);
 }

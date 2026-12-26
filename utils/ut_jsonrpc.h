@@ -57,7 +57,8 @@ void jsonrpc_reply_error(rpc_svr *svr, const jsonrpc_request *request, int code,
  */
 
 int jsonrpc_get_uint32(const json_val *params, size_t i, uint32_t *out);
-/* a text with no \0 in it, that fits into the size bytes of out with its own */
-int jsonrpc_get_name(const json_val *params, size_t i, char *out, size_t size);
+/* a string, copied into the size bytes of out: it outlives params. One that does
+ * not fit with its \0, or has a \0 in it, is wrong */
+int jsonrpc_get_str(const json_val *params, size_t i, char *out, size_t size);
 
 # endif

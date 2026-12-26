@@ -48,13 +48,13 @@ static void test_params(void)
     CHECK(jsonrpc_get_uint32(params, 11, &v) < 0 && v == UINT32_MAX);
 
     char name[4] = "xyz";
-    CHECK(jsonrpc_get_name(params, 9, name, sizeof(name)) < 0);        /* too long */
-    CHECK(jsonrpc_get_name(params, 10, name, sizeof(name)) < 0);       /* a \0 in it */
-    CHECK(jsonrpc_get_name(params, 0, name, sizeof(name)) < 0);
-    CHECK(jsonrpc_get_name(params, 11, name, sizeof(name)) < 0);
+    CHECK(jsonrpc_get_str(params, 9, name, sizeof(name)) < 0);        /* too long */
+    CHECK(jsonrpc_get_str(params, 10, name, sizeof(name)) < 0);       /* a \0 in it */
+    CHECK(jsonrpc_get_str(params, 0, name, sizeof(name)) < 0);
+    CHECK(jsonrpc_get_str(params, 11, name, sizeof(name)) < 0);
     CHECK(strcmp(name, "xyz") == 0);
-    CHECK(jsonrpc_get_name(params, 8, name, sizeof(name)) == 0 && strcmp(name, "abc") == 0);
-    CHECK(jsonrpc_get_name(params, 7, name, sizeof(name)) == 0 && strcmp(name, "") == 0);
+    CHECK(jsonrpc_get_str(params, 8, name, sizeof(name)) == 0 && strcmp(name, "abc") == 0);
+    CHECK(jsonrpc_get_str(params, 7, name, sizeof(name)) == 0 && strcmp(name, "") == 0);
     json_free(params);
 }
 

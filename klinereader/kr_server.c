@@ -172,7 +172,7 @@ static int check_bars(const json_val *params, pending_query *query)
         return code;
     /* interval: "1s" ... "1M" */
     char name[8];
-    if (jsonrpc_get_name(params, 1, name, sizeof(name)) < 0)
+    if (jsonrpc_get_str(params, 1, name, sizeof(name)) < 0)
         return ERR_INVALID_ARGUMENT;
     const interval_t *interval = interval_find(name);
     if (interval == NULL)

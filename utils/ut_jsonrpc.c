@@ -133,7 +133,7 @@ int jsonrpc_get_uint32(const json_val *params, size_t i, uint32_t *out)
     return 0;
 }
 
-int jsonrpc_get_name(const json_val *params, size_t i, char *out, size_t size)
+int jsonrpc_get_str(const json_val *params, size_t i, char *out, size_t size)
 {
     const char *s;
     if (json_arr_get_str(params, i, &s) < 0)
