@@ -153,7 +153,7 @@ For the interface, config and command line, see [`matchengine/README.md`](matche
 ## Layout
 
 ```
-asnw/          A copy of [asnw](https://github.com/haipome/asnw), the network framework: multithreaded server, client, task queue, HTTP, WebSocket, rpc protocol, log, etc., based on libev; and asynchronous clients of Kafka, MySQL and Redis (as_kafka, as_mysql, as_redis, each a library of its own)
+asnw/          A copy of [asnw](https://github.com/haipome/asnw), the network framework ([README](asnw/README.md)): multithreaded server, client, task queue, HTTP, WebSocket, rpc protocol, log, etc., based on libev; and asynchronous clients of Kafka, MySQL and Redis (as_kafka, as_mysql, as_redis, each a library of its own)
 utils/         Common components: fixed-point numbers, dictionary, skip list, JSON, config, read-write lock (the log and the crash handler are asnw's nw_log)
 matchengine/   Matching engine
 accesshttp/    HTTP JSON-RPC to the rpc of the engine and the readers

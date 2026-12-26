@@ -10,7 +10,7 @@
 # our own, all the rest is as it is upstream.
 set -eu
 
-DIRS="base http clients rpc"
+PARTS="README.md LICENSE base http clients rpc"
 # what nothing here uses, and the makefiles: asnw/makefile builds all
 LEAVE_OUT="base/makefile http/makefile rpc/makefile http/nw_ws_clt.c http/nw_ws_clt.h clients/as_pgsql.c clients/as_pgsql.h"
 
@@ -23,7 +23,7 @@ usage()
 # take_out <clone> <commit>: what the copy has to be, in $fresh
 take_out()
 {
-    git -C "$1" archive "$2" LICENSE $DIRS | tar -x -C "$fresh"
+    git -C "$1" archive "$2" $PARTS | tar -x -C "$fresh"
     for file in $LEAVE_OUT; do
         rm "$fresh/$file"
     done
@@ -44,7 +44,7 @@ trap 'rm -r "$fresh"' EXIT
 if [ $check = yes ]; then
     commit=$(cat VERSION)
     take_out "$clone" "$commit"
-    for name in LICENSE $DIRS; do
+    for name in $PARTS; do
         diff -r -x '*.o' -x '*.d' "$fresh/$name" "$name"
     done
     echo "asnw/ is $commit"
@@ -53,7 +53,7 @@ fi
 
 commit=$(git -C "$clone" rev-parse "${2:-HEAD}^{commit}")
 take_out "$clone" "$commit"
-for name in LICENSE $DIRS; do
+for name in $PARTS; do
     rm -rf "./$name"
     cp -R "$fresh/$name" "$name"
 done
