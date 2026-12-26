@@ -18,6 +18,10 @@
  * start it goes on from what is there. The trades that are missing are read
  * again, as they are acked late (kw_consumer.c).
  *
+ * The same if Redis is read only: it was the primary, and is a replica now. The
+ * connection is good, so that the name of the primary is not looked up again
+ * before the next start.
+ *
  * All of it runs on the main thread.
  */
 
@@ -37,6 +41,8 @@
 /* seconds before a write that failed is sent again */
 # define RETRY_INTERVAL     1.0
 # define CONFLICT           "CONFLICT"
+/* the error of a replica */
+# define READ_ONLY          "READONLY"
 /* markets that are read at once, at the start */
 # define LOAD_COUNT         16
 
@@ -61,6 +67,9 @@ typedef struct write_t {
  * ARGV: last_id before and after, the market, its ticker, how many trades are
  * kept, how many are new and the new ones, and for each interval: how many
  * bars, the seconds they are kept, and of each bar its start and the bar.
+ *
+ * Of the bars that are too old the last one stays: its close is the price until
+ * the next, however long after it that is.
  */
 static const char *script =
     "local stored = redis.call('GET', KEYS[1]) or '0'\n"
@@ -86,7 +95,11 @@ static const char *script =
     "        at = at + 2\n"
     "    end\n"
     "    if count > 0 and keep > 0 then\n"
-    "        redis.call('ZREMRANGEBYSCORE', KEYS[key], '-inf', '(' .. (tonumber(ARGV[at - 2]) - keep))\n"
+    "        local before = '(' .. (tonumber(ARGV[at - 2]) - keep)\n"
+    "        local last = redis.call('ZREVRANGEBYSCORE', KEYS[key], before, '-inf', 'WITHSCORES', 'LIMIT', 0, 1)\n"
+    "        if last[2] then\n"
+    "            redis.call('ZREMRANGEBYSCORE', KEYS[key], '-inf', '(' .. last[2])\n"
+    "        end\n"
     "    end\n"
     "end\n"
     "redis.call('SET', KEYS[1], ARGV[2])\n"
@@ -307,13 +320,28 @@ static write_t *make_write(void)
  * The write: sent, and answered.
  */
 
-static bool has_conflict(const as_redis_reply *reply)
+static void on_retry(nw_timer *timer, void *privdata);
+
+/* the write again, in RETRY_INTERVAL. The timer is set each time: one that has
+ * fired would go on with what is left, which is nothing */
+static void start_retry(void)
+{
+    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
+    nw_timer_start(&retry_timer);
+}
+
+/* an error that no retry on this connection makes good */
+static bool is_hopeless(const as_redis_reply *reply)
 {
     for (uint32_t i = 0; i < reply->count; i++) {
         const redisReply *answer = reply->replies[i];
         if (answer->type == REDIS_REPLY_ERROR && strncmp(answer->str, CONFLICT, strlen(CONFLICT)) == 0) {
             log_fatal("market of key %s: %s: another writer runs, or Redis has lost writes",
                     writing->commands[i].words[3], answer->str);
+            return true;
+        }
+        if (answer->type == REDIS_REPLY_ERROR && strstr(answer->str, READ_ONLY) != NULL) {
+            log_fatal("Redis takes no writes, it is no longer the primary: %s", answer->str);
             return true;
         }
     }
@@ -332,7 +360,7 @@ static void on_written(as_redis_reply *reply, void *privdata)
         consumer_continue();
         break;
     case AS_REDIS_ERROR:
-        if (has_conflict(reply)) {
+        if (is_hopeless(reply)) {
             fail_once();
             break;
         }
@@ -340,7 +368,7 @@ static void on_written(as_redis_reply *reply, void *privdata)
     case AS_REDIS_CONN_LOST:
     case AS_REDIS_TIMEOUT:
         log_error("%u markets not written, sent again in %.0f s: %s", writing->count, RETRY_INTERVAL, reply->message);
-        nw_timer_start(&retry_timer);
+        start_retry();
         break;
     case AS_REDIS_SHUTDOWN:
         break;
@@ -359,7 +387,7 @@ static void send_write(void)
     }
     if (as_redis_batch_send(pool, batch, on_written, NULL) < 0) {
         /* no connection is up: the log has it (on_redis_error) */
-        nw_timer_start(&retry_timer);
+        start_retry();
     }
 }
 
@@ -546,7 +574,6 @@ int init_redis(void (*on_loaded)(void), void (*on_failed)(void))
     pool = as_redis_create(&settings.redis);
     if (pool == NULL)
         return -1;
-    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     return as_redis_command(pool, on_market_ids, NULL, "HKEYS %s", KLINE_TICKERS_KEY);
 }
 

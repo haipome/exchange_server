@@ -60,6 +60,15 @@ static void on_bad_message(void)
     begin_stop();
 }
 
+/* nothing more can be written: what was read and not written is read again at
+ * the next start */
+static void on_wrong_server(void)
+{
+    exit_code = EXIT_FAILURE;
+    consumer_stop();
+    nw_loop_break();
+}
+
 /* a start that can't go on: said in the log, which is written out */
 static int fail(const char *what)
 {
@@ -91,7 +100,7 @@ int main(int argc, char *argv[])
     nw_loop_init();
     log_vip("historywriter starting: Kafka %s, group %s, MySQL %s:%u", settings.kafka.brokers, settings.kafka.group,
             settings.mysql.host, settings.mysql.port);
-    if (init_writer() < 0)
+    if (init_writer(on_wrong_server) < 0)
         return fail("the pool of MySQL can't be made");
     if (init_consumer(on_bad_message) < 0)
         return fail("the consumer of Kafka can't be made");

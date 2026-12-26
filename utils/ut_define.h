@@ -41,6 +41,9 @@
 # define CMD_TRADE_QUERY            504
 # define CMD_TICKER_NOTIFY          505 /* pushed by the K-line writer: the tickers of all markets */
 
+/* the greatest id of a market: the K-line writer has them in an array */
+# define MARKET_ID_MAX      1000000
+
 /* the topics of Kafka that the engine writes (matchengine/README.md, "Reply and
  * output fields"), and the others read */
 # define KAFKA_TOPIC_ORDERS         "orders"

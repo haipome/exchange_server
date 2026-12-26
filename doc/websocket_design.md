@@ -109,7 +109,7 @@ So fewer levels save more than the updates do, when the whole book moves. A real
 
 - Each update has its `version` and the `prev_version` it follows.
 - **A worker keeps the state** of each topic, as it was told last. A client that subscribes gets it at once, and after it the updates. So all clients on a topic, on one worker, have the version that the worker has: nothing has to be kept for each connection.
-- **A worker that missed a message** (its queue was over `queue_limit`) sees that `prev_version` is not what it has, and sends the whole state, which comes with every message, in place of the update. A message of trades has no state: there the clients of the topic are closed, and connect again.
+- **A worker that missed a message** (its queue was over `queue_limit`) sees that `prev_version` is not what it has, and sends the whole state, which comes with every message, in place of the update. A message of trades has no state: there the clients of the topic are closed, and connect again. The main thread is told that a post did not come to all: if no other of the topic follows in half a second, it posts the same again, and who has it passes over it. So the last message before a quiet time is not missing until the next.
 - **A client that reads too slowly** is closed (section 7), not passed over.
 - A topic that nobody is on is forgotten by the workers: who comes next does not get an old state.
 
@@ -152,13 +152,13 @@ An order that is placed, or cancelled without a trade, is in no output of the en
 
 Nothing in Kafka tells that a balance was frozen, and to ask for all users who are online every second would be mostly in vain. So the engine tells which balances have changed, every `balance_notify_interval_ms` (1 s), on the port that tells which depth is new (`matchengine_design.md`, section 13): the user and the asset, not the value. Each worker thread asks `asset.query` for those of its own users, on a connection of its own. Nothing is compared or remembered.
 
-When the port, or a worker's connection to the engine, was away, notices may be missing: the workers then ask for all balances of all their users.
+When the port, or a worker's connection to the engine, was away, notices may be missing: the workers then ask for all balances of all their users. A query that fails, as the engine is busy or gives no answer, is made again a second later, for all balances of that user.
 
 ### 6.4 The user's own thread
 
 The main thread does not know who is connected. It writes the message for each event of Kafka (two for a trade), and hands them to every worker in one post for each `trades_interval`; each worker looks up the user in a table of its own, and passes over those it does not have. That is a look-up for every worker and event, in return for no shared table and no lock. If nobody at all is on a channel, nothing is written (the counts of section 3.1).
 
-A worker that has missed such a post (its queue was full) sees a gap in the numbers of the posts. What was in it is not known: it closes the connections that are on the orders or trades of a user, which connect again and ask, and asks for all balances of its users.
+A worker that has missed such a post (its queue was full) sees a gap in the numbers of the posts, half a second later at most, as the main thread posts an empty one then. What was in it is not known: it closes the connections that are on the orders or trades of a user, which connect again and ask, and asks for all balances of its users.
 
 ### 6.5 Measured
 

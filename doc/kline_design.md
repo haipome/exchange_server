@@ -156,7 +156,7 @@ The database is the archive of the bars, for analysis and to fill Redis again (s
 1. Read from Redis the markets there are (those with a ticker), and of each its `last_id`, the last bar of each stored interval, and for the ticker the 1s bars of the last 24 hours, with the price before them (section 4.6).
 2. Read the trades from the place the group has acked; those already counted are skipped. A group that has acked nothing begins with the oldest trade.
 
-A market that is new begins with its first trade. Redis keeps each stored interval for a limited time (section 8): with a new bar, the script drops those that are too old. A market with no trades drops none, so its last bar, and with it its price, stays for ever.
+A market that is new begins with its first trade. Redis keeps each stored interval for a limited time (section 8): with a new bar, the script drops those that are too old, but for the last of them. Its close is the price until the next bar, however long after it that is: for the bars of no trades that a reader fills in, and for the `open` of the ticker.
 
 ### 4.6 The ticker
 
@@ -188,6 +188,7 @@ For each market, the last `trades_max` trades (1000), newest first: id, time, pr
 - **The writer stops:** bars stop changing, queries still answer, clients keep their last bar up to date from the trades. On restart it catches up from the acked place.
 - **Redis is away for a while:** the writer sends its flush again until it is taken, and counts the trades meanwhile.
 - **Redis has lost its last writes** (a restart, a replica made primary): `last_id` is not what the writer left. It ends, is started again (by systemd, say), loads what Redis has, and counts the missing trades again, which are not acked yet (section 4.3). `as_redis` connects to the name of the primary, looked up on each connect (`nw_dns`), which the failover points to the new one.
+- **Redis is read only,** as another has become the primary while the connection stayed: the writer ends too. The connection is good, so the name is not looked up again before the next start.
 - **A second writer:** the one that comes second finds a `last_id` that is not its own, and ends. A standby has to be started, not to run along.
 - **Redis lost, with all it has:** *not yet* more than this: delete what is left, give the writer a new group, and it counts again all trades that Kafka still has. Older bars are gone, unless Redis was backed up. With the columnar database: the writer stops, fills Redis from the database with the bars that begin before 00:00 UTC of today, as far back as section 8 keeps them, clears `last_id`, and reads the trades again from the first one of today.
 
@@ -214,7 +215,7 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 
 1. Pick the stored interval it is derived from (sections 3.2 and 3.3), and go back `limit` bars from the last one.
 2. Read, in one `MULTI`, so that they agree: `last_id`, the last stored bar before the range, and the stored bars in it. On a replica they agree too: a script is copied to the replicas as one transaction. A query costs one round trip to Redis, whatever its range.
-3. Merge them into the bars of the interval asked for, and fill each gap with a bar of no trades: open = high = low = close = the close of the bar before, `v` = `m` = `n` = 0. A gap before the first trade of the market stays empty.
+3. Merge them into the bars of the interval asked for (but leave out one at the old end of what Redis keeps, of which only a part is there still), and fill each gap with a bar of no trades: open = high = low = close = the close of the bar before, `v` = `m` = `n` = 0. A gap before the first trade of the market stays empty.
 4. Reply with the bars and `last_id`.
 
 ### 6.2 Tickers and recent trades

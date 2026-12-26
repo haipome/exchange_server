@@ -124,7 +124,11 @@ static int put_bars(json_writer *json, const pending_query *pending, const redis
     json_begin_obj(json);
     put_last_id(json, exec->element[0]);
     json_put_key(json, "bars");
-    if (range_put_bars(&pending->range, exec->element[1], exec->element[2], json) < 0)
+    int64_t kept_from = 0;
+    int64_t keep = kline_intervals[pending->range.interval->stored].keep;
+    if (keep > 0)
+        kept_from = (int64_t)nw_loop_now() - keep;
+    if (range_put_bars(&pending->range, exec->element[1], exec->element[2], kept_from, json) < 0)
         return -1;
     json_end_obj(json);
     return 0;

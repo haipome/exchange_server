@@ -117,8 +117,8 @@ static int load_one(const json_val *node, market_t *market, size_t i)
         goto out;
     }
     memcpy(market->name, name, len + 1);
-    if (market->id == 0) {
-        fprintf(stderr, "markets: %s: id must be > 0\n", market->name);
+    if (market->id == 0 || market->id > MARKET_ID_MAX) {
+        fprintf(stderr, "markets: %s: id must be 1 to %d\n", market->name, MARKET_ID_MAX);
         goto out;
     }
     market->stock = asset_get(stock);

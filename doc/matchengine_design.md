@@ -229,7 +229,7 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 **Validation at startup**
 
 - Assets: id greater than 0, ids and names are unique; `0 ≤ prec ≤ 18`.
-- Markets: id greater than 0, ids and names are unique; stock and money are two different configured assets; `0 ≤ amount_prec ≤ stock precision`; `0 ≤ price_prec ≤ 18`; `min_amount > 0`, read with `amount_prec`; `depth_steps`, if given, 7 at most, each with at most `price_prec` decimals, above the smallest step of a price and above the one before.
+- Markets: id 1 to 1,000,000 (`MARKET_ID_MAX`), ids and names are unique; stock and money are two different configured assets; `0 ≤ amount_prec ≤ stock precision`; `0 ≤ price_prec ≤ 18`; `min_amount > 0`, read with `amount_prec`; `depth_steps`, if given, 7 at most, each with at most `price_prec` decimals, above the smallest step of a price and above the one before.
 - Fee rates: `0 ≤ fee rate < 1`, read with 8 decimal places (`FEE_PREC`).
 - Values with decimals are written as strings (`"0.001"`); integers can be written directly.
 

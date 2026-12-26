@@ -21,7 +21,7 @@ Its user of MySQL needs `SELECT`, `INSERT` and `UPDATE` on the tables. MySQL has
 
 - One thread reads Kafka, puts the messages into statements of many rows, and has MySQL run them. For each table one statement runs at a time, while the next one fills: when MySQL is slow, the statements get bigger.
 - **Every message is written once.** One is acked to Kafka only when its rows are written; what was read and not acked is read again after a restart or a crash. A row that is there already stays as it is.
-- **A statement that fails is sent again** every second for as long as it takes, also when nobody knows whether it was done. While MySQL is away, the messages wait in Kafka, whose retention of the topics is the longest it may be.
+- **A statement that fails is sent again** every second for as long as it takes, also when nobody knows whether it was done. If MySQL is read only, no longer the primary, the program ends with code 1: run it under something that starts it again, systemd say. While MySQL is away, the messages wait in Kafka, whose retention of the topics is the longest it may be.
 - **A message that the engine would not write** (no JSON, a field missing) ends the program with code 1, with the topic, partition and offset in the log. It is not passed over: that would lose a row and tell nobody.
 - A group that has read nothing yet starts with the oldest message there is.
 - `SIGTERM` stops reading, writes what was read (10 s at most), and ends.
@@ -35,7 +35,7 @@ On a machine of 4 cores, with Kafka and MySQL on it too: about 50,000 rows a sec
 |---|---|
 | `log` | As the engine's; `debug` has a line for each statement |
 | `kafka.brokers`, `kafka.group` | Required |
-| `kafka.config` | More properties of librdkafka |
+| `kafka.config` | More properties of librdkafka. `session.timeout.ms`, 10 s in the config that comes with it (Kafka's own is 45), is how long the messages of a writer that crashed wait for another |
 | `mysql.host`, `port`, `user`, `password`, `database` | The primary |
 | `mysql.timeout` | Seconds a statement may take, default 10; 30 in the config that comes with it, as a statement can be big |
 | `flush_interval` | Seconds a row waits for others, default 0.1 |

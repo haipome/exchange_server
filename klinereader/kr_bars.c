@@ -19,7 +19,8 @@ static int get_bar(const redisReply *list, size_t i, kline_bar *bar)
     return kline_bar_parse(bar, text->str, text->len);
 }
 
-int range_put_bars(const bar_range *range, const redisReply *before, const redisReply *stored, json_writer *json)
+int range_put_bars(const bar_range *range, const redisReply *before, const redisReply *stored, int64_t kept_from,
+        json_writer *json)
 {
     /* the close of the bar before, for a gap; before the first trade of the
      * market there is none, and no bars either */
@@ -37,6 +38,12 @@ int range_put_bars(const bar_range *range, const redisReply *before, const redis
     kline_bar next;
     if (stored->elements > 0 && get_bar(stored, 0, &next) < 0)
         return -1;
+    /* the first stored bar is the oldest there is, and there were others
+     * before it, maybe of the same merged bar */
+    bool cut = !has_price && stored->elements > 0 && next.start < kept_from;
+    int64_t oldest = 0;
+    if (cut)
+        oldest = next.start;
     json_begin_arr(json);
     int64_t start = range->first;
     while (start <= range->last) {
@@ -58,7 +65,8 @@ int range_put_bars(const bar_range *range, const redisReply *before, const redis
         if (!has_trades && has_price)
             kline_bar_empty(&bar, start, price);
         if (has_trades || has_price) {
-            kline_bar_put(json, &bar);
+            if (!(cut && start < oldest))
+                kline_bar_put(json, &bar);
             price = bar.close;
             has_price = true;
         }

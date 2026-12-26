@@ -16,7 +16,7 @@ make                                # builds ../asnw and ../utils first; SAN=1 o
 - One thread reads Kafka, counts each trade in the bars of its market (1s, 1m, 15m, 1h and 1d; the reader merges the others from them), and every `flush_interval` pushes the tickers and writes what has changed to Redis. While Redis is slow or away the trades are counted in memory, and what is written next has all of them.
 - **The ticker is of the last 24 hours to the second.** Right after each second (24 ms, measured) the tickers of all markets are pushed to who is connected to `ticker_notify`: a packet of ut_rpc, command 505, its body a JSON array of tickers as `ticker.list` of the reader has them. `accessws` gets them there.
 - **Each trade is counted once.** All of a market is written by one script, together with the id of the last trade that is counted; a trade that is read again has an id that is not greater, and is passed over.
-- **Redis may lose its last writes** (a restart, a replica made primary): the writer finds out within a minute, ends with code 1, and at its next start goes on from what Redis has. The trades that are missing come from Kafka again, as they are acked only `ack_delay` seconds after they were written. So **run it under something that starts it again**, systemd say.
+- **Redis may lose its last writes** (a restart, a replica made primary): the writer finds out within a minute, ends with code 1, and at its next start goes on from what Redis has. The trades that are missing come from Kafka again, as they are acked only `ack_delay` seconds after they were written. It ends in the same way if Redis is read only, no longer the primary. So **run it under something that starts it again**, systemd say.
 - **Only one may run.** A second one that writes the same markets makes one of the two end, in the same way.
 - **A message that is not a trade of the engine** ends it with code 1, with the topic, partition and offset in the log.
 - A group that has read nothing yet starts with the oldest trade there is. To make all again: stop it, delete the keys `k:*`, give it a new `group`, and start it. The bars then go back as far as Kafka keeps the trades, and no further: **there is no other copy of older bars yet**, so back up Redis (its own persistence, a replica).
@@ -30,7 +30,7 @@ On a machine of 4 cores, with Kafka and Redis on it too: 20,000 trades a second 
 |---|---|
 | `log` | As the engine's; `debug` has a line for each write |
 | `kafka.brokers`, `kafka.group` | Required |
-| `kafka.config` | More properties of librdkafka |
+| `kafka.config` | More properties of librdkafka. `session.timeout.ms`, 10 s in the config that comes with it (Kafka's own is 45), is how long a new writer waits for the trades after a crash of the one before |
 | `redis.host`, `port`, `password`, `db` | The primary |
 | `redis.timeout` | Seconds a write may take, default 5 |
 | `ticker_notify` | The port that the tickers are pushed on: `bind`, `max_pkg_size`, `buf_limit`, `heartbeat_timeout` |

@@ -7,7 +7,7 @@
     },
     "svr": {
         "bind": "tcp@127.0.0.1:7516",
-        "max_pkg_size": 65536,
+        "max_pkg_size": 1048576,
         "thread_count": 2
     },
     "redis": {

@@ -257,6 +257,9 @@ def test_requests(h, btc, eth, steps):
     check(c.call("depth.unsubscribe", btc, 10, "0") == "success", "off a topic it is not on")
     c.ws.send('{"method": "server.ping", "params": []}')
     wait_for("a reply with no id", lambda: c.replies.get(None))
+    check(c.call("trade.subscribe", *[btc] * 5) == "success", "a market five times is one topic")
+    check(c.call("trade.subscribe", *[btc] * 6) == ERR_TOO_MANY, "more names than one may have topics")
+    c.call("trade.unsubscribe", btc)
     # 5 topics at most in this test
     for i, step in enumerate(steps[:5]):
         c.subscribe("depth", btc, 10, step)
@@ -347,7 +350,7 @@ def test_load(h, eng, bench_bin, btc, eth, steps, rnd):
 
     # some markets by one request: those, and no other
     some = Client()
-    some.subscribe("ticker", btc, eth)
+    some.subscribe("ticker", btc, eth, btc, btc)
     wait_for("two tickers", lambda: len(some.tickers) == 2, 5)
     check(some.tickers == {m: first.tickers[m] for m in (btc, eth)}, f"the tickers of two markets: {some.tickers}")
     some.ws.close()

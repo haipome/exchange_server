@@ -13,7 +13,9 @@
  *                    them (asset.query), on a connection of its own
  *
  * If a notice of the engine may have been missed, as it was not connected,
- * the workers ask for all balances of all their users.
+ * the workers ask for all balances of all their users. If a query failed, all
+ * those of its user are asked for again a moment later: the engine tells of a
+ * change once.
  */
 
 # include <stdio.h>
@@ -23,9 +25,13 @@
 # include "aw_config.h"
 # include "aw_private.h"
 # include "aw_server.h"
+# include "nw_timer.h"
 # include "ut_define.h"
 # include "ut_dict.h"
 
+/* seconds before the balances of a user that could not be had are asked for
+ * again */
+# define RETRY_INTERVAL     1.0
 /* messages that wait for a flush go out when they are as big */
 # define MESSAGES_SIZE_MAX  (1 << 20)
 
@@ -41,6 +47,7 @@ typedef struct user_t {
     client_t  **clients;
     uint32_t    count;
     uint32_t    room;
+    bool        ask_again;          /* its balances could not be had */
 } user_t;
 
 /* of the main thread: the messages for the next post */
@@ -53,6 +60,7 @@ static __thread dict_t     *users;      /* user id -> user_t */
 static __thread uint32_t    channel_clients[PRIVATE_CHANNEL_COUNT];
 static __thread rpc_pool   *engine;
 static __thread json_writer balance_json;
+static __thread nw_timer    retry_timer;    /* for the users with ask_again */
 
 /*
  * The main thread.
@@ -290,13 +298,30 @@ static void send_balances(uint32_t user_id, const json_val *result)
         send_to_user(user_id, PRIVATE_ASSET, text);
 }
 
+static void on_retry(nw_timer *timer, void *privdata);
+
+/* the balances of a user could not be had: all of them are asked for again */
+static void ask_again(uint32_t user_id)
+{
+    user_t *user = find_user(user_id);
+    if (user == NULL)
+        return;
+    user->ask_again = true;
+    if (nw_timer_active(&retry_timer))
+        return;
+    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
+    nw_timer_start(&retry_timer);
+}
+
 static void on_balances(rpc_pool_reply *reply, void *privdata)
 {
     uint32_t user_id = (uint32_t)(uintptr_t)privdata;
     if (reply->status == RPC_POOL_SHUTDOWN)
         return;
     if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
-        log_error("the balances of user %u can't be had: %s", user_id, reply->message);
+        log_error("the balances of user %u can't be had: %s, error %u", user_id, reply->message,
+                reply->status == RPC_POOL_OK ? reply->pkg->result : 0);
+        ask_again(user_id);
         return;
     }
     json_val *root = json_parse(reply->pkg->body, reply->pkg->body_size, 0, NULL);
@@ -319,8 +344,23 @@ static void ask_balances(uint32_t user_id, uint32_t asset_id)
     pkg.command = CMD_ASSET_QUERY;
     pkg.body = body;
     pkg.body_size = strlen(body);
-    /* if the engine is away: all is asked for when it is back (on_engine_connect) */
-    rpc_pool_call(engine, user_id, &pkg, on_balances, (void *)(uintptr_t)user_id);
+    if (rpc_pool_call(engine, user_id, &pkg, on_balances, (void *)(uintptr_t)user_id) < 0)
+        ask_again(user_id);
+}
+
+static void on_retry(nw_timer *timer, void *privdata)
+{
+    dict_iterator iter;
+    dict_entry *entry;
+    dict_iter_init(&iter, users);
+    while ((entry = dict_next(&iter)) != NULL) {
+        user_t *user = entry->val;
+        if (!user->ask_again)
+            continue;
+        user->ask_again = false;
+        if (has_channel(user, PRIVATE_ASSET))
+            ask_balances((uint32_t)(uintptr_t)entry->key, 0);
+    }
 }
 
 void private_on_changes(const void *data, size_t size)
@@ -411,6 +451,7 @@ void private_thread_stop(void)
 {
     if (users == NULL)
         return;
+    nw_timer_stop(&retry_timer);
     if (engine != NULL)
         rpc_pool_release(engine);
     dict_release(users);

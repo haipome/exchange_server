@@ -12,7 +12,9 @@
  * Who subscribes gets it at once, and after it the updates: so all who are on
  * a topic, on one worker, are at the version the worker has. If a message did
  * not come to a worker (its queue was full), the next does not follow on what
- * it has, and the worker sends the whole state in place of the update. A
+ * it has, and the worker sends the whole state in place of the update. The
+ * main thread knows that a message did not come to all, and posts it again a
+ * moment later, if none of its topic has followed: who has it passes over it. A
  * client that reads too slowly is closed, and never misses a message.
  */
 
@@ -27,7 +29,11 @@
 # include "aw_private.h"
 # include "aw_server.h"
 # include "aw_topic.h"
+# include "nw_timer.h"
 # include "ut_define.h"
+
+/* seconds before what did not come to every worker is posted again */
+# define REPOST_INTERVAL    0.5
 
 /* what a worker thread has of a topic */
 typedef struct topic_slot {
@@ -58,9 +64,19 @@ typedef struct data_head {
     uint32_t    sequence;
 } data_head;
 
+/* the last message of a topic, that did not come to every worker */
+typedef struct unsent_message {
+    char       *data;               /* NULL for none */
+    size_t      size;
+} unsent_message;
+
 /* of the main thread */
-static nw_ws_svr *ws_svr;
-static uint32_t   data_sequence;
+static nw_ws_svr      *ws_svr;
+static uint32_t        data_sequence;
+static unsent_message *unsent;          /* of each topic */
+static uint32_t        unsent_count;
+static bool            data_unsent;     /* the last post of the other kinds did not come to every worker */
+static nw_timer        repost_timer;
 
 /* of each worker thread */
 static __thread topic_slot *slots;
@@ -274,6 +290,8 @@ static int check_topics(const client_t *client, topic_kind kind, const json_val 
     uint32_t count = count_topics(kind, params);
     if (count == 0)
         return ERR_INVALID_ARGUMENT;
+    if (count > settings.max_subscriptions)
+        return ERR_TOO_MANY;
     *added = 0;
     for (uint32_t i = 0; i < count; i++) {
         uint32_t topic = read_topic(kind, params, i);
@@ -285,8 +303,19 @@ static int check_topics(const client_t *client, topic_kind kind, const json_val 
     return 0;
 }
 
+/* is topic i of the params named before it too */
+static bool is_repeated(topic_kind kind, const json_val *params, uint32_t i)
+{
+    uint32_t topic = read_topic(kind, params, i);
+    for (uint32_t j = 0; j < i; j++) {
+        if (read_topic(kind, params, j) == topic)
+            return true;
+    }
+    return false;
+}
+
 /* all the topics of a request, or none of them. The state of each comes right
- * after the reply, if there is one: so also to who is on the topic already,
+ * after the reply, once, if there is one: so also to who is on the topic already,
  * and asks for it again. If there is none yet the main thread sees that the
  * topic is used now, and publishes it */
 static void do_subscribe(client_t *client, uint64_t id, topic_kind kind, const json_val *params)
@@ -301,7 +330,7 @@ static void do_subscribe(client_t *client, uint64_t id, topic_kind kind, const j
     client_reply(client, &id, code, "success");
     for (uint32_t i = 0; code == 0 && i < count; i++) {
         const topic_slot *slot = &slots[read_topic(kind, params, i)];
-        if (slot->full != NULL)
+        if (slot->full != NULL && !is_repeated(kind, params, i))
             nw_ws_send_text(client->ses, slot->full);
     }
 }
@@ -478,8 +507,12 @@ static void on_topic_post(const void *data)
     if (head.full_size > 0)
         update = full + head.full_size + 1;
     topic_slot *slot = &slots[head.topic];
+    if (!head.forget && head.version == slot->version)
+        return;             /* posted again for another worker */
     bool follows = slot->version != 0 && slot->version == head.prev_version;
-    bool missed = slot->version != 0 && slot->version != head.prev_version;
+    /* of a topic with no state: every worker has all, from the first on, whose
+     * prev_version is 0 */
+    bool missed = slot->version != head.prev_version;
     slot->version = head.version;
     if (head.forget || head.full_size > 0) {
         free(slot->full);
@@ -526,6 +559,8 @@ static void on_data_post(const void *data, size_t size)
         break;
     case POST_BALANCES_UNKNOWN:
         private_on_unknown();
+        break;
+    case POST_NOTHING:
         break;
     }
 }
@@ -580,6 +615,57 @@ static void on_thread_stop(nw_ws_svr *svr, uint32_t index)
  * The main thread.
  */
 
+static void on_repost(nw_timer *timer, void *privdata);
+
+static void start_repost(void)
+{
+    if (nw_timer_active(&repost_timer))
+        return;
+    nw_timer_set(&repost_timer, REPOST_INTERVAL, false, on_repost, NULL);
+    nw_timer_start(&repost_timer);
+}
+
+static void drop_unsent(uint32_t topic)
+{
+    if (unsent[topic].data == NULL)
+        return;
+    free(unsent[topic].data);
+    unsent[topic].data = NULL;
+    unsent_count--;
+}
+
+/* a message of a topic to every worker. Takes data: kept, to be posted again,
+ * if it did not come to all */
+static void post_topic(uint32_t topic, char *data, size_t size)
+{
+    /* the one before is of no use any more: a worker that has not got it sees
+     * that by this one */
+    drop_unsent(topic);
+    if (nw_hub_post(ws_svr->hub, data, size) == 0) {
+        free(data);
+        return;
+    }
+    log_error("a message of topic %u did not come to every worker thread: its queue is full", topic);
+    unsent[topic].data = data;
+    unsent[topic].size = size;
+    unsent_count++;
+    start_repost();
+}
+
+static void on_repost(nw_timer *timer, void *privdata)
+{
+    if (data_unsent)
+        server_post(POST_NOTHING, NULL, 0);     /* its sequence shows the gap */
+    for (uint32_t i = 0; unsent_count > 0 && i < topic_count(); i++) {
+        if (unsent[i].data == NULL)
+            continue;
+        char *data = unsent[i].data;
+        unsent[i].data = NULL;
+        unsent_count--;
+        post_topic(i, data, unsent[i].size);
+    }
+}
+
 static void post(const post_head *head, const message_t *message, const void *deflated)
 {
     size_t size = sizeof(*head) + head->full_size + 1 + head->update_size + head->deflated_size;
@@ -605,9 +691,7 @@ static void post(const post_head *head, const message_t *message, const void *de
         memcpy(p, deflated, head->deflated_size);
         p += head->deflated_size;
     }
-    if (nw_hub_post(ws_svr->hub, buf, (size_t)(p - buf)) < 0)
-        log_error("a message of topic %u did not come to every worker thread: its queue is full", head->topic);
-    free(buf);
+    post_topic(head->topic, buf, (size_t)(p - buf));
 }
 
 void server_publish(const message_t *message)
@@ -642,8 +726,11 @@ void server_post(post_kind kind, const void *data, size_t size)
     memcpy(buf, &head, sizeof(head));
     if (size > 0)
         memcpy(buf + sizeof(head), data, size);
-    if (nw_hub_post(ws_svr->hub, buf, sizeof(head) + size) < 0)
+    data_unsent = nw_hub_post(ws_svr->hub, buf, sizeof(head) + size) < 0;
+    if (data_unsent) {
         log_error("a post of kind %d did not come to every worker thread: its queue is full", kind);
+        start_repost();
+    }
     free(buf);
 }
 
@@ -658,6 +745,9 @@ void server_forget(uint32_t topic)
 
 int init_server(void)
 {
+    unsent = calloc(topic_count(), sizeof(unsent_message));
+    if (unsent == NULL)
+        return -1;
     nw_ws_svr_type type;
     memset(&type, 0, sizeof(type));
     type.on_open = on_open;
@@ -681,6 +771,10 @@ int init_server(void)
 
 void fini_server(void)
 {
+    nw_timer_stop(&repost_timer);
     if (ws_svr != NULL)
         nw_ws_svr_release(ws_svr);
+    for (uint32_t i = 0; unsent != NULL && i < topic_count(); i++)
+        free(unsent[i].data);
+    free(unsent);
 }

@@ -13,6 +13,7 @@
 
 # include "kw_config.h"
 # include "kw_market.h"
+# include "ut_define.h"
 # include "ut_misc.h"
 
 # define DAY            86400

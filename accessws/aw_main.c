@@ -51,6 +51,17 @@ static void on_signal(int signum, void *privdata)
  */
 
 static void ask_markets(void);
+static void on_retry(nw_timer *timer, void *privdata);
+
+/* the markets are asked for again in RETRY_INTERVAL. The timer is set each
+ * time: one that has fired would go on with what is left, which is nothing */
+static void start_retry(void)
+{
+    if (nw_timer_active(&retry_timer))
+        return;
+    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
+    nw_timer_start(&retry_timer);
+}
 
 static int start_all(const json_val *markets)
 {
@@ -101,7 +112,7 @@ static void on_markets(rpc_pool_reply *reply, void *privdata)
         return;
     if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
         log_error("the markets can't be had: %s", reply->message);
-        nw_timer_start(&retry_timer);
+        start_retry();
         return;
     }
     on_market_text(reply->pkg->body, reply->pkg->body_size);
@@ -115,7 +126,7 @@ static void ask_markets(void)
     pkg.body = "[]";
     pkg.body_size = 2;
     if (rpc_pool_call(engine_pool, 0, &pkg, on_markets, NULL) < 0)
-        nw_timer_start(&retry_timer);
+        start_retry();
 }
 
 static void on_retry(nw_timer *timer, void *privdata)
@@ -180,7 +191,6 @@ int main(int argc, char *argv[])
         return fail("libcurl can't be set up");
     nw_loop_init();
     log_vip("accessws starting: %u threads", settings.svr.thread_count);
-    nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     settings.matchengine.on_connect = on_engine_connect;
     settings.matchengine.on_close = on_engine_close;
     settings.matchengine.on_error = on_engine_error;

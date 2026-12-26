@@ -36,6 +36,8 @@
 # include "ut_define.h"
 
 # define SCAN_INTERVAL  0.1
+/* seconds after a query that failed before the next of the same depth */
+# define RETRY_INTERVAL 1.0
 
 typedef struct level_t {
     dec_t       price;
@@ -70,6 +72,7 @@ typedef struct depth_source {
     bool         active;            /* one of them is */
     bool         asked;             /* a query is under way */
     bool         again;             /* and there is newer already: ask again */
+    double       ask_after;         /* nw_loop_monotonic() before which it is not asked: a query has failed */
 } depth_source;
 
 static rpc_pool    *engine_pool;
@@ -300,6 +303,7 @@ static void on_depth(rpc_pool_reply *reply, void *privdata)
         log_error("the depth of market %u, step %s, can't be had: %s", topic->market_id, topic->step, reply->message);
         /* the scan asks again */
         source->again = true;
+        source->ask_after = nw_loop_monotonic() + RETRY_INTERVAL;
         return;
     }
     double time;
@@ -319,7 +323,7 @@ static void on_depth(rpc_pool_reply *reply, void *privdata)
 /* depth.query: market_id, limit, interval */
 static void ask_depth(depth_source *source)
 {
-    if (source->asked) {
+    if (source->asked || nw_loop_monotonic() < source->ask_after) {
         source->again = true;
         return;
     }

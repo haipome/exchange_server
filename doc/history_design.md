@@ -247,7 +247,7 @@ The order of the messages does not matter here: each row has its own key, from t
 
 ### 6.3 Failures and back pressure
 
-- A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again a second later, and the rows it wrote stay as they are. One refused (an error of MySQL) is sent again too, and logged. It is never dropped: the offset can't move past it.
+- A statement that fails for a lost connection, or has no answer within its timeout, may have been done or not; it is sent again a second later, and the rows it wrote stay as they are. One refused (an error of MySQL) is sent again too, and logged. It is never dropped: the offset can't move past it. But if MySQL is read only (error 1290), it is no longer the primary: the writer ends with code 1, and looks the primary up at its next start.
 - When the statement of a table that fills reaches a limit (8 MB), as the one before still runs, the writer stops reading Kafka (`as_kafka_consumer_pause`), and goes on (`as_kafka_consumer_resume`) once every table is below the limit again; it stays in its group meanwhile.
 - A message that is not what the engine writes ends the writer, with its place in the log. To pass over it would lose a row and tell nobody.
 - While the writer is stopped, or behind, the events wait in Kafka. They must be kept longer than the writer may be away: the retention of the three topics (7 days, say) is the longest the history can be behind and still come back whole.

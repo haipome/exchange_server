@@ -34,7 +34,7 @@ Text messages of JSON. A request, and its reply:
 | `server.ping` | — | `"pong"` |
 | `server.time` | — | The time of the server, seconds since the epoch with decimals: for the start of the bars that a client makes |
 
-A connection can be on many topics, by one request or several; each request does all it names, or nothing. What is pushed is a message for each market, but for the tickers of all, which come together.
+A connection can be on many topics, by one request or several; each request does all it names, or nothing; it may name `max_subscriptions` at most, and one that is named twice counts once. What is pushed is a message for each market, but for the tickers of all, which come together.
 
 Errors: 1 invalid argument, 2 internal error, 3 service unavailable, 4 method not found, 5 service timeout, 6 authentication required, 7 authentication failed, 8 service busy (a token is being checked already), 9 too many subscriptions. A message that is not JSON closes the connection (1007), and so does a binary one (1003).
 
@@ -100,7 +100,7 @@ A client that reads too slowly is closed, and has to connect and subscribe again
 | Key | |
 |---|---|
 | `log` | As the engine's |
-| `svr` | `bind`, `thread_count` (at least 1), `max_message_size` (of a request), `buf_limit` (× `max_message_size` is what may wait for a client before it is closed), `idle_timeout`, `ping_interval`, `origin`, `deflate`, `deflate_level`, `deflate_min_size`, `queue_limit` …: see `ut_config.h` and `nw_ws_svr.h` |
+| `svr` | `bind`, `thread_count` (at least 1), `max_message_size` (of a request), `buf_limit` (× `max_message_size`, or × 8192 if that is more, is what may wait for a client before it is closed), `idle_timeout`, `ping_interval`, `origin`, `deflate`, `deflate_level`, `deflate_min_size`, `queue_limit` …: see `ut_config.h` and `nw_ws_svr.h` |
 | `matchengine`, `depth_notify` | The rpc port of the engine, and the one that tells of new depth and of changed balances. `matchengine.pool_size` is of the main thread, for the depth; each worker thread has one more connection, for the balances |
 | `ticker_notify` | The port of the K-line writer that pushes the tickers. `max_pkg_size` has to hold all of them, about 200 bytes for each market |
 | `kafka.brokers`, `kafka.config` | Required; more properties of librdkafka |

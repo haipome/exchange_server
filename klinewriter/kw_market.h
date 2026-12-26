@@ -12,9 +12,6 @@
 # include "kw_window.h"
 # include "ut_kline.h"
 
-/* ids of markets are small, and are an index here */
-# define MARKET_ID_MAX      1000000
-
 typedef struct trade_t {
     uint64_t    id;
     double      time;

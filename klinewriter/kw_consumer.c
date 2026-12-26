@@ -90,7 +90,14 @@ static int count_trade(const char *data, size_t size)
     market_t *market = market_get(market_id);
     if (market == NULL)
         return -1;
-    return market_add_trade(market, &trade);
+    if (market_add_trade(market, &trade) < 0) {
+        /* some of its bars may have the trade and others not, and are not to
+         * be written so */
+        log_fatal("market %u, trade %"PRIu64": no memory, or a sum that does not fit", market_id, trade.id);
+        nw_log_flush();
+        abort();
+    }
+    return 0;
 }
 
 /*

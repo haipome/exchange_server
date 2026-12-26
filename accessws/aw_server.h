@@ -39,6 +39,7 @@ typedef enum post_kind {
     POST_PRIVATE_MESSAGES,          /* private_on_messages */
     POST_BALANCES_CHANGED,          /* private_on_changes */
     POST_BALANCES_UNKNOWN,          /* private_on_unknown */
+    POST_NOTHING,                   /* only its sequence: a post before it was missed */
 } post_kind;
 
 /* the main thread: data to every worker thread, for the function of its kind */

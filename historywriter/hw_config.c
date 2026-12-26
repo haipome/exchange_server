@@ -17,7 +17,7 @@ static int read_kafka(const json_val *root)
 {
     ERR_RET_LN(load_cfg_kafka_consumer(root, "kafka", &settings.kafka));
     /* without a group nothing would be remembered of what was read */
-    if (settings.kafka.group == NULL) {
+    if (settings.kafka.group == NULL || settings.kafka.group[0] == '\0') {
         fprintf(stderr, "config: kafka.group: required\n");
         return -1;
     }

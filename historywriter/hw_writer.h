@@ -10,8 +10,9 @@
 # include "as_kafka.h"
 # include "hw_config.h"
 
-/* connect to MySQL, in the background. -1 without memory */
-int init_writer(void);
+/* connect to MySQL, in the background. on_wrong is called if it turns out to be
+ * read only, after which nothing more is written. -1 without memory */
+int init_writer(void (*on_wrong)(void));
 
 /* a message for the table of kind. It is acked (consumer_ack) once its rows
  * are written. -1 if it is not what the engine writes, or without memory:

@@ -98,6 +98,11 @@ class Program:
         code = self.proc.wait(30)
         check(code == 0, f"{self.name}: exit code {code} after SIGTERM")
 
+    def cpu(self):
+        """seconds of it that it has used"""
+        fields = open(f"/proc/{self.proc.pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
     def log_text(self):
         return "".join(open(os.path.join(self.log, f), errors="replace").read() for f in os.listdir(self.log))
 
@@ -311,7 +316,10 @@ def test_load(eng, writer, mysql, h, bench):
     time.sleep(1)
     mysql.stop()
     check(h.call("order.finished", 1, 0, 0, 0, 0, 0, 10)[0] == ERR_UNAVAILABLE, "MySQL is away")
-    time.sleep(1.5)
+    time.sleep(1.2)
+    before = writer.cpu()
+    time.sleep(1)
+    check(writer.cpu() - before < 0.3, f"{writer.cpu() - before:.2f} s of cpu in a second without MySQL")
     mysql.start()
     out, _ = load.communicate(timeout=60)
     check(load.returncode == 0, f"me_bench: {out}")
@@ -329,6 +337,18 @@ def test_restart(writer, h, A):
     writer.stop()
     writer.start()
     wait_for("the deposits", lambda: len(h.call("asset.history", user, 0, "", 0, 0, 0, 100)[1]["records"]) == 20)
+
+
+def test_read_only(mysql, writer, h, A):
+    """MySQL is a replica now: the writer ends, to look up the primary at its next start, and nothing is lost"""
+    mysql.rows("SET GLOBAL super_read_only = 1")
+    h.call("asset.update", 5001, A["USDT"], "deposit", 1, "1")
+    code = writer.proc.wait(20)
+    check(code == 1 and "no longer the primary" in writer.log_text(), f"exit code {code} when MySQL is read only")
+    mysql.rows("SET GLOBAL super_read_only = 0")
+    mysql.rows("SET GLOBAL read_only = 0")
+    writer.start()
+    wait_for("the deposit", lambda: len(h.call("asset.history", 5001, 0, "", 0, 0, 0, 10)[1]["records"]) == 1)
 
 
 def test_bad_message(eng, writer, h, A):
@@ -379,6 +399,7 @@ def main():
         test_times(eng, h)
         test_load(eng, writer, mysql, h, bench)
         test_restart(writer, h, A)
+        test_read_only(mysql, writer, h, A)
         test_bad_message(eng, writer, h, A)
         check("Kafka is not read on" in writer.log_text() and "Kafka is read again" in writer.log_text(), "no table was full")
         reader.stop()

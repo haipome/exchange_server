@@ -128,7 +128,11 @@ def bars_before(market, interval, end, limit, tz):
     while len(starts) < limit:
         starts.append(bar_start(interval, starts[-1] - 1, tz))
     starts.reverse()
-    stored = market.bars[FROM[interval]]
+    # what Redis has: all from the last bar on that is older than is kept
+    every, keep = market.bars[FROM[interval]], STORED[FROM[interval]][1]
+    older = [s for s in every if s < market.last[FROM[interval]] - keep]
+    oldest = max(older) if older else min(every)
+    stored = {s: bar for s, bar in every.items() if s >= oldest}
     merged, price = {}, None
     for start in sorted(stored):
         if start >= end and bar_start(interval, start, tz) > starts[-1]:
@@ -148,6 +152,9 @@ def bars_before(market, interval, end, limit, tz):
             price = merged[start][3]
         elif price is not None:
             out.append([start, price, price, price, price, 0, 0, 0])
+    # a bar that is merged from what is left of its time is not told
+    if oldest < time.time() - keep and starts[0] <= oldest:
+        out = [bar for bar in out if bar[0] >= oldest]
     return out
 
 
@@ -160,7 +167,7 @@ def compare_bars(h, market, rnd, rounds):
     newest = market.trades[-1][1]
     wrong = 0
     for interval in FROM:
-        seconds, keep = STORED[FROM[interval]]
+        keep = STORED[FROM[interval]][1]
         for n in range(rounds):
             tz = rnd.choice((0, 8, -5, 14, -12, 3))
             limit = rnd.choice((1, 2, 7, 100, 1000 if n == 0 else 30))
@@ -173,13 +180,9 @@ def compare_bars(h, market, rnd, rounds):
                 continue
             got = [numbers(b) for b in result["bars"]]
             want = [numbers(b) for b in bars_before(market, interval, end or now + 1, limit, tz)]
-            # what Redis does not keep is not to be had: from the oldest that it has on
-            oldest = min(s for s in market.bars[FROM[interval]] if s >= market.last[FROM[interval]] - keep)
-            got = [b for b in got if b[0] >= oldest]
-            want = [b for b in want if b[0] >= oldest]
             # a second bar may have begun between the query and now
             if got != want and end == 0:
-                want = [numbers(b) for b in bars_before(market, interval, int(time.time()) + 1, limit, tz) if b[0] >= oldest]
+                want = [numbers(b) for b in bars_before(market, interval, int(time.time()) + 1, limit, tz)]
             if got != want:
                 wrong += 1
                 if wrong == 1:
@@ -261,9 +264,10 @@ class Trades:
 
 
 def make_history(trades, markets, rnd):
-    """a busy market, a quiet one with long gaps, one whose last trade is long ago, a young one, and one of today"""
+    """a busy market, a quiet one with long gaps, one whose last trade is long ago, a young one, one of today, and one
+    that was quiet for longer than most bars are kept, and is no more"""
     now = time.time()
-    plans = ((400 * DAY, 6000, 0), (400 * DAY, 150, 0), (90 * DAY, 500, 3 * DAY), (2 * DAY, 3000, 60), (3600, 500, 5))
+    plans = ((400 * DAY, 6000, 0), (400 * DAY, 150, 0), (90 * DAY, 500, 3 * DAY), (2 * DAY, 3000, 60), (3600, 500, 5), (400 * DAY, 60, 380 * DAY))
     for market, (back, count, ago) in zip(markets, plans):
         times = [now - ago - (back - ago) * rnd.random() ** 4 for _ in range(count)]        # more of them of late
         if market is markets[0]:
@@ -271,6 +275,8 @@ def make_history(trades, markets, rnd):
         for t in sorted(times):
             # a clock that steps back a little
             trades.add(market, round(t - rnd.choice((0, 0, 0, 0.004)), 6))
+    for i in range(50):
+        trades.add(markets[5], round(now - 1000 + i * 19.7, 6))
     trades.producer.flush()
 
 
@@ -279,6 +285,11 @@ def test_errors(h):
                             ("kline.query", 1, "1m", -1, 10), ("kline.query", 1, "1m", 0, 10, 15), ("kline.query", 1, "1m", 0),
                             ("kline.query", "1", "1m", 0, 10), ("trade.query", 1, 1001), ("trade.query", 1), ("ticker.query",)):
         check(h.call(method, *params)[0] == ERR_ARGUMENT, f"not refused: {method} {params}")
+    # accesshttp passes 1e15 on as 1000000000000000.0: a request that is much longer then. The reader refuses it, and
+    # does not close the connection, which others use too
+    body = '{"id": 1, "method": "kline.query", "params": [' + ",".join(["1e15"] * 12000) + "]}"
+    status, reply = h.raw("POST", body)
+    check(status == 200 and json.loads(reply)["error"]["code"] == ERR_ARGUMENT, f"long parameters: {status} {reply[:100]}")
     check(h.call("kline.query", 77, "1m", 0, 10) == (0, {"last_id": 0, "bars": []}), "the bars of a market with no trade")
     check(h.call("trade.query", 77, 10) == (0, {"last_id": 0, "trades": []}), "its trades")
     check(h.call("ticker.query", 77) == (0, None), "its ticker")
@@ -291,17 +302,17 @@ def test_ticker_cache(h, server):
     h.call("ticker.list")
     before, start, queries = reads(), time.time(), 0
     while time.time() - start < 4 * TICKER_CACHE:
-        check(h.call("ticker.query", 9001)[1]["market_id"] == 9001 and len(h.call("ticker.list")[1]) == 5, "from the cache")
+        check(h.call("ticker.query", 9001)[1]["market_id"] == 9001 and len(h.call("ticker.list")[1]) == 6, "from the cache")
         queries += 2
     # each of the 2 threads reads them once in TICKER_CACHE at most
     count = reads() - before
     check(queries > 200 and 2 <= count <= 12, f"{queries} queries: {count} reads in {time.time() - start:.1f} s")
     server.client.hset("k:tickers", 9100, '{"market_id":9100}')
     time.sleep(TICKER_CACHE + 0.05)
-    check(h.call("ticker.query", 9100) == (0, {"market_id": 9100}) and len(h.call("ticker.list")[1]) == 6, "a new ticker")
+    check(h.call("ticker.query", 9100) == (0, {"market_id": 9100}) and len(h.call("ticker.list")[1]) == 7, "a new ticker")
     server.client.hdel("k:tickers", 9100)
     time.sleep(TICKER_CACHE + 0.05)
-    check(h.call("ticker.query", 9100) == (0, None) and len(h.call("ticker.list")[1]) == 5, "a ticker that is gone")
+    check(h.call("ticker.query", 9100) == (0, None) and len(h.call("ticker.list")[1]) == 6, "a ticker that is gone")
 
 
 def test_engine(h, A, M):
@@ -319,7 +330,7 @@ def test_engine(h, A, M):
     ticker = wait_for("its ticker", lambda: h.call("ticker.query", btc)[1])
     check(D(ticker["last"]) == 20100 and D(ticker["change"]) == D("0.005") and D(ticker["value"]) == 15050, f"ticker: {ticker}")
     tickers = h.call("ticker.list")[1]
-    check(ticker in tickers and len(tickers) == 6, f"{len(tickers)} tickers")
+    check(ticker in tickers and len(tickers) == 7, f"{len(tickers)} tickers")
 
 
 class Supervisor:
@@ -362,6 +373,28 @@ def test_failures(h, trades, markets, rnd, writer, server):
     check("Redis has lost writes" in writer.log_text(), "the log of the lost writes")
 
 
+def test_refused(h, trades, markets, rnd, writer, server):
+    """Redis refuses the writes for a while: one try a second. Then it is a replica: the writer ends, to look up the
+    primary at its next start"""
+    server.client.config_set("maxmemory", 1)
+    lines = writer.log_text().count("not written, sent again")
+    trades.add(markets[0], round(time.time(), 6))
+    trades.producer.flush()
+    time.sleep(4)
+    lines = writer.log_text().count("not written, sent again") - lines
+    check(2 <= lines <= 5, f"{lines} tries in 4 s")
+    server.client.config_set("maxmemory", 0)
+    compare(h, markets[:1], rnd, 1)
+    server.client.execute_command("REPLICAOF", "127.0.0.1", "1")
+    trades.add(markets[0], round(time.time(), 6))
+    trades.producer.flush()
+    code = writer.proc.wait(10)
+    check(code == 1 and "no longer the primary" in writer.log_text(), f"exit code {code} when Redis is read only")
+    server.client.execute_command("REPLICAOF", "NO", "ONE")
+    writer.start()
+    compare(h, markets, rnd, 3)
+
+
 def main():
     engine_bin, writer_bin, reader_bin, access_bin = (os.path.abspath(p) for p in sys.argv[1:5])
     work = tempfile.mkdtemp(prefix="kline_test_")
@@ -399,7 +432,7 @@ def main():
         H.wait_engine()
         h = H.Http()
         wait_for("the reader", lambda: h.call("ticker.list")[0] == 0)
-        markets = [Market(9001 + i) for i in range(5)]
+        markets = [Market(9001 + i) for i in range(6)]
         trades = Trades(T.TOPICS["trades"], rnd)
         make_history(trades, markets, rnd)
         compare(h, markets, rnd, 12)
@@ -414,6 +447,7 @@ def main():
         writer.start()
         compare(h, markets, rnd, 3)
         test_failures(h, trades, markets, rnd, writer, server)
+        test_refused(h, trades, markets, rnd, writer, server)
         # not a trade: the writer says which, and ends
         trades.producer.produce(T.TOPICS["trades"], b'{"i": 1}', partition=1)
         trades.producer.flush()

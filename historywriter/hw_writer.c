@@ -12,7 +12,8 @@
  * A statement that failed is sent again, the same, a second later, for as
  * long as it takes: also when it is not known whether it was done, as rows
  * that are there already stay as they are (hw_batch.c). None is given up:
- * the place in Kafka can't move past it.
+ * the place in Kafka can't move past it. But if MySQL is read only, it is no
+ * longer the primary, and the program ends, to be started again.
  *
  * Beside the rows, id_by_minute gets an id for each minute, by which the
  * reader finds the ids of a range of time. Any id of the minute will do, and
@@ -35,6 +36,8 @@
 
 /* seconds before a statement that failed is sent again */
 # define RETRY_INTERVAL     1.0
+/* of MySQL and MariaDB: ER_OPTION_PREVENTS_STATEMENT, read_only is on */
+# define ERROR_READ_ONLY    1290
 /* a look at which batches are due, this often within flush_interval */
 # define TICKS              5
 
@@ -59,8 +62,18 @@ static table tables[HISTORY_KIND_COUNT] = {
 static as_mysql_pool *pool;
 static nw_timer       tick_timer;
 static bool           flushing;     /* the stop: nothing waits for more rows */
+static void         (*on_wrong_server)(void);
 
 static void send_if_due(table *t);
+static void on_retry(nw_timer *timer, void *privdata);
+
+/* the statement of a table again, in RETRY_INTERVAL. The timer is set each
+ * time: one that has fired would go on with what is left, which is nothing */
+static void start_retry(table *t)
+{
+    nw_timer_set(&t->retry_timer, RETRY_INTERVAL, false, on_retry, t);
+    nw_timer_start(&t->retry_timer);
+}
 
 /* its rows are in the table: so are the messages before them */
 static void on_batch_written(table *t)
@@ -87,11 +100,20 @@ static void on_reply(as_mysql_reply *reply, void *privdata)
         on_batch_written(t);
         break;
     case AS_MYSQL_SQL_ERROR:
+        if (reply->error == ERROR_READ_ONLY) {
+            /* it was the primary, and is a replica now. The connection is
+             * good, so the name of the primary is not looked up again: that
+             * takes a new start */
+            log_fatal("MySQL takes no writes, it is no longer the primary: %u %s", reply->error, reply->message);
+            on_wrong_server();
+            break;
+        }
+        /* fall through */
     case AS_MYSQL_CONN_LOST:
     case AS_MYSQL_TIMEOUT:
         log_error("%s: %u rows not written, sent again in %.0f s: %u %s", t->name, t->sending->row_count,
                 RETRY_INTERVAL, reply->error, reply->message);
-        nw_timer_start(&t->retry_timer);
+        start_retry(t);
         break;
     case AS_MYSQL_SHUTDOWN:
         break;
@@ -104,7 +126,7 @@ static void send_batch(table *t)
     t->sent_time = nw_loop_monotonic();
     if (as_mysql_query(pool, b->text, (int)b->param_count, (const char *const *)b->params, on_reply, t) < 0) {
         /* no connection is up: the log has it (on_mysql_error) */
-        nw_timer_start(&t->retry_timer);
+        start_retry(t);
     }
 }
 
@@ -230,14 +252,13 @@ static void on_mysql_error(const char *message)
     log_error("mysql: %s", message);
 }
 
-int init_writer(void)
+int init_writer(void (*on_wrong)(void))
 {
+    on_wrong_server = on_wrong;
     settings.mysql.on_error = on_mysql_error;
     pool = as_mysql_create(&settings.mysql);
     if (pool == NULL)
         return -1;
-    for (int i = 0; i < HISTORY_KIND_COUNT; i++)
-        nw_timer_set(&tables[i].retry_timer, RETRY_INTERVAL, false, on_retry, &tables[i]);
     nw_timer_set(&tick_timer, settings.flush_interval / TICKS, true, on_tick, NULL);
     nw_timer_start(&tick_timer);
     return 0;

@@ -47,7 +47,7 @@ accesshttp never sends a request twice.
 | `log` | As the engine's |
 | `svr.bind` | Address to listen on, or an array of them |
 | `svr.thread_count` | Worker threads, 1 to 256, required |
-| `svr.max_request_size` | Bytes of a request, default 65536. Keep it well below the `svr.max_pkg_size` of every service, which closes the connection of a request that is bigger |
+| `svr.max_request_size` | Bytes of a request, default 65536. The `svr.max_pkg_size` of every service has to be 4 times as much or more: a request can be longer when it is passed on (`1e15` becomes `1000000000000000.0`), and a service closes the connection of one that is bigger, with the requests of others on it |
 | `svr.request_timeout`, `svr.keep_alive_timeout` | Seconds a client may take to send a request (10), and an idle connection is kept (60) |
 | `services` | A section for each service, under its name: |
 | … `addr` | Its address, or an array of servers that can stand in for each other (readers, say; never two matching engines). Each connection takes them in a random order: the connections spread over them, and those of one that fails go to the others at once |
