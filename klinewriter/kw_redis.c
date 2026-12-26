@@ -40,6 +40,8 @@
 
 /* seconds before a write that failed is sent again */
 # define RETRY_INTERVAL     1.0
+/* seconds after which a write is slow, for the log */
+# define SLOW_WRITE         1.0
 # define CONFLICT           "CONFLICT"
 /* the error of a replica */
 # define READ_ONLY          "READONLY"
@@ -60,6 +62,7 @@ typedef struct write_t {
     uint32_t    room;
     place_t    *place;
     double      start;              /* nw_loop_monotonic() */
+    uint32_t    failures;           /* times that it did not go, or was not done */
 } write_t;
 
 /*
@@ -113,6 +116,7 @@ static bool           failed;
 static bool           loaded;           /* all markets are read: nothing is written before */
 static uint32_t       loading;          /* markets that are being read */
 static market_t      *load_last;        /* the market that began to be read last */
+static double         load_start;       /* nw_loop_monotonic() when the first did */
 static write_t       *writing;          /* sent, or waiting to be sent again; NULL for none */
 static int64_t        all_minute;       /* the minute that all markets were written in last */
 
@@ -326,6 +330,7 @@ static void on_retry(nw_timer *timer, void *privdata);
  * fired would go on with what is left, which is nothing */
 static void start_retry(void)
 {
+    writing->failures++;
     nw_timer_set(&retry_timer, RETRY_INTERVAL, false, on_retry, NULL);
     nw_timer_start(&retry_timer);
 }
@@ -348,11 +353,22 @@ static bool is_hopeless(const as_redis_reply *reply)
     return false;
 }
 
+static void log_written(void)
+{
+    double seconds = nw_loop_monotonic() - writing->start;
+    if (writing->failures > 0)
+        log_info("%u markets written, %.1f s and %u failures later", writing->count, seconds, writing->failures);
+    else if (seconds >= SLOW_WRITE)
+        log_warn("slow: %u markets written in %.3f s", writing->count, seconds);
+    else
+        log_debug("%u markets written in %.3f s", writing->count, seconds);
+}
+
 static void on_written(as_redis_reply *reply, void *privdata)
 {
     switch (reply->status) {
     case AS_REDIS_OK:
-        log_debug("%u markets written in %.3f s", writing->count, nw_loop_monotonic() - writing->start);
+        log_written();
         consumer_place_written(writing->place);
         writing->place = NULL;
         write_release(writing);
@@ -472,6 +488,7 @@ static int load_answers(market_t *market, const as_redis_reply *reply)
 static void end_load(void)
 {
     loaded = true;
+    log_info("the markets are read, in %.1f s", nw_loop_monotonic() - load_start);
     on_load_done();
 }
 
@@ -551,6 +568,7 @@ static void on_market_ids(as_redis_reply *reply, void *privdata)
     }
     const redisReply *ids = reply->reply;
     log_info("Redis has %zu markets", ids->elements);
+    load_start = nw_loop_monotonic();
     for (size_t i = 0; i < ids->elements; i++) {
         if (market_get((uint32_t)strtoul(ids->element[i]->str, NULL, 10)) == NULL) {
             log_fatal("market %s can't be read", ids->element[i]->str);

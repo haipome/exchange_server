@@ -39,7 +39,7 @@ Errors: 1 invalid argument; 3 service unavailable (MySQL is away, or too many qu
 
 | Key | |
 |---|---|
-| `log` | As the engine's; `debug` has every query, with its time |
+| `log` | As the engine's; see "Logs" |
 | `svr` | As the engine's; `thread_count` at least 1 |
 | `mysql.host`, `port`, `user`, `password`, `database` | A replica, or the primary |
 | `mysql.pool_size` | Connections of each thread, default 4 |
@@ -47,3 +47,15 @@ Errors: 1 invalid argument; 3 service unavailable (MySQL is away, or too many qu
 | `mysql.timeout` | Seconds a query may take, the wait included, default 10: set it to less than its caller waits, 3 say |
 
 The test is that of [`historywriter`](../historywriter/README.md).
+
+## Logs
+
+The levels are those of the engine (`matchengine/README.md`); `log.levels` sets them.
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | MySQL away, a query that failed or took too long, with its SQL |
+| `warn` | A query that took 1 s or more, the wait for a connection included; queries refused, as MySQL is away or too many wait for it: a line a second at most, with how many |
+| `info` | The start, with the config, and the stop; connections |
+| `debug` | Each query, with its SQL and time; each request refused, with the reason |
+| `trace` | Each request as it comes |

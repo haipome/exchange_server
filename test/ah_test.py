@@ -61,7 +61,7 @@ class Access:
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "accesshttp", "config.json")
         cfg = json.load(open(path))
         cfg["log"]["path"] = os.path.join(workdir, "ah_log", "ah")
-        cfg["log"]["levels"] = "fatal, error, warn, info, debug"
+        cfg["log"]["levels"] = "fatal, error, warn, info, debug, trace"
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{HTTP_PORT}"
         engine = cfg["services"]["matchengine"]
         engine["addr"] = f"tcp@127.0.0.1:{T.PORT}"
@@ -167,9 +167,17 @@ def test_many(threads=16, calls=300):
     check(not wrong, f"{len(wrong)} wrong of many at once: {wrong[:3]}")
 
 
+def freeze(proc):
+    """SIGSTOP, and wait until every thread has stopped: until then one may still answer"""
+    proc.send_signal(signal.SIGSTOP)
+    for path in glob.glob(f"/proc/{proc.pid}/task/*/stat"):
+        while open(path).read().rsplit(")", 1)[1].split()[0] != "T":
+            time.sleep(0.001)
+
+
 def test_engine_away(eng, h):
     # frozen: no reply in time
-    eng.proc.send_signal(signal.SIGSTOP)
+    freeze(eng.proc)
     start = time.time()
     err, _ = h.call("market.list")
     took = time.time() - start
@@ -199,7 +207,7 @@ def test_engine_away(eng, h):
 
 def test_stop_waiting(acc, eng):
     """SIGTERM with a request on its way: accesshttp stops at once"""
-    eng.proc.send_signal(signal.SIGSTOP)
+    freeze(eng.proc)
     with socket.create_connection(("127.0.0.1", HTTP_PORT)) as s:
         body = b'{"id": 1, "method": "market.list", "params": []}'
         s.sendall(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n" % len(body) + body)

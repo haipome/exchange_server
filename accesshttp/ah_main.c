@@ -55,6 +55,11 @@ int main(int argc, char *argv[])
     rpc_set_checksum(false);
 
     log_vip("accesshttp starting: %u threads, %u services", settings.svr.thread_count, settings.service_count);
+    for (uint32_t i = 0; i < settings.service_count; i++) {
+        const rpc_pool_cfg *service = &settings.services[i];
+        log_info("config %s: %s at %s, %u connections each, %.1f s for a reply", argv[1], service->clt.name,
+                nw_sock_human_addr(&service->clt.addrs[0]), service->size, service->timeout);
+    }
     if (init_server() < 0)
         return fail("the server can't be started");
     nw_loop_signal(SIGTERM, on_signal, NULL);

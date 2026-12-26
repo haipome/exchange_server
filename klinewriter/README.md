@@ -28,7 +28,7 @@ On a machine of 4 cores, with Kafka and Redis on it too: 20,000 trades a second 
 
 | Key | |
 |---|---|
-| `log` | As the engine's; `debug` has a line for each write |
+| `log` | As the engine's; see "Logs" |
 | `kafka.brokers`, `kafka.group` | Required |
 | `kafka.config` | More properties of librdkafka. `session.timeout.ms`, 10 s in the config that comes with it (Kafka's own is 45), is how long a new writer waits for the trades after a crash of the one before |
 | `redis.host`, `port`, `password`, `db` | The primary |
@@ -45,3 +45,15 @@ python3 ../test/kline_test.py ../matchengine/matchengine ./klinewriter ../kliner
 ```
 
 With a real Kafka (as for `me_test.py`) and a Redis that the test starts for itself. Trades over a year, made up, with gaps and a clock that steps back, are counted by the test too, and every interval is compared, in time zones and ranges at random; again after the writer was killed twice and Redis lost its last writes. Needs `redis-server` and the Python packages `redis` and `confluent_kafka`.
+
+## Logs
+
+The levels are those of the engine (`matchengine/README.md`); `log.levels` sets them.
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | Redis away, a write that failed (sent again), another writer, a message that is not a trade of the engine |
+| `warn` | Kafka not read on, as Redis is behind; a write that took 1 s or more; markets not written at the stop |
+| `info` | The start, with the config, the markets in Redis and the time to read them, and the stop; from which offset each partition is read; the first trade of a market; a write done after it had failed; connections for the tickers |
+| `debug` | Each write, with its markets and time |
+| `trace` | Each message of Kafka, each trade that was counted before, each push of the tickers |

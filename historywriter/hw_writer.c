@@ -36,6 +36,8 @@
 
 /* seconds before a statement that failed is sent again */
 # define RETRY_INTERVAL     1.0
+/* seconds after which a statement is slow, for the log */
+# define SLOW_WRITE         1.0
 /* of MySQL and MariaDB: ER_OPTION_PREVENTS_STATEMENT, read_only is on */
 # define ERROR_READ_ONLY    1290
 /* a look at which batches are due, this often within flush_interval */
@@ -48,6 +50,8 @@ typedef struct table {
     batch       *sending;           /* sent, or waiting to be sent again; NULL for none */
     double       sent_time;         /* nw_loop_monotonic() when it was */
     nw_timer     retry_timer;
+    uint32_t     failures;          /* of the statement being sent */
+    double       failed_time;       /* nw_loop_monotonic() of the first of them */
     int          minute_kind;       /* id_by_minute.kind */
     uint32_t    *last_minutes;      /* of each partition, the last that id_by_minute was given an id of */
     int32_t      partition_count;
@@ -71,8 +75,25 @@ static void on_retry(nw_timer *timer, void *privdata);
  * time: one that has fired would go on with what is left, which is nothing */
 static void start_retry(table *t)
 {
+    if (t->failures == 0)
+        t->failed_time = nw_loop_monotonic();
+    t->failures++;
     nw_timer_set(&t->retry_timer, RETRY_INTERVAL, false, on_retry, t);
     nw_timer_start(&t->retry_timer);
+}
+
+static void log_written(table *t)
+{
+    double now = nw_loop_monotonic();
+    double seconds = now - t->sent_time;
+    const batch *b = t->sending;
+    if (seconds >= SLOW_WRITE)
+        log_warn("%s: slow, %u rows, %zu bytes, written in %.3f s", t->name, b->row_count, b->text_size, seconds);
+    else
+        log_debug("%s: %u rows, %zu bytes, written in %.3f s", t->name, b->row_count, b->text_size, seconds);
+    if (t->failures > 0)
+        log_info("%s: written again, %.1f s and %u failures later", t->name, now - t->failed_time, t->failures);
+    t->failures = 0;
 }
 
 /* its rows are in the table: so are the messages before them */
@@ -95,8 +116,7 @@ static void on_reply(as_mysql_reply *reply, void *privdata)
     table *t = privdata;
     switch (reply->status) {
     case AS_MYSQL_OK:
-        log_debug("%s: %u rows, %zu bytes, written in %.3f s", t->name, t->sending->row_count,
-                t->sending->text_size, nw_loop_monotonic() - t->sent_time);
+        log_written(t);
         on_batch_written(t);
         break;
     case AS_MYSQL_SQL_ERROR:
@@ -216,6 +236,8 @@ int writer_add(history_kind kind, as_kafka_record *record)
     }
     if (batch_set_offset(t->filling, record->partition, record->offset) < 0)
         return -1;
+    if (record->partition >= t->partition_count || t->last_minutes[record->partition] == 0)
+        log_info("%s: partition %d is read from offset %"PRId64, record->topic, record->partition, record->offset);
     add_minute(t, record->partition, t->filling->last_id, t->filling->last_time);
     send_if_due(t);
     return 0;

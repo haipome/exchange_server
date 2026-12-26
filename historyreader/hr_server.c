@@ -9,6 +9,8 @@
  * thread from the first byte to the reply, with no lock.
  */
 
+# include <errno.h>
+# include <inttypes.h>
 # include <math.h>
 # include <stdlib.h>
 # include <string.h>
@@ -17,9 +19,12 @@
 # include "hr_query.h"
 # include "hr_server.h"
 # include "ut_jsonrpc.h"
+# include "ut_misc.h"
 
 /* rows of a page at most */
 # define LIMIT_MAX          100
+/* seconds after which a query is slow, for the log */
+# define SLOW_QUERY         1.0
 /* seconds since the epoch, below which a time has to be: the year 5138 */
 # define TIME_MAX           1e11
 
@@ -35,6 +40,7 @@ static rpc_svr *svr;
 /* of each worker thread */
 static __thread as_mysql_pool *pool;
 static __thread json_writer    reply_json;
+static __thread log_limit      refused;        /* queries that did not go to MySQL */
 
 /*
  * The worker threads: the replies.
@@ -196,6 +202,14 @@ static void on_rows(as_mysql_reply *reply, void *privdata)
     free(pending);
 }
 
+/* MySQL is away, or too many queries wait for it */
+static void log_refused(void)
+{
+    uint32_t count = log_limit_add(&refused, nw_loop_monotonic());
+    if (count > 0)
+        log_warn("%u queries refused: MySQL is away, or too many wait for it", count);
+}
+
 /* 0, or the code of the error to answer with */
 static int start_query(const pending_query *checked)
 {
@@ -213,6 +227,7 @@ static int start_query(const pending_query *checked)
     if (as_mysql_query(pool, sql, param_count, params, on_rows, pending) < 0) {
         /* MySQL is away, or too many queries wait for it */
         free(pending);
+        log_refused();
         return ERR_SERVICE_UNAVAILABLE;
     }
     return 0;
@@ -227,6 +242,8 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     jsonrpc_set_request(&pending.request, ses, pkg);
     pending.query.command = pkg->command;
 
+    log_trace("request: connection %"PRIu64", command %u, req_id %"PRIu64": %.*s", ses->id, pkg->command, pkg->req_id,
+            (int)(pkg->body_size > 512 ? 512 : pkg->body_size), (const char *)pkg->body);
     json_val *params = json_parse(pkg->body, pkg->body_size, 0, NULL);
     int code = ERR_INVALID_ARGUMENT;
     if (json_is_arr(params))
@@ -234,8 +251,21 @@ static void on_recv_pkg(nw_ses *ses, rpc_pkg *pkg)
     json_free(params);
     if (code == 0)
         code = start_query(&pending);
-    if (code != 0)
+    if (code != 0) {
+        log_debug("request: command %u from connection %"PRIu64" refused: %s", pkg->command, ses->id,
+                jsonrpc_error_text(code));
         reply_error(&pending, code);
+    }
+}
+
+static void on_open(nw_ses *ses)
+{
+    log_info("rpc: connection %"PRIu64" from %s", ses->id, nw_sock_human_addr(&ses->peer_addr));
+}
+
+static void on_close(nw_ses *ses)
+{
+    log_info("rpc: connection %"PRIu64" from %s closed", ses->id, nw_sock_human_addr(&ses->peer_addr));
 }
 
 static void on_error_msg(nw_ses *ses, const char *msg)
@@ -248,13 +278,17 @@ static void on_mysql_error(const char *message)
     log_error("mysql: %s", message);
 }
 
-/* a query that failed: its caller is told a code only */
+/* every query. The caller of one that failed is told a code only */
 static void on_mysql_done(as_mysql_status status, double seconds, const char *sql, const char *message)
 {
-    if (status == AS_MYSQL_OK)
-        log_debug("mysql: %.3f s: %s", seconds, sql);
-    else if (status != AS_MYSQL_SHUTDOWN)
+    if (status == AS_MYSQL_SHUTDOWN)
+        return;
+    if (status != AS_MYSQL_OK)
         log_error("mysql: %s, after %.3f s: %s", message, seconds, sql);
+    else if (seconds >= SLOW_QUERY)
+        log_warn("mysql: slow, %.3f s: %s", seconds, sql);
+    else
+        log_debug("mysql: %.3f s: %s", seconds, sql);
 }
 
 /*
@@ -298,13 +332,21 @@ int init_server(void)
     rpc_svr_type type;
     memset(&type, 0, sizeof(type));
     type.on_recv_pkg = on_recv_pkg;
+    type.on_open = on_open;
+    type.on_close = on_close;
     type.on_error_msg = on_error_msg;
     type.on_thread_start = on_thread_start;
     type.on_thread_stop = on_thread_stop;
     svr = rpc_svr_create(&settings.svr, &type, NULL);
     if (svr == NULL)
         return -1;
-    return rpc_svr_start(svr);
+    if (rpc_svr_start(svr) < 0) {
+        log_error("can't listen: %s", strerror(errno));
+        return -1;
+    }
+    for (uint32_t i = 0; i < settings.svr.bind_count; i++)
+        log_info("rpc listens on %s", nw_sock_human_addr(&settings.svr.binds[i].addr));
+    return 0;
 }
 
 void fini_server(void)

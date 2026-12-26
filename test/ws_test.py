@@ -522,6 +522,8 @@ def main():
         wait_for("accessws", listening)
         test_requests(h, btc, eth, steps)
         test_auth(h, A)
+        log = ws.log_text()
+        check("server.auth" in log and '["wrong"' not in log and '["user 7001"' not in log, "a token is in the log")
         first, clients, users, since = test_load(h, eng, bench_bin, btc, eth, steps, rnd)
         test_full(h, btc)
         test_forget(h, btc)

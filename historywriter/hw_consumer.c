@@ -40,6 +40,8 @@ static void on_message(as_kafka_consumer *c, as_kafka_record *record)
     history_kind kind = find_kind(record->topic);
     if (kind == HISTORY_KIND_COUNT)
         return;
+    log_trace("%s, partition %d, offset %"PRId64": %.*s", record->topic, record->partition, record->offset,
+            (int)record->value_size, (const char *)record->value);
     if (writer_add(kind, record) < 0) {
         /* the engine writes none like it: to pass over it would lose a row
          * and tell nobody */

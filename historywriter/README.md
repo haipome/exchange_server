@@ -33,7 +33,7 @@ On a machine of 4 cores, with Kafka and MySQL on it too: about 50,000 rows a sec
 
 | Key | |
 |---|---|
-| `log` | As the engine's; `debug` has a line for each statement |
+| `log` | As the engine's; see "Logs" |
 | `kafka.brokers`, `kafka.group` | Required |
 | `kafka.config` | More properties of librdkafka. `session.timeout.ms`, 10 s in the config that comes with it (Kafka's own is 45), is how long the messages of a writer that crashed wait for another |
 | `mysql.host`, `port`, `user`, `password`, `database` | The primary |
@@ -50,3 +50,15 @@ python3 history_test.py ../matchengine/matchengine ../historywriter/historywrite
 ```
 
 The whole way, from an order over HTTP to its history over HTTP, with a real Kafka (as for `me_test.py`) and a MySQL that the test makes for itself. With the writer killed three times and MySQL stopped for a while under load, every message in Kafka is in the tables once, and the balance changes add up. Needs `mysqld`, `mysql`, and the Python packages `pymysql` and `confluent_kafka`.
+
+## Logs
+
+The levels are those of the engine (`matchengine/README.md`); `log.levels` sets them.
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | MySQL away, a statement that failed (sent again), a message that is not one of the engine |
+| `warn` | Kafka not read on, as MySQL is behind; a statement that took 1 s or more; rows not written at the stop |
+| `info` | The start, with the config, and the stop; from which offset each partition is read; Kafka read again; a statement written after it had failed |
+| `debug` | Each statement, with its rows, bytes and time |
+| `trace` | Each message of Kafka |

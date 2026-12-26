@@ -50,6 +50,7 @@ void notify_tickers(void)
     rpc_pkg pkg;
     if (make_pkg(&pkg) < 0)
         return;
+    log_trace("ticker notify: %u bytes to %u connections", pkg.body_size, connection_count);
     if (rpc_svr_broadcast(svr, &pkg) < 0)
         log_error("ticker notify: no memory for %u bytes", pkg.body_size);
 }
@@ -97,7 +98,11 @@ int init_notify(void)
     svr = rpc_svr_create(&settings.ticker_notify, &type, NULL);
     if (svr == NULL)
         return -1;
-    return rpc_svr_start(svr);
+    if (rpc_svr_start(svr) < 0)
+        return -1;
+    for (uint32_t i = 0; i < settings.ticker_notify.bind_count; i++)
+        log_info("ticker notify listens on %s", nw_sock_human_addr(&settings.ticker_notify.binds[i].addr));
+    return 0;
 }
 
 void fini_notify(void)

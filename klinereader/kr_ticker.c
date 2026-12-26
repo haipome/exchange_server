@@ -94,8 +94,10 @@ static void on_tickers(as_redis_reply *reply, void *privdata)
     reading = false;
     switch (reply->status) {
     case AS_REDIS_OK:
-        if (keep_tickers(reply->reply) < 0)
+        if (keep_tickers(reply->reply) < 0) {
+            log_error("no memory for the tickers");
             code = ERR_INTERNAL;
+        }
         break;
     case AS_REDIS_ERROR:
         code = ERR_INTERNAL;

@@ -38,7 +38,7 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 
 | Key | |
 |---|---|
-| `log` | As the engine's; `debug` has every query, with its time |
+| `log` | As the engine's; see "Logs" |
 | `svr` | As the engine's; `thread_count` at least 1 |
 | `redis.host`, `port`, `password`, `db` | A replica, or the primary |
 | `redis.pool_size` | Connections of each thread, default 2 |
@@ -48,3 +48,15 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 | `redis.timeout` | Seconds a query may take, default 5: set it to less than its caller waits, 2 say |
 
 The test is that of [`klinewriter`](../klinewriter/README.md).
+
+## Logs
+
+The levels are those of the engine (`matchengine/README.md`); `log.levels` sets them.
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | Redis away, a query that failed or took too long, with its command |
+| `warn` | A query that took 0.1 s or more, the wait for a connection included; queries refused, as Redis is away or too many wait for it: a line a second at most, with how many |
+| `info` | The start, with the config, and the stop; connections |
+| `debug` | Each query, with its command and time; each request refused, with the reason |
+| `trace` | Each request as it comes |

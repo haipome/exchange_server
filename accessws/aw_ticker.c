@@ -131,11 +131,17 @@ static void keep_ticker(const json_val *ticker)
     json_writer_reset(&text_json);
     json_put_val(&text_json, ticker);
     const char *text = json_writer_data(&text_json, NULL);
-    if (text == NULL || (texts[index] != NULL && strcmp(texts[index], text) == 0))
+    if (text == NULL) {
+        log_error("no memory for the ticker of market %u", market->market_id);
+        return;
+    }
+    if (texts[index] != NULL && strcmp(texts[index], text) == 0)
         return;
     char *copy = strdup(text);
-    if (copy == NULL)
+    if (copy == NULL) {
+        log_error("no memory for the ticker of market %u", market->market_id);
         return;
+    }
     free(texts[index]);
     texts[index] = copy;
     changed[index] = true;
@@ -148,6 +154,8 @@ static void on_notify(nw_ses *ses, rpc_pkg *pkg)
     if (pkg->command != CMD_TICKER_NOTIFY)
         return;
     json_val *tickers = json_parse(pkg->body, pkg->body_size, 0, NULL);
+    if (!json_is_arr(tickers))
+        log_error("%s: %u bytes of tickers can't be read", rpc_clt_of(ses)->name, pkg->body_size);
     memset(changed, 0, topic_market_count() * sizeof(bool));
     for (size_t i = 0; i < json_arr_size(tickers); i++)
         keep_ticker(json_arr_get(tickers, i));

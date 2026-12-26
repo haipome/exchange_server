@@ -170,12 +170,18 @@ static void leave_topic(client_t *client, int index)
 static void send_reply(client_t *client)
 {
     const char *text = json_writer_data(&reply_json, NULL);
-    if (text != NULL)
-        nw_ws_send_text(client->ses, text);
+    if (text == NULL) {
+        /* the client waits for its own timeout */
+        log_error("no memory for a reply");
+        return;
+    }
+    nw_ws_send_text(client->ses, text);
 }
 
 void client_reply_error(client_t *client, const uint64_t *id, int code)
 {
+    log_debug("ws: %s, user %u, id %"PRIu64": refused: %s", nw_sock_human_addr(&client->ses->peer_addr),
+            client->user_id, id == NULL ? 0 : *id, jsonrpc_error_text(code));
     jsonrpc_put_error(&reply_json, code, id);
     send_reply(client);
 }
@@ -347,6 +353,16 @@ static void do_auth(client_t *client, uint64_t id, const json_val *params)
         client_reply_error(client, &id, code);
 }
 
+/* text: the whole request. Not that of server.auth: a token is a secret */
+static void log_request(const client_t *client, const char *method, const char *text, size_t size)
+{
+    if (strcmp(method, "server.auth") == 0) {
+        text = method;
+        size = strlen(method);
+    }
+    log_trace("ws: %s, user %u: %.*s", nw_sock_human_addr(&client->ses->peer_addr), client->user_id, (int)size, text);
+}
+
 static void on_request(client_t *client, uint64_t id, const char *method, const json_val *params)
 {
     if (strcmp(method, "server.ping") == 0)
@@ -387,12 +403,14 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
 {
     client_t *client = nw_ws_privdata(ses);
     if (binary) {
+        log_debug("ws: %s: not text, closed", nw_sock_human_addr(&ses->peer_addr));
         nw_ws_close(ses, NW_WS_CLOSE_UNSUPPORTED, "text only");
         return;
     }
     /* it checks the UTF-8 too */
     json_val *root = json_parse(data, size, 0, NULL);
     if (root == NULL) {
+        log_debug("ws: %s: not JSON, closed", nw_sock_human_addr(&ses->peer_addr));
         nw_ws_close(ses, NW_WS_CLOSE_INVALID_DATA, "not JSON");
         return;
     }
@@ -400,12 +418,14 @@ static void on_message(nw_ses *ses, bool binary, void *data, size_t size)
     uint64_t id;
     const char *method = json_get_str(json_obj_get(root, "method"));
     const json_val *params = json_obj_get(root, "params");
-    if (json_obj_get_uint(root, "id", &id) < 0)
+    if (json_obj_get_uint(root, "id", &id) < 0) {
         client_reply_error(client, NULL, ERR_INVALID_ARGUMENT);
-    else if (method == NULL || !json_is_arr(params))
+    } else if (method == NULL || !json_is_arr(params)) {
         client_reply_error(client, &id, ERR_INVALID_ARGUMENT);
-    else
+    } else {
+        log_request(client, method, data, size);
         on_request(client, id, method, params);
+    }
     json_free(root);
 }
 
@@ -413,11 +433,14 @@ static void on_open(nw_ses *ses)
 {
     client_t *client = nw_ws_privdata(ses);
     client->ses = ses;
+    log_debug("ws: connection from %s", nw_sock_human_addr(&ses->peer_addr));
 }
 
 static void on_close(nw_ses *ses)
 {
     client_t *client = nw_ws_privdata(ses);
+    log_debug("ws: connection from %s closed: user %u, %u subscriptions", nw_sock_human_addr(&ses->peer_addr),
+            client->user_id, client->count);
     auth_cancel(client);
     private_leave_all(client);
     while (client->count > 0)
@@ -561,8 +584,10 @@ static int on_thread_start(nw_ws_svr *svr, uint32_t index)
         return -1;
     }
     slots = calloc(topic_count(), sizeof(topic_slot));
-    if (slots == NULL)
+    if (slots == NULL) {
+        log_error("worker %u can't be started: no memory for %u topics", index, topic_count());
         return -1;
+    }
     json_writer_init(&reply_json, 0);
     log_info("worker %u started", index);
     return 0;
@@ -681,6 +706,8 @@ void server_publish(const message_t *message)
         deflated = nw_ws_deflate(message->update, message->update_size, settings.svr.deflate_level, &head.deflated_size);
     if (deflated == NULL || head.deflated_size >= head.update_size)
         head.deflated_size = 0;
+    log_trace("topic %u: version %"PRIu64", %zu bytes, %zu compressed", head.topic, head.version, head.update_size,
+            head.deflated_size);
     post(&head, message, deflated);
     free(deflated);
 }
@@ -737,6 +764,8 @@ int init_server(void)
         log_error("can't listen: %s", strerror(errno));
         return -1;
     }
+    for (uint32_t i = 0; i < settings.svr.bind_count; i++)
+        log_info("ws listens on %s", nw_sock_human_addr(&settings.svr.binds[i].addr));
     return 0;
 }
 

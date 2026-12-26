@@ -300,7 +300,12 @@ static void on_depth(rpc_pool_reply *reply, void *privdata)
     source->asked = false;
     if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
         const topic_t *topic = topic_at(source->topics[0].topic);
-        log_error("the depth of market %u, step %s, can't be had: %s", topic->market_id, topic->step, reply->message);
+        if (reply->status == RPC_POOL_OK)
+            log_error("the depth of market %u, step %s, can't be had: error %u", topic->market_id, topic->step,
+                    reply->pkg->result);
+        else
+            log_error("the depth of market %u, step %s, can't be had: %s", topic->market_id, topic->step,
+                    reply->message);
         /* the scan asks again */
         source->again = true;
         source->ask_after = nw_loop_monotonic() + RETRY_INTERVAL;
@@ -433,6 +438,8 @@ static void on_depth_notified(const json_val *list)
 static void on_notify(nw_ses *ses, rpc_pkg *pkg)
 {
     json_val *list = json_parse(pkg->body, pkg->body_size, 0, NULL);
+    if (!json_is_arr(list))
+        log_error("%s: command %u, %u bytes, can't be read", rpc_clt_of(ses)->name, pkg->command, pkg->body_size);
     switch (pkg->command) {
     case CMD_DEPTH_NOTIFY:
         on_depth_notified(list);

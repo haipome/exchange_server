@@ -56,6 +56,8 @@ int main(int argc, char *argv[])
 
     log_vip("historyreader starting: %u threads, MySQL %s:%u, %u connections each", settings.svr.thread_count,
             settings.mysql.host, settings.mysql.port, settings.mysql.size);
+    log_info("config %s: a query takes %.1f s at most, %u wait for a connection at most", argv[1],
+            settings.mysql.timeout, settings.mysql.max_waiting);
     if (init_server() < 0)
         return fail("the server can't be started");
     nw_loop_signal(SIGTERM, on_signal, NULL);

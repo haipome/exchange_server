@@ -111,7 +111,10 @@ static void on_markets(rpc_pool_reply *reply, void *privdata)
     if (reply->status == RPC_POOL_SHUTDOWN)
         return;
     if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
-        log_error("the markets can't be had: %s", reply->message);
+        if (reply->status == RPC_POOL_OK)
+            log_error("the markets can't be had: error %u", reply->pkg->result);
+        else
+            log_error("the markets can't be had: %s", reply->message);
         start_retry();
         return;
     }
@@ -191,6 +194,12 @@ int main(int argc, char *argv[])
         return fail("libcurl can't be set up");
     nw_loop_init();
     log_vip("accessws starting: %u threads", settings.svr.thread_count);
+    log_info("config %s: Kafka %s, trades every %.2f s, whole depths every %.0f s, %u subscriptions at most", argv[1],
+            settings.kafka.brokers, settings.trades_interval, settings.depth_full_interval, settings.max_subscriptions);
+    if (settings.auth_url == NULL)
+        log_warn("config %s: no auth_url, so nobody can log in", argv[1]);
+    else
+        log_info("config %s: tokens are checked at %s", argv[1], settings.auth_url);
     settings.matchengine.on_connect = on_engine_connect;
     settings.matchengine.on_close = on_engine_close;
     settings.matchengine.on_error = on_engine_error;

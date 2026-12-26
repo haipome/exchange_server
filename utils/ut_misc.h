@@ -65,6 +65,21 @@ time_t get_utc_day_start(time_t t);
 pid_t sys_thread_id(void);
 
 /*
+ * The log.
+ */
+
+/* for a line that each of many requests would write, when a service is
+ * overloaded or away: one a second, with how many there were */
+typedef struct log_limit {
+    double   last;                  /* when a line was written last, 0 for never */
+    uint32_t count;                 /* since then */
+} log_limit;
+
+/* one more. now: nw_loop_monotonic(). Returns the count for the line if one is
+ * due, else 0 */
+uint32_t log_limit_add(log_limit *limit, double now);
+
+/*
  * Files.
  */
 

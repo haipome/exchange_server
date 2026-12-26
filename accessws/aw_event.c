@@ -238,6 +238,8 @@ static int on_order(const json_val *msg)
 
 static void on_message(as_kafka_consumer *c, as_kafka_record *record)
 {
+    log_trace("%s, partition %d, offset %"PRId64": %.*s", record->topic, record->partition, record->offset,
+            (int)record->value_size, (const char *)record->value);
     json_val *msg = json_parse(record->value, record->value_size, 0, NULL);
     int ret;
     if (strcmp(record->topic, KAFKA_TOPIC_TRADES) == 0)

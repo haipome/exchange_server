@@ -79,8 +79,13 @@ static void start_tick_timer(void)
 static void on_stop_timer(nw_timer *timer, void *privdata)
 {
     redis_flush();
-    if (redis_idle() || nw_loop_monotonic() - stop_time > STOP_TIMEOUT)
+    if (redis_idle()) {
+        log_info("stop: all that was counted is written");
         nw_loop_break();
+    } else if (nw_loop_monotonic() - stop_time > STOP_TIMEOUT) {
+        log_warn("stop: not all is written after %.0f s: it is counted again at the next start", STOP_TIMEOUT);
+        nw_loop_break();
+    }
 }
 
 /* read nothing more, and end once all that was counted is written */
@@ -88,6 +93,7 @@ static void begin_stop(void)
 {
     if (stop_time > 0)
         return;
+    log_info("stop: Kafka is not read on, what was counted is written");
     stop_time = nw_loop_monotonic();
     consumer_stop();
     nw_timer_set(&stop_timer, STOP_INTERVAL, true, on_stop_timer, NULL);
@@ -160,6 +166,8 @@ int main(int argc, char *argv[])
     nw_loop_init();
     log_vip("klinewriter starting: Kafka %s, group %s, Redis %s:%d", settings.kafka.brokers, settings.kafka.group,
             settings.redis.host, settings.redis.port);
+    log_info("config %s: tickers and writes every %.1f s, %u trades of a market kept, Kafka is told %.0f s later",
+            argv[1], settings.flush_interval, settings.trades_max, settings.ack_delay);
     if (init_notify() < 0)
         return fail("the port of the tickers can't be opened");
     if (init_redis(on_redis_loaded, on_redis_failed) < 0)

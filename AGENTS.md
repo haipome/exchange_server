@@ -110,6 +110,7 @@ When a file has code that runs on several threads, make it plain which thread ru
 - The form of a reply, the messages of the error codes, and the readers of parameters that more than one service needs are in `utils/ut_jsonrpc`. A new error code gets its message there.
 - Times come from the loop of the thread: `nw_loop_now()` for the time of an event (an order, a trade, a record), `nw_loop_monotonic()` for intervals and timeouts. Inside `nw_loop_run` both are the time of the current turn of the loop, read once a turn. So to measure how long something takes within one callback (a write to the disk, a fork), read the clock itself (`current_timestamp()`): the loop time does not move during the callback.
 - Config files (`*.json`) have one field per line, indented by 4 spaces.
+- The levels of the log are the same in every program: `error` and `fatal` for faults, `warn` for running but behind, slow or refusing, `info` for the start, the stop and connections between the services, `debug` for each query or batch with its time and each request refused with the reason, `trace` for each request or message as it comes. What goes wrong is logged once, where it is known why. A line at `warn` that each of many requests would write goes through `log_limit_add` (`ut_misc.h`). Tokens and passwords are never logged.
 - Commit messages are in English and say clearly what changed and why.
 
 ## Build and test

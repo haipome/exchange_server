@@ -90,6 +90,10 @@ static int count_trade(const char *data, size_t size)
     market_t *market = market_get(market_id);
     if (market == NULL)
         return -1;
+    if (market->last_id == 0)
+        log_info("market %u: its first trade, %"PRIu64, market_id, trade.id);
+    if (trade.id <= market->last_id)
+        log_trace("market %u, trade %"PRIu64": counted already", market_id, trade.id);
     if (market_add_trade(market, &trade) < 0) {
         /* some of its bars may have the trade and others not, and are not to
          * be written so */
@@ -115,6 +119,8 @@ static int place_set(int32_t partition, int64_t offset)
         place.offsets = offsets;
         place.count = partition + 1;
     }
+    if (place.offsets[partition] < 0)
+        log_info("%s: partition %d is read from offset %"PRId64, KAFKA_TOPIC_TRADES, partition, offset);
     place.offsets[partition] = offset;
     return 0;
 }
@@ -175,6 +181,8 @@ void consumer_place_written(place_t *p)
 
 static void on_message(as_kafka_consumer *c, as_kafka_record *record)
 {
+    log_trace("%s, partition %d, offset %"PRId64": %.*s", record->topic, record->partition, record->offset,
+            (int)record->value_size, (const char *)record->value);
     if (count_trade(record->value, record->value_size) < 0 || place_set(record->partition, record->offset) < 0) {
         /* the engine writes none like it: to pass over it would make wrong
          * bars and tell nobody */
@@ -189,7 +197,7 @@ static void on_message(as_kafka_consumer *c, as_kafka_record *record)
     redis_flush();
     if (market_waiting_bars() >= WAITING_BARS_MAX) {
         /* one is under way */
-        log_info("Redis is behind: Kafka is not read on");
+        log_warn("Redis is behind, %u bars wait for it: Kafka is not read on", market_waiting_bars());
         as_kafka_consumer_pause(c);
     }
 }

@@ -69,6 +69,17 @@ pid_t sys_thread_id(void)
     return (pid_t)syscall(SYS_gettid);
 }
 
+uint32_t log_limit_add(log_limit *limit, double now)
+{
+    limit->count++;
+    if (limit->last != 0 && now - limit->last < 1)
+        return 0;
+    uint32_t count = limit->count;
+    limit->last = now;
+    limit->count = 0;
+    return count;
+}
+
 int create_dir(const char *path)
 {
     char buf[PATH_MAX];

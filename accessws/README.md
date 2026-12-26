@@ -99,7 +99,7 @@ A client that reads too slowly is closed, and has to connect and subscribe again
 
 | Key | |
 |---|---|
-| `log` | As the engine's |
+| `log` | As the engine's; see "Logs" |
 | `svr` | `bind`, `thread_count` (at least 1), `max_message_size` (of a request), `buf_limit` (× `max_message_size`, or × 8192 if that is more, is what may wait for a client before it is closed), `idle_timeout`, `ping_interval`, `origin`, `deflate`, `deflate_level`, `deflate_min_size`, `queue_limit` …: see `ut_config.h` and `nw_ws_svr.h` |
 | `matchengine`, `depth_notify` | The rpc port of the engine, and the one that tells of new depth and of changed balances. `matchengine.pool_size` is of the main thread, for the depth; each worker thread has one more connection, for the balances |
 | `ticker_notify` | The port of the K-line writer that pushes the tickers. `max_pkg_size` has to hold all of them, about 200 bytes for each market |
@@ -120,3 +120,15 @@ python3 ../test/ws_test.py ../matchengine/matchengine ../klinewriter/klinewriter
 ```
 
 All of it with real programs, a real Kafka (as for `me_test.py`) and a Redis of its own. Clients come and go under load; the depth that each builds from the updates has to be that of the engine, the trades all those in Kafka, once and in order, and the last bar built from them that of the K-line reader; and what a user gets, its balances in the engine, and its orders and trades in Kafka. The web site is made up by the test. Then the engine is killed and started, and a client does not read. Needs the Python packages `websockets`, `redis` and `confluent_kafka`.
+
+## Logs
+
+The levels are those of the engine (`matchengine/README.md`); `log.levels` sets them.
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | A connection to the engine or the K-line writer that is lost or can't be made; a depth or balances that can't be had; no answer of the web site; messages that did not come to a worker thread |
+| `warn` | No `auth_url`: nobody can log in |
+| `info` | The start, with the config, and the stop; connections to the engine and the K-line writer; connections of clients that failed, those closed for reading too slowly too; the balances of all users asked for again |
+| `debug` | Connections of clients, with their user and subscriptions; who has logged in; each request refused, with the reason |
+| `trace` | Each request as it comes, but no token; each message to a topic; each event of Kafka |

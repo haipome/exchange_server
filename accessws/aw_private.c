@@ -294,8 +294,11 @@ static void send_balances(uint32_t user_id, const json_val *result)
     json_end_arr(json);
     json_end_obj(json);
     const char *text = json_writer_data(json, NULL);
-    if (text != NULL)
-        send_to_user(user_id, PRIVATE_ASSET, text);
+    if (text == NULL) {
+        log_error("no memory for the balances of user %u", user_id);
+        return;
+    }
+    send_to_user(user_id, PRIVATE_ASSET, text);
 }
 
 static void on_retry(nw_timer *timer, void *privdata);
@@ -319,13 +322,17 @@ static void on_balances(rpc_pool_reply *reply, void *privdata)
     if (reply->status == RPC_POOL_SHUTDOWN)
         return;
     if (reply->status != RPC_POOL_OK || reply->pkg->result != 0) {
-        log_error("the balances of user %u can't be had: %s, error %u", user_id, reply->message,
-                reply->status == RPC_POOL_OK ? reply->pkg->result : 0);
+        if (reply->status == RPC_POOL_OK)
+            log_error("the balances of user %u can't be had: error %u", user_id, reply->pkg->result);
+        else
+            log_error("the balances of user %u can't be had: %s", user_id, reply->message);
         ask_again(user_id);
         return;
     }
     json_val *root = json_parse(reply->pkg->body, reply->pkg->body_size, 0, NULL);
     const json_val *result = json_obj_get(root, "result");
+    if (!json_is_obj(result))
+        log_error("the balances of user %u can't be read", user_id);
     if (json_obj_size(result) > 0)
         send_balances(user_id, result);
     json_free(root);
@@ -378,11 +385,16 @@ void private_on_unknown(void)
 {
     dict_iterator iter;
     dict_entry *entry;
+    uint32_t count = 0;
     dict_iter_init(&iter, users);
     while ((entry = dict_next(&iter)) != NULL) {
-        if (has_channel(entry->val, PRIVATE_ASSET))
-            ask_balances((uint32_t)(uintptr_t)entry->key, 0);
+        if (!has_channel(entry->val, PRIVATE_ASSET))
+            continue;
+        ask_balances((uint32_t)(uintptr_t)entry->key, 0);
+        count++;
     }
+    if (count > 0)
+        log_info("changes of balances may have been missed: all of %u users are asked for", count);
 }
 
 /* orders and trades may be missing, and nothing makes up for them but a new

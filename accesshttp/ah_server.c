@@ -29,6 +29,10 @@
 # include "ut_dict.h"
 # include "ut_json.h"
 # include "ut_jsonrpc.h"
+# include "ut_misc.h"
+
+/* seconds after which the reply of a service is slow, for the log */
+# define SLOW_REPLY     1.0
 
 /* a method of JSON-RPC, and where it goes */
 typedef struct method_t {
@@ -43,6 +47,7 @@ typedef struct pending_request {
     uint64_t        ses_id;         /* the HTTP connection to answer on */
     uint64_t        id;             /* the id of the JSON-RPC request */
     const method_t *method;
+    double          start;          /* nw_loop_monotonic() when it was sent */
 } pending_request;
 
 /* what a worker thread has of its own */
@@ -50,6 +55,8 @@ typedef struct worker {
     nw_http_svr *svr;
     rpc_pool   **pools;             /* one for each of settings.services */
     json_writer  json;
+    log_limit    refused;           /* requests that did not go to their service */
+    log_limit    slow;              /* replies that came late */
 } worker;
 
 /* service_index is filled by the main thread before the workers start */
@@ -191,6 +198,21 @@ static void on_service_error(rpc_pool *pool, const char *message)
     log_error("%s: %s", pool->name, message);
 }
 
+static void log_reply(const pending_request *request, const rpc_pkg *pkg)
+{
+    const char *name = request->method->name;
+    double now = nw_loop_monotonic();
+    double seconds = now - request->start;
+    log_debug("%s, id %"PRIu64": error code %u, %u bytes, %.3f s", name, request->id, pkg->result, pkg->body_size,
+            seconds);
+    if (seconds < SLOW_REPLY)
+        return;
+    uint32_t count = log_limit_add(&self->slow, now);
+    if (count > 0)
+        log_warn("%u slow replies, the last: %s, id %"PRIu64", %s: %.3f s", count, name, request->id,
+                request->method->service, seconds);
+}
+
 /* the end of a request: its reply, or none. Without one it is not known
  * whether the service did it: it is answered so, not sent again */
 static void on_service_reply(rpc_pool_reply *reply, void *privdata)
@@ -199,8 +221,7 @@ static void on_service_reply(rpc_pool_reply *reply, void *privdata)
     const char *name = request->method->name;
     switch (reply->status) {
     case RPC_POOL_OK:
-        log_debug("%s, id %"PRIu64": error code %u, %u bytes", name, request->id, reply->pkg->result,
-                reply->pkg->body_size);
+        log_reply(request, reply->pkg);
         reply_json(request->ses_id, reply->pkg->body, reply->pkg->body_size);
         break;
     case RPC_POOL_TIMEOUT:
@@ -213,6 +234,15 @@ static void on_service_reply(rpc_pool_reply *reply, void *privdata)
         break;
     }
     free(request);
+}
+
+/* a service is away, or too many requests wait for it */
+static void log_refused(const method_t *method)
+{
+    uint32_t count = log_limit_add(&self->refused, nw_loop_monotonic());
+    if (count > 0)
+        log_warn("%u requests not sent, the last: %s: %s is away, or too many wait for it", count, method->name,
+                method->service);
 }
 
 /* send a request to its service, to be answered when the reply comes.
@@ -234,6 +264,7 @@ static int forward(uint64_t ses_id, uint64_t id, const method_t *method, const j
     request->ses_id = ses_id;
     request->id = id;
     request->method = method;
+    request->start = nw_loop_monotonic();
 
     rpc_pkg pkg;
     memset(&pkg, 0, sizeof(pkg));
@@ -244,6 +275,7 @@ static int forward(uint64_t ses_id, uint64_t id, const method_t *method, const j
     /* key 0: the connections of the pool take turns */
     if (rpc_pool_call(self->pools[method->service_index], 0, &pkg, on_service_reply, request) < 0) {
         free(request);
+        log_refused(method);
         return ERR_SERVICE_UNAVAILABLE;
     }
     return 0;
@@ -270,15 +302,18 @@ static int on_json_rpc(nw_ses *ses, const json_val *root)
         return -1;
 
     uint64_t id = json_get_uint(id_val);
-    log_debug("%s, id %"PRIu64", from %s", name, id, nw_sock_human_addr(&ses->peer_addr));
     const method_t *method = find_method(name);
     if (method == NULL) {
+        log_debug("%s, id %"PRIu64", from %s refused: no such method", name, id, nw_sock_human_addr(&ses->peer_addr));
         reply_error(ses->id, id, ERR_METHOD_NOT_FOUND);
         return 0;
     }
     int code = forward(ses->id, id, method, params);
-    if (code != 0)
+    if (code != 0) {
+        log_debug("%s, id %"PRIu64", from %s refused: %s", name, id, nw_sock_human_addr(&ses->peer_addr),
+                jsonrpc_error_text(code));
         reply_error(ses->id, id, code);
+    }
     return 0;
 }
 
@@ -293,6 +328,8 @@ static void on_request(nw_ses *ses, nw_http_request *req)
         nw_http_reply_body(ses, 405, NULL, NULL, 0);
         return;
     }
+    log_trace("request: connection %"PRIu64", from %s: %.*s", ses->id, nw_sock_human_addr(&ses->peer_addr),
+            (int)(req->body_size > 512 ? 512 : req->body_size), (const char *)req->body);
     json_val *root = json_parse(req->body, req->body_size, 0, NULL);
     int ret = on_json_rpc(ses, root);
     json_free(root);
@@ -300,6 +337,16 @@ static void on_request(nw_ses *ses, nw_http_request *req)
         log_warn("a request of %zu bytes from %s is not JSON-RPC", req->body_size, nw_sock_human_addr(&ses->peer_addr));
         nw_http_reply_body(ses, 400, NULL, NULL, 0);
     }
+}
+
+static void on_open(nw_ses *ses)
+{
+    log_debug("http: connection %"PRIu64" from %s", ses->id, nw_sock_human_addr(&ses->peer_addr));
+}
+
+static void on_close(nw_ses *ses)
+{
+    log_debug("http: connection %"PRIu64" from %s closed", ses->id, nw_sock_human_addr(&ses->peer_addr));
 }
 
 static void on_http_error(nw_ses *ses, const char *msg)
@@ -372,6 +419,8 @@ int init_server(void)
     nw_http_svr_type type;
     memset(&type, 0, sizeof(type));
     type.on_request = on_request;
+    type.on_open = on_open;
+    type.on_close = on_close;
     type.on_error_msg = on_http_error;
     type.on_thread_start = on_thread_start;
     type.on_thread_stop = on_thread_stop;
@@ -382,6 +431,8 @@ int init_server(void)
         log_error("can't listen: %s", strerror(errno));
         return -1;
     }
+    for (uint32_t i = 0; i < settings.svr.bind_count; i++)
+        log_info("http listens on %s", nw_sock_human_addr(&settings.svr.binds[i].addr));
     return 0;
 }
 

@@ -44,7 +44,7 @@ accesshttp never sends a request twice.
 
 | Key | |
 |---|---|
-| `log` | As the engine's |
+| `log` | As the engine's; see "Logs" |
 | `svr.bind` | Address to listen on, or an array of them |
 | `svr.thread_count` | Worker threads, 1 to 256, required |
 | `svr.max_request_size` | Bytes of a request, default 65536. The `svr.max_pkg_size` of every service has to be 4 times as much or more: a request can be longer when it is passed on (`1e15` becomes `1000000000000000.0`), and a service closes the connection of one that is bigger, with the requests of others on it |
@@ -72,3 +72,15 @@ python3 ../test/ah_test.py ../matchengine/matchengine ./accesshttp
 ```
 
 Every method, the errors, many clients at once, and the engine frozen, killed and started again. It needs no Kafka.
+
+## Logs
+
+The levels are those of the engine (`matchengine/README.md`); `log.levels` sets them.
+
+| Level | What |
+|------|------|
+| `error`, `fatal` | A connection to a service that is lost or can't be made, a request that got no reply |
+| `warn` | Requests that were not sent, as their service is away or too many wait for it, and replies that took 1 s or more: a line a second at most, with how many. A request that is not JSON-RPC |
+| `info` | The start, with the services, and the stop; connections to the services |
+| `debug` | Each request with its error code and time, each one refused with the reason, connections of clients |
+| `trace` | Each request as it comes |

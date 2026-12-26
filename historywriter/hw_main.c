@@ -32,8 +32,13 @@ static int      exit_code = EXIT_SUCCESS;
 
 static void on_stop_timer(nw_timer *timer, void *privdata)
 {
-    if (writer_idle() || nw_loop_monotonic() - stop_time > STOP_TIMEOUT)
+    if (writer_idle()) {
+        log_info("stop: all that was read is written");
         nw_loop_break();
+    } else if (nw_loop_monotonic() - stop_time > STOP_TIMEOUT) {
+        log_warn("stop: not all is written after %.0f s: it is read again at the next start", STOP_TIMEOUT);
+        nw_loop_break();
+    }
 }
 
 /* read nothing more, and end once all that was read is written */
@@ -41,6 +46,7 @@ static void begin_stop(void)
 {
     if (stop_time > 0)
         return;
+    log_info("stop: Kafka is not read on, what was read is written");
     stop_time = nw_loop_monotonic();
     consumer_stop();
     writer_flush();
@@ -100,6 +106,8 @@ int main(int argc, char *argv[])
     nw_loop_init();
     log_vip("historywriter starting: Kafka %s, group %s, MySQL %s:%u", settings.kafka.brokers, settings.kafka.group,
             settings.mysql.host, settings.mysql.port);
+    log_info("config %s: a statement every %.2f s, or of %zu bytes; %zu bytes wait at most", argv[1],
+            settings.flush_interval, (size_t)settings.batch_size, (size_t)settings.batch_max);
     if (init_writer(on_wrong_server) < 0)
         return fail("the pool of MySQL can't be made");
     if (init_consumer(on_bad_message) < 0)

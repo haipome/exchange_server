@@ -80,7 +80,7 @@ class Program:
         cfg = json.load(open(os.path.join(HERE, "..", name, "config.json")))
         self.log = os.path.join(workdir, name)
         cfg["log"]["path"] = os.path.join(self.log, "log")
-        cfg["log"]["levels"] = "fatal, error, warn, info, debug"
+        cfg["log"]["levels"] = "fatal, error, warn, info, debug, trace"
         change(cfg)
         self.proc = None
         self.config = os.path.join(workdir, name + ".json")
@@ -305,7 +305,7 @@ def compare(eng, mysql):
     print(f"rows: {want}")
 
 
-def test_load(eng, writer, mysql, h, bench):
+def test_load(eng, writer, reader, mysql, h, bench):
     """the writer killed, and MySQL stopped for a while, under load"""
     load = subprocess.Popen([bench, "-p", str(T.PORT), "-c", "4", "-s", "9", "-x", "50", "-m", "2", "-u", "300", "-r", "3000"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -316,6 +316,8 @@ def test_load(eng, writer, mysql, h, bench):
     time.sleep(1)
     mysql.stop()
     check(h.call("order.finished", 1, 0, 0, 0, 0, 0, 10)[0] == ERR_UNAVAILABLE, "MySQL is away")
+    # the log is written out a moment later
+    wait_for("the log of the refused queries", lambda: "queries refused: MySQL is away" in reader.log_text(), 2)
     time.sleep(1.2)
     before = writer.cpu()
     time.sleep(1)
@@ -397,7 +399,7 @@ def main():
         test_queries(h, A, M)
         test_errors(h)
         test_times(eng, h)
-        test_load(eng, writer, mysql, h, bench)
+        test_load(eng, writer, reader, mysql, h, bench)
         test_restart(writer, h, A)
         test_read_only(mysql, writer, h, A)
         test_bad_message(eng, writer, h, A)
