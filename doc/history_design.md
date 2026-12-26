@@ -1,4 +1,4 @@
-# History service design (draft)
+# History service design
 
 The history of every user: finished orders, trades and balance changes, from the output of the matching engine, kept in MySQL (InnoDB) for the queries of users. It consists of three programs:
 
@@ -84,7 +84,7 @@ CREATE TABLE order_history (
     source        VARCHAR(31)      NOT NULL,   -- SOURCE_MAX_LEN of the engine
     PRIMARY KEY (user_id, order_id),
     KEY idx_user_market (user_id, market_id, order_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
@@ -113,7 +113,7 @@ CREATE TABLE trade_history (
     PRIMARY KEY (user_id, trade_id, side),
     KEY idx_user_market (user_id, market_id, trade_id),
     KEY idx_user_order  (user_id, order_id, trade_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 
@@ -133,7 +133,7 @@ CREATE TABLE balance_history (
     PRIMARY KEY (user_id, balance_id),
     KEY idx_user_asset    (user_id, asset_id, balance_id),
     KEY idx_user_business (user_id, business, balance_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
   PARTITION BY HASH (user_id) PARTITIONS 100;
 ```
 

@@ -41,7 +41,7 @@ The engine works under the conditions of a crypto exchange. They decide much of 
 
 ```
 exchange_server/
-├── asnw/                   network library (the asnw/ directory of haipome/asnw)
+├── asnw/                   network library (the base/ directory of haipome/asnw, and its HTTP, WebSocket, Kafka, MySQL and Redis)
 ├── utils/                  common components
 │   ├── ut_define.h         shared by all services: rpc command numbers, error codes, common constants
 │   ├── ut_dec.c/.h         int64 fixed-point number (a copy of sdec)
@@ -76,9 +76,12 @@ exchange_server/
 │   └── me_tsan.c           TSan builds only: librdkafka's C11 threads and locks, made visible to TSan
 ├── test/
 │   ├── me_test.py          functional test, including restart recovery and kill -9 recovery
-│   ├── me_client.py        rpc client used by the two tests
+│   ├── me_client.py        rpc client used by the Python tests
 │   ├── me_crash_test.py    crash test: kill -9 during the benchmark, truncate the binlog, check asset conservation, frozen amounts, and that orders and cancels that got a reply survive
-│   └── me_bench.c          benchmark tool
+│   ├── me_bench.c          benchmark tool
+│   ├── prices.json         the markets and prices of the benchmark with -P
+│   └── ...                 the tests of the other services
+├── ...                     the other services: accesshttp, accessws, historywriter, historyreader, klinewriter, klinereader
 └── doc/
 ```
 
@@ -86,7 +89,7 @@ exchange_server/
 
 ## 3. Configuration
 
-All configuration comes from local files, is read with `ut_config`, and is loaded only at startup (the special fee table can be reloaded and the log levels changed via cli). On a configuration error, the process refuses to start and writes `config: section.field: reason` to standard error.
+All configuration comes from local files, is read with `ut_config`, and is loaded only at startup (the special fee table can be reloaded and the log levels changed via cli). On a configuration error, the process refuses to start and writes the reason to standard error, such as `config: svr.max_pkg_size: required` or `markets: item 2 is wrong`.
 
 **config.json**
 
@@ -153,31 +156,33 @@ All configuration comes from local files, is read with `ut_config`, and is loade
 
 | Field | Meaning |
 |---|---|
-| `svr.thread_count` | Number of IO threads, at least 1 |
-| `writer_num`, `reader_num` | Number of shared writers and number of readers, each 1 to 256. The total number of writer threads is the number of writer groups plus `writer_num`, at most 256 (section 4) |
-| `worker_queue` | Task queue size in bytes for each writer thread and reader thread (like `worker_spin_us`, shared by writers and readers) |
-| `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 10000 |
-| `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 1000000 |
-| `rpc_checksum` | Whether replies carry a crc32. Requests that carry a crc32 are still verified; requests without one are not |
-| `depth_interval_ms` | Depth snapshot interval for each market, 20 to 10000, must be a multiple of 10 (section 13) |
-| `balance_notify_interval_ms` | How often the balances that changed are told on the depth notification port, 10 to 60000; 0: never (section 13) |
+| `log`, `cli` | The log (`nw_log`) and the address of the command line: the keys and their defaults are in `utils/ut_config.h` |
+| `svr` | The rpc service: `bind` and `max_pkg_size`, required, and the other keys of a server, see `utils/ut_config.h` |
+| `svr.thread_count` | Number of IO threads, at least 1, required |
+| `writer_num`, `reader_num` | Number of shared writers and number of readers, each 1 to 256, default 4 and 2. The total number of writer threads is the number of writer groups plus `writer_num`, at most 256 (section 4) |
+| `worker_queue` | Task queue size in bytes for each writer thread and reader thread (like `worker_spin_us`, shared by writers and readers), default 4 MB |
+| `lock_spin_us` | When the market lock or a `ut_dict_mt` lock (balance, business id) is held, spin this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 10000, default 20 |
+| `worker_spin_us` | After a writer's or reader's queue becomes empty, busy-wait this long (microseconds) before sleeping; 0 means sleep immediately; 0 to 1000000, default 0 |
+| `rpc_checksum` | Whether replies carry a crc32, default false. Requests that carry a crc32 are still verified; requests without one are not |
+| `depth_interval_ms` | Depth snapshot interval for each market, default 200, 20 to 10000, must be a multiple of 10 (section 13) |
+| `balance_notify_interval_ms` | How often the balances that changed are told on the depth notification port, default 1000, 10 to 60000; 0: never (section 13) |
 | `depth_max_orders` | Maximum number of orders per side used to build a snapshot, default 1000, 100 to 1000000. Building a snapshot walks these orders under the market read lock; the larger the value, the more it slows matching |
 | `depth_notify` | Depth notification service: listen address and so on, same as `svr`; `thread_count` cannot be set, `buf_limit` is at least 1 |
-| `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config |
-| `default_taker_fee`, `default_maker_fee` | Default fee rates |
+| `assets`, `markets`, `fee` | Other config files, relative to the directory of the main config, default `assets.json`, `markets.json`, `fee.json` |
+| `default_taker_fee`, `default_maker_fee` | Default fee rates, required |
 | `market_order_protect` | How far from the best opposite price a market order may fill at most, default 0.05 (5%), between 0 and 1, exclusive, at most 4 decimal places; a market can set its own value in `markets.json` (section 7.1.1) |
-| `data_dir` | Data directory: `binlog/` and `snapshot/` |
+| `data_dir` | Data directory: `binlog/` and `snapshot/`; required |
 | `binlog_flush_interval_ms` | How often the binlog is flushed, in milliseconds, 1 to 1000, default 1. The reply to a write request is sent only after the binlog is written, which adds half an interval of waiting on average (section 9) |
-| `binlog_fsync` | Whether to `fdatasync` after each binlog write |
-| `binlog_file_size` | When a binlog file reaches this size, start a new file |
-| `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds (at least 10); keep the latest this many (at least 1) (section 10) |
-| `update_keep_days` | How many days to remember business ids, at least 1 |
+| `binlog_fsync` | Whether to `fdatasync` after each binlog write, default false |
+| `binlog_file_size` | When a binlog file reaches this size, start a new file; default 1 GB |
+| `snapshot_interval`, `snapshot_keep` | Take a snapshot every this many seconds (default 3600, at least 10); keep the latest this many (default 3, at least 1) (section 10) |
+| `update_keep_days` | How many days to remember business ids, default 7, at least 1 |
 | `finished_keep_seconds`, `finished_keep_max` | How long a market keeps its finished orders for `order.pending_detail` (1 to 3600 s, default 10), and the most it keeps (0 to 10,000,000, default 10,000; 0 keeps none) (section 5) |
 | `binlog_max_lag` | When more than this many records are allocated but not yet written to the binlog file, refuse write requests (busy); default 1 million, at least 100 |
 | `message_queue` | Bytes of output that may wait: the output thread's queue, and the keys and values the Kafka producer holds, not yet taken by Kafka. Default 64 MB, 64 KB to 1 GB; at 80% usage, refuse write requests (busy) |
 | `kafka.enable` | Default true. False, for tests: no Kafka; the output thread makes the text of each event as usual, then drops it (counted in cli `status`) |
-| `kafka.brokers` | Kafka brokers, `host:port,...`; required when `kafka.enable` is true |
-| `kafka.flush_timeout` | At shutdown, how many seconds to wait for Kafka to take the messages left, default 10, 0 to 3600 |
+| `kafka.brokers` | Kafka brokers, `host:port,...`; required, also when `kafka.enable` is false |
+| `kafka.flush_timeout` | At shutdown, how many seconds to wait for Kafka to take the messages left, 0 to 3600; 0 or not given is 5, the shipped file has 10 |
 | `kafka.config` | Optional: librdkafka settings, name and value, both strings, except the limits of its queue (`queue.buffering.max.*`), which the engine sets (section 11) |
 
 **assets.json**: the `id`, `name` and `prec` of each asset.
@@ -293,7 +298,7 @@ typedef struct balance_t {
 } balance_t;
 ```
 
-- `dict_balance`: a `ut_dict_mt`; the key is user_id, the value is this user's `ut_dict` (asset id → `balance_t`).
+- `dict_balance`: a `ut_dict_mt`; the key is user_id, the value is this user's `ut_dict` (asset id → `balance_entry`: a `balance_t`, and the round in which its last change was noted for the notice of section 13).
 - Only assets the user actually holds have records; a record is deleted when both available and frozen are 0.
 - Balance values always use the asset precision.
 
@@ -345,7 +350,7 @@ Markets are not added or removed after startup. There is one read-only dict by i
 When `market_id` of `order.pending` is 0, the user's open orders in all markets are listed. For this there is a separate global `dict_user_markets` (`me_order.c`, `ut_dict_mt`): user_id → the markets where the user has resting orders, sorted by market id.
 
 - It is not a global order table; it records only markets. It changes only when the user's first resting order in a market enters the book and when the last one leaves, that is, at the two places where the user's list in `user_orders` is created and deleted, inside the market write lock. A market maker with many resting orders in one market almost never changes it; a user with only one resting order per market takes this user's entry lock one extra time on each order placement, full fill and cancellation.
-- When a user's market list becomes empty, the entry is not deleted, to avoid taking the table write lock again and again; after a restart, only users with resting orders have entries.
+- When a user's market list becomes empty, the entry is not deleted, to avoid taking the table write lock again and again; after a restart, only users with resting orders, or with orders in the binlog that was replayed, have entries.
 - Not in the binlog or snapshots: during recovery, orders enter the book one by one and this table is rebuilt along the way.
 - Query: the reader takes the user's entry read lock, copies the market list, and releases the lock; then it takes the read locks of these markets in ascending market id order, merges by order id across the `user_orders` of each market (order ids increase globally, so a larger id is newer), skips `offset` orders and takes `limit`; `total` is the sum over the markets. The locks of all these markets are held at once, so the result is from a single point in time. The cost is proportional to `offset + limit` times the number of markets, and the writers of these markets wait during this time.
 
@@ -399,7 +404,7 @@ Checked when an order is placed: the coefficient of the amount converted to stoc
 Rules:
 
 1. Lock order: level 1 → level 2.
-2. Level 2 locks are leaves: while holding one, take no other lock (except the table lock of the same `ut_dict_mt`, held for a moment to add or remove that entry; `ut_dict_mt` never waits for an entry while holding the table lock).
+2. Level 2 locks are leaves: while holding one, take no other lock (except the table lock of the same `ut_dict_mt`, held for a moment to add or remove that entry; `ut_dict_mt` never waits for an entry while holding the table lock; and the spinlock of the writer's own list of changed balances, `me_change.c`, held for a moment to add one).
 3. A write request locks only one market. `order.pending`, when it reads a user's open orders in all markets, holds the read locks of several markets at once, always taken in ascending market id order: two such readers never wait on each other, and a writer holds only one market, so no cycle can form.
 4. At most one level 2 lock is held at any time.
 5. The fee table takes no lock; see section 7.4.
@@ -441,7 +446,7 @@ A market order fills against opposite prices level by level, starting from the b
 - **Freeze**: an ask freezes the stock to sell; a bid freezes all the money to spend.
 - **Each level**: for an ask, the fill amount is the smaller of the remaining amount and this level; for a bid, first compute how much the remaining money can buy at this level's price, round it down to `amount_prec`, then take the smaller of that and this level. When not even one minimum unit can be bought, stop and return the leftover. Trade value and fees are the same as for a limit order (sections 7.2, 7.3).
 - **Price protection**: when matching starts, based on the best opposite price, a bid fills at most up to `best ask × (1 + market_order_protect)` (rounded down to `price_prec`), and an ask at most down to `best bid × (1 - market_order_protect)` (rounded up). When the next level is beyond this price, stop and return the remainder, with no error. The best opposite price is used, not the last trade price: the last trade price may be stale and far from the current order book.
-- The binlog records only the changes caused by fills (the balances of both sides, the maker orders, the market's last price). The market order itself never enters the order book and has no order record; if it filled, it is recorded once in the `orders` output.
+- The binlog records the changes of balances (what is frozen, the fills with their fees, what is given back), the maker orders, and the market's last price. The market order itself never enters the order book and has no order record; if it filled, it is recorded once in the `orders` output.
 
 ### 7.2 Each trade
 
@@ -470,7 +475,7 @@ Fee rates are taken per user at fill time: the taker uses its own taker fee rate
 ### 7.4 Fee table
 
 - The special fee table is a read-only dict (user_id → taker, maker), published through an atomic pointer. Writers read it with a single atomic load and take no lock.
-- cli reload: read the file, validate it, build a new table, and swap the pointer atomically; the old table is freed after 10 seconds.
+- cli reload: read the file, validate it, build a new table, and swap the pointer atomically; the old table is freed 10 seconds after the last reload.
 - Fee rates are read with 8 decimal places (`FEE_PREC`). The binlog does not record fee rates, only the balance and order changes they cause.
 
 ### 7.5 Cancelling an order
@@ -495,6 +500,7 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 | `order.pending` | 206 | Read |
 | `order.pending_detail` | 207 | Read; an order of the book, or one finished lately (section 5), with `finished` |
 | `depth.notify` | 208 | Push: sent by the matching engine on the depth notification port |
+| `asset.notify` | 209 | Push, on the same port: which balances have changed (section 13) |
 | `market.list` | 301 | Answered directly on the IO thread |
 | `market.status` | 303 | Read |
 
@@ -510,7 +516,7 @@ The request body is a JSON array of parameters, and the reply is `{"error": null
 | Type | Contents |
 |---|---|
 | Balance | user_id, asset id, available, frozen |
-| Order | All fields of an order in the order book: newly placed, or changed by a fill |
+| Order | All fields of an order in the order book, but its type, as only limit orders are in it: newly placed, or changed by a fill |
 | Order deletion | Market id, order id |
 | Market | Market id, status, last price |
 | Business id | user_id, asset id, business name, business id, time |
@@ -528,7 +534,7 @@ A file consists of segments. Each write round (section 9.2) is one segment:
 | size u32 | crc32 u32 | first seq u64 | last seq u64 | record count u32 | order id u64 | trade id u64 | balance id u64 | records ... |
 ```
 
-`size` is the length of the record part, and crc32 is the checksum of everything after it (the two sequence numbers, the record count and the records). A record:
+`size` is the length of the record part, and crc32 is the checksum of everything after it (the two sequence numbers, the record count, the three counters of ids and the records). A record:
 
 ```
 | size u32 | seq u64 | type u8 | content |
@@ -557,7 +563,7 @@ A segment contains only complete requests, and recovery replays a whole segment 
 
 ### 9.4 Write failures
 
-When a record cannot be written (disk, memory), the binlog enters the broken state:
+When the thread of the binlog can't write its records (disk, memory), the binlog enters the broken state:
 
 - No more records are written. The file stays a complete contiguous range of sequence numbers, and after a restart the state before the error can be restored.
 - A half-written segment is cut off with `ftruncate`.
@@ -650,7 +656,7 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 1. Load from the latest snapshot, the one of the highest S in its head; if it fails validation, try the next older one, and so on. A file whose head can't be read counts as the oldest. A snapshot whose checksum is right but which cannot be applied stops the process.
 2. Read from the latest file whose starting sequence number is at most S+1, which is normally `<S+1>.bin`, and replay from its first record. If the parent crashed before this round was written (the child still finishes the snapshot), there is no `<S+1>.bin`; read from the file that contains S, and skip records with sequence numbers up to S.
 3. Read one segment at a time: first check the length and crc32, then replay its records if they pass, and raise the counters of ids to those in its head. Sequence numbers must be contiguous between files, between segments and between records.
-4. In the last file, the first incomplete or corrupt segment is cut off, together with everything after it. In any other file, an incomplete or corrupt segment, a gap in sequence numbers, or a file read error makes the process refuse to start. A crash can only leave a torn segment at the end of the last file, and that is the case this rule is for. Recovery does not tell it apart from a corrupt segment in the middle of the last file (a disk error, say): then the whole segments after it, which may hold requests already replied to, are cut off as well, and only the log line says so. This is a known limit, kept on purpose; a production system would refuse to start when whole segments follow a bad one.
+4. In the last file, the first incomplete or corrupt segment is cut off, together with everything after it. In any other file, an incomplete or corrupt segment makes the process refuse to start, and in any file a gap in sequence numbers or a file read error. A crash can only leave a torn segment at the end of the last file, and that is the case this rule is for. Recovery does not tell it apart from a corrupt segment in the middle of the last file (a disk error, say): then the whole segments after it, which may hold requests already replied to, are cut off as well, and only the log line says so. This is a known limit, kept on purpose; a production system would refuse to start when whole segments follow a bad one.
 5. If the snapshot or binlog directory cannot be listed completely, the process refuses to start; it does not start from an empty state.
 6. For assets or markets that are no longer in the config (delisted), their balances and orders are dropped during recovery, with one log line each.
 7. The rpc service starts only after recovery is complete.
@@ -660,19 +666,19 @@ The summary is for a reconciliation outside the engine, and for statistics: a pr
 ## 11. Output
 
 - Writers produce event structs and hand them to the output thread (`nw_exe`), which encodes them as JSON and gives them to a Kafka producer (asnw's `as_kafka`, on librdkafka). The output thread owns the producer: it creates it when it starts, and its callbacks (delivery reports, errors) run on it.
-- Output is never lost while the process runs: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests will not be restored after a restart.
+- Output is never lost while the process runs: when the output thread's queue is full, the writer waits for space and does not drop events. At 80% queue usage the entry point already refuses new write requests (section 4), and the events of requests accepted before that fit in the remaining 20%, so waiting is rarely needed. Only when the binlog is broken are waiting events dropped and counted (messages dropped in cli `status`); their requests may or may not be restored after a restart (section 9.5).
 - Three topics, `orders`, `trades` and `balances` (`KAFKA_TOPIC_ORDERS` ... in `utils/ut_define.h`: every program has the same), one JSON object per message. The key picks the partition, and Kafka keeps the order within a partition: trades are keyed by market id (the K-line service reads the trades of a market in the order of their ids), orders and balance history by user id. The key is the id in decimal text.
 - The producer is idempotent and retries a message for as long as it can (about 23 days, the most librdkafka takes): a message waits for Kafka in its place, and is never written twice nor sent again behind those after it.
 - Room is bounded at the entry, not by the producer. The engine turns off the limits of librdkafka's queue (`queue.buffering.max.kbytes` at its most, `queue.buffering.max.messages` 0), so the producer never refuses a message for room, and `kafka.config` may not set them. What the producer holds (the bytes of keys and values, from `as_kafka`'s stats, stored after each message given and each delivery report) counts in `message_queue` with the output thread's queue. When Kafka is slow or away, it grows, and changes are refused at the entry once the two pass 80% (section 4); they go on once Kafka catches up. The check can't be on the thread that produces, as `as_kafka.h` suggests for a program that takes its requests there: between the entry and the producer, the writers and the output thread's queue hold events already taken, which must not be refused later. So the output can pass `message_queue` by what was in flight and by its text being longer than the events: about 1.2 times with Kafka stopped in the test (8 MB of queue, 10 MB with the producer).
 - If Kafka refuses a message for good (a topic that cannot be written, a message too large, the retries out) or the producer has a fatal error (the idempotent sequence broken), a message is missing in its place. The output is then broken: write requests are answered "service unavailable" until a restart, as with a broken binlog, and queries work as usual. cli `status` shows it, with the messages and bytes the producer holds, and the messages lost.
 - At shutdown, the output thread gives Kafka what is left and waits up to `kafka.flush_timeout` seconds for it to be taken. Anything not taken is counted and logged as lost.
-- Kafka settings go to librdkafka unchanged through `kafka.config` (compression, `linger.ms`, TLS and SASL...). The timeout of a message, idempotence and the limits of the queue are set by the engine.
+- Kafka settings go to librdkafka unchanged through `kafka.config` (compression, `linger.ms`, TLS and SASL...). The limits of the queue are the engine's, and refused in `kafka.config`. The timeout of a message (`delivery.timeout.ms`) and idempotence are set by the engine too, but `kafka.config` wins over them: leave them out of it, or messages may be lost, or written twice.
 - Known limit: messages given to the producer but not yet taken by Kafka are lost when the process is killed (`kill -9`, a crash) or the machine stops; their requests are in the binlog, and a restart does not send them again. Normally that is a few milliseconds of output (`linger.ms`). A production system would mark in the binlog what Kafka has taken, and send the rest again after a restart, with the ids as keys so that readers can drop the copies.
   - `orders`: records only orders that had fills, once when the order finishes, if it had any fill: fully filled, cancelled after a partial fill, or a market order with the rest returned. Orders that end without any fill are not recorded. Section 15 has an idea to record them for most users.
   - `trades`: one line per trade: both order ids and users, price, amount, trade value, both fees and fee assets.
   - `balances`: balance history, each line with a balance id of its own (`i`, a unique key for a history database, see `doc/history_design.md`), recorded only when the total (available + frozen) of one of a user's assets changes: deposit, withdrawal, payments and receipts from trades (`trade`), fees (`fee`). Freezing and unfreezing only move value between the two fields and do not change the total, so they are not recorded. Balance changes of the system user are not recorded. Each line carries what it comes of (`bi`): for `asset.update` its `business_id`, the caller's id of it, which ties the line to the caller's record; for a trade or its fee, the trade id. Each line has the total after it (`bl`, available + frozen); as only what changes the total is a line, the lines of a user and an asset add up in the order of their ids: each `bl` is the one before plus its change. The id is given under the lock of the balance, for a trade as for `asset.update`, so that the order of the ids is the order of the changes, also when a user trades on several writers.
 - For balance history caused by trades, the output thread produces the `detail` text (market, order id; the trade id is `bi`); it is not formatted inside the market lock.
-- Field names are abbreviated (`i` id, `t` time, `u` user, `m`/`mi` market, `p` price, `q` amount...), and each abbreviation means the same in all three kinds of files. The output volume is on the same order as the trade volume, and the abbreviations make each line 20% to 35% shorter. Orders are encoded by the output thread's own `text_order`, separate from `write_order` used for replies; replies still use full names.
+- Field names are abbreviated (`i` id, `t` time, `u` user, `m`/`mi` market, `p` price, `q` amount...), and each abbreviation means the same in all three topics. The output volume is on the same order as the trade volume, and the abbreviations make each line 20% to 35% shorter. Orders are encoded by the output thread's own `text_order`, separate from `write_order` used for replies; replies still use full names.
 - For the fields, see `matchengine/README.md`.
 
 ---
@@ -721,7 +727,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 **Query:**
 
 - The reader reads the current snapshot, merges again by the requested `interval` (asks rounded up to the step, bids rounded down), takes the requested number of levels, and produces the JSON outside the lock.
-- The reply carries the snapshot's `version` and its build time `time`. When downstream pulls the depth after a notification, the version in the reply should equal the version in the notification; a larger version means the next snapshot is already in place, so discard this result and wait for the next notification.
+- The reply carries the snapshot's `version` and its build time `time`. When downstream pulls the depth after a notification, the version in the reply should equal the version in the notification; a larger version means the next snapshot is already in place: it can be used as well, and the notification of it then brings nothing new (accessws does it this way).
 - When a request carries the previous version and the snapshot has not changed, only `{"version", "time", "unchanged": true}` is returned, and no levels are produced. The initial version is the process start time in microseconds, so versions do not repeat after a restart.
 - The depth that a query sees lags by at most one interval.
 
@@ -729,7 +735,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 
 ## 14. Shutdown and crashes
 
-**Shutdown**: `SIGTERM` or `SIGINT` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → stop the depth thread, close the notification connections → writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread gives Kafka what is left and waits up to `kafka.flush_timeout` for it → close connections, wait for a snapshot child still writing, exit.
+**Shutdown**: `SIGTERM` or `SIGINT` → refuse new requests, wait for the IO threads to hand the requests already received to the writers → close the cli → stop the depth thread, close the notification connections → readers and writers finish their queues → last binlog round (the watermark covers everything) → writers wait for it to be written, then send all waiting replies and events → the output thread gives Kafka what is left and waits up to `kafka.flush_timeout` for it → close connections, wait for a snapshot child still writing, exit.
 
 **Crash**: asnw's `nw_log_catch_crashes` handles SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT, SIGTRAP and SIGSYS:
 

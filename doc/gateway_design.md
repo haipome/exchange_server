@@ -44,7 +44,7 @@ Services: the matching engine (writes and its own readers, one rpc port), the K-
 
 ## 3. The table of methods
 
-Both gateways and the limiter share one table, from a file (the K-line command below is an example: the commands of the K-line service are not set yet):
+Both gateways and the limiter share one table, from a file (`accesshttp` has its own for now, in the code, with the first three fields):
 
 ```json
 [
@@ -70,9 +70,9 @@ Both gateways and the limiter share one table, from a file (the K-line command b
     },
     {
         "method": "kline.query",
-        "service": "kline",
+        "service": "klinereader",
         "command": 501,
-        "params": ["market", "str", "int", "int", "int", "str"],
+        "params": ["market", "str", "int", "int", "int"],
         "weight": 1,
         "kind": "query",
         "permission": "read",
@@ -164,7 +164,7 @@ When that one is down, the user goes to `alive[(user_id / M) % alive_count]`, `a
 
 ### 6.3 Which connection
 
-A request goes on connection `user_id % pool_size` of the pool, not on the next one in turn: the requests spread over the connections as evenly, and two requests of one user sent at once (place, then cancel at once) go on one connection, so they reach the limiter, and the service, in the order they were sent.
+A request goes on connection `user_id % pool_size` of the pool, not on the next one in turn: the requests spread over the connections as evenly, and two requests of one user sent at once (place, then cancel at once) go on one connection, so they reach the limiter, and the service, in the order they were sent. (`accesshttp`, which knows no user, takes the connections in turn.)
 
 ---
 
@@ -173,9 +173,9 @@ A request goes on connection `user_id % pool_size` of the pool, not on the next 
 The limits are about fairness: how much each user takes. The services protect themselves from what is too much for them, whatever comes:
 
 - the matching engine refuses changes with "busy" (error 8) when its binlog or its output falls behind, and when a queue is full (`doc/matchengine_design.md`, section 4);
-- the readers of K-lines and history have queues of a fixed size, and refuse with error 8 past them.
+- the readers of K-lines and history let only so many queries wait for Redis or MySQL, and refuse with error 3 past that.
 
-A gateway and the limiter pass error 8 on as it is, and never send the request again.
+A gateway and the limiter pass both on as they are, and never send the request again.
 
 ---
 
@@ -210,10 +210,10 @@ Two servers are enough: the second is there to take over, not for load. Each run
 | limiter | 429 | 9 | over the limit of the user |
 | any | 200 | 3 | a limiter or a service down: the request was not sent |
 | any | 200 | 5 | sent, and no reply in time, or the connection lost before it |
-| service | 200 | 8 | busy, passed on |
+| service | 200 | 8, 3 | busy, or too much waits already: passed on |
 | service | 200 | other | the error of the service, passed on |
 
-Error 9 (too many requests) is new, in `utils/ut_define.h`.
+Error 9 is `ERR_TOO_MANY` of `utils/ut_define.h`, which `accessws` has for too many subscriptions.
 
 ---
 

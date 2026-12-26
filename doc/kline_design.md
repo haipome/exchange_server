@@ -1,4 +1,4 @@
-# K-line service design (draft)
+# K-line service design
 
 K-lines (candlesticks) of every market, from the trades of the matching engine, and with them the market data that comes from the same trades: the 24-hour statistics (the ticker), the last price and the recent trades. It consists of two programs:
 
@@ -111,17 +111,18 @@ Trade times come from the clock of the engine, which can step back a little (an 
 
 ### 4.3 Writing to Redis
 
-Every `flush_interval` (1 s, say), for each market with dirty bars, the writer runs one Lua script with:
+Every `flush_interval` (1 s), for each market that has new trades or another ticker than before, the writer runs one Lua script with:
 
 - the dirty bars, by stored interval;
+- the ticker (section 4.6), and the new recent trades (section 4.7);
 - the `last_id` of the market.
 
 One script changes all of a market at once. Its keys share a hash tag, which changes nothing on one primary, and would keep them in one slot of a Cluster (the tickers, which are of all markets, would have to be split then):
 
 ```
 k:{<market id>}:last_id          the id of the last trade counted
-k:{<market id>}:1m               sorted set: the bars, scored by their start
-k:{<market id>}:15m ...
+k:{<market id>}:1s               sorted set: the bars, scored by their start
+k:{<market id>}:1m ...
 k:{<market id>}:trades           list: the recent trades, newest first (section 4.7)
 k:tickers                        hash: market id -> its ticker (section 4.6)
 ```
@@ -196,10 +197,10 @@ For each market, the last `trades_max` trades (1000), newest first: id, time, pr
 
 | Thread | What it does |
 |---|---|
-| Main | Reads the trades (Kafka), updates the bars, runs the flush timer and writes to Redis, with `as_redis`: never waits for Redis (section 4.3) |
+| Main | Reads the trades (Kafka) and updates the bars; each second pushes the tickers (`rpc_svr`) and writes to Redis, with `as_redis`: never waits for Redis (section 4.3) |
 | `nw_job` thread (*not yet*) | Writes the closed bars to the columnar database |
 
-One thread for the trades is enough: a trade updates four bars, with additions and comparisons on integers. Measured: a million trades take 1.7 s of a core, most of it to parse them.
+One thread for the trades is enough: a trade updates five bars, with additions and comparisons on integers. Measured: a million trades take 1.5 s of a core, most of it to parse them.
 
 ---
 

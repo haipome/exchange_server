@@ -22,7 +22,7 @@ make                                # builds ../asnw and ../utils first; SAN=1 o
 - A group that has read nothing yet starts with the oldest trade there is. To make all again: stop it, delete the keys `k:*`, give it a new `group`, and start it. The bars then go back as far as Kafka keeps the trades, and no further: **there is no other copy of older bars yet**, so back up Redis (its own persistence, a replica).
 - `SIGTERM` stops reading, writes what was counted (10 s at most), and ends.
 
-On a machine of 4 cores, with Kafka and Redis on it too: 20,000 trades a second over 1000 markets take 0.06 of a core of the writer, and as much of Redis; a million trades are counted in 1.7 s of a core. A bar takes about 200 bytes in Redis. The bars of a second, of the last day, are the most of them: up to 17 MB in Redis for a market with a trade in every second, and 15 MB in the memory of the writer.
+On a machine of 4 cores, with Kafka and Redis on it too: 20,000 trades a second over 1000 markets take 0.06 of a core of the writer, and as much of Redis; a million trades are counted in 1.5 s of a core. A bar takes about 200 bytes in Redis. The bars of a second, of the last day, are the most of them: up to 17 MB in Redis for a market with a trade in every second, and 15 MB in the memory of the writer.
 
 ## Config
 

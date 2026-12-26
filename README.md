@@ -115,9 +115,9 @@ Commands:
 - **Queries:** balance, depth (can be merged by price step, with a version number), open orders, market status.
 - **Persistence:** a binlog of every state change, plus periodic snapshots. A restart loads the last snapshot and replays the binlog after it. Each snapshot comes with a summary file for reconciliation: the total of each asset over all users, a check that the frozen balances are what the resting orders hold, and for each market its last price, best prices, and the orders, amounts and frozen assets of each side. The reply to a write request is sent only after the binlog is written, so a change whose reply says success survives a process crash; a request with no reply may be lost. By default there is no fsync, so a power loss also loses what the OS has not put on disk yet; with `binlog_fsync` on, replies wait for `fdatasync`.
 - **Output:** orders, trades and balance history are sent to Kafka as JSON, trades keyed by market and the rest by user, so each keeps its order; a message is never written twice.
-- **HTTP:** `accesshttp` takes JSON-RPC over HTTP from the programs inside the network and passes it to the engine.
+- **HTTP:** `accesshttp` takes JSON-RPC over HTTP from the programs inside the network and passes it to the engine, the history reader or the K-line reader.
 - **History:** `historywriter` writes finished orders, trades and balance changes from Kafka to MySQL, and `historyreader` answers the queries of users.
-- **Market data:** `klinewriter` makes K-lines, 24-hour tickers and the last trades from the trades in Kafka and keeps them in Redis, and `klinereader` answers from there.
+- **Market data:** `klinewriter` makes K-lines, 24-hour tickers and the last trades from the trades in Kafka and keeps them in Redis, and `klinereader` answers from there. `klinewriter` also pushes the tickers to `accessws`, each second.
 - **Push:** `accessws` sends the depth (whole, then what changes), every trade and the tickers to clients over WebSocket, and to a user its balances, finished orders and trades.
 - **Operations:** a command-line interface to view status, suspend or resume a market, reload fee rates, take a snapshot now, and change the log level.
 
@@ -187,7 +187,7 @@ doc/           Design documents
 - **Depth:** the depth thread builds a read-only snapshot of each market every 200 ms (configurable), only if the order book changed, with the markets staggered in time, and then notifies downstream, which pulls it. Queries read the snapshot without the market lock, so within one interval all of them, at any precision, see the same book.
 - **Error handling:** if writing the binlog to disk fails, the engine enters a read-only state and refuses every request that would change state, so a restart can recover the state from before the error. If reading a directory fails, the engine refuses to start rather than start from an empty state.
 
-For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_design.md). The design drafts of the WebSocket push service, the K-line service, the history service, the gateways and the index prices are in [`doc/websocket_design.md`](doc/websocket_design.md), [`doc/kline_design.md`](doc/kline_design.md), [`doc/history_design.md`](doc/history_design.md), [`doc/gateway_design.md`](doc/gateway_design.md) and [`doc/index_design.md`](doc/index_design.md); they are not implemented yet.
+For the detailed design, see [`doc/matchengine_design.md`](doc/matchengine_design.md). The designs of the WebSocket push service, the K-line service and the history service are in [`doc/websocket_design.md`](doc/websocket_design.md), [`doc/kline_design.md`](doc/kline_design.md) and [`doc/history_design.md`](doc/history_design.md): they are implemented, and say what is not yet. Those of the gateways and the index prices, in [`doc/gateway_design.md`](doc/gateway_design.md) and [`doc/index_design.md`](doc/index_design.md), are drafts, of which only the web gateway (`accesshttp/`) is there.
 
 ## How the architecture got here
 

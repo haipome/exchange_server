@@ -31,6 +31,8 @@ curl -d '{"id": 7, "method": "order.put_limit", "params": [1, 1, 2, "0.5", "6000
 | Answer | When |
 |---|---|
 | HTTP 400 | Not a JSON-RPC request |
+| HTTP 405 | Neither `GET` nor `POST` |
+| HTTP 413 | The body is bigger than `svr.max_request_size` |
 | Error 4, method not found | |
 | Error 3, service unavailable | No connection to the service: **the request was not sent**, and can be sent again. The matching engine answers 3 too, when its binlog or its output is broken (then some of a request may have been done, see its README) |
 | Error 5, service timeout | The request was sent, and no reply came in `timeout` seconds, or the connection was lost first: **it may have been done or not**. Look before sending an order again; `asset.update` can be sent again with the same `business_id` |

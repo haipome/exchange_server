@@ -46,12 +46,12 @@ Any thing that can be subscribed to is a **topic**: the depth of a market, a num
 
 | Thread | What it does |
 |---|---|
-| Main thread | Accepts. Gets all three inputs, asynchronously: `as_kafka`, `rpc_clt` and `rpc_pool` all run on its loop, so no input needs a thread of its own. Writes each message as JSON, compresses it, and hands it to the workers |
+| Main thread | Accepts. Gets all the inputs, asynchronously: `as_kafka`, `rpc_clt` and `rpc_pool` all run on its loop, so no input needs a thread of its own; of the balances only which have changed (section 6.3). Writes each message as JSON, compresses it, and hands it to the workers |
 | Worker threads 0 … N-1 | Each has its own connections, and its own table of who is on which topic, which only it reads and writes: no lock |
 
 ### 3.1 From a worker to the main thread: who is on what
 
-The main thread gets only the depth of topics that somebody is on. The workers do not tell it with messages; there is an array of counts, one for each topic: **how many workers have connections on it.** A worker adds one when it gets its first connection on a topic, and takes one off when it has lost the last: atomic, and rare, as the second client on a topic changes nothing. The main thread:
+The main thread gets the depth of those topics only that somebody is on, and makes no message for the others. The workers do not tell it with messages; there is an array of counts, one for each topic: **how many workers have connections on it.** A worker adds one when it gets its first connection on a topic, and takes one off when it has lost the last: atomic, and rare, as the second client on a topic changes nothing. The main thread:
 
 - looks at the counts of a market when a notification comes for it;
 - looks at all of them every 0.1 s, for a topic that has got its first user, which it asks for at once, and for one that has lost the last, which it lets go. A few thousand integers.

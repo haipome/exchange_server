@@ -33,7 +33,7 @@ Run it under systemd: use `Restart=` to restart after a crash, and `LimitCORE=` 
 
 | File | Content |
 |------|------|
-| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: brokers, topics, librdkafka settings, except the limits of its queue, which the engine sets: the output is bounded by `message_queue`). Every key, with its default and limits, is listed in section 3 of the design doc |
+| `config.json` | Logging, rpc service, cli, depth notification service (`depth_notify`) and depth interval (`depth_interval_ms`), thread counts, default fee rates (`default_taker_fee`, `default_maker_fee`), price protection for market orders (`market_order_protect`), data directory, binlog and snapshot parameters, Kafka (`kafka`: on or off, brokers, the wait at the stop, librdkafka settings, except the limits of its queue, which the engine sets: the output is bounded by `message_queue`). Every key, with its default and limits, is listed in section 3 of the design doc, those of `log`, `svr` and `cli` in `utils/ut_config.h` |
 | `assets.json` | Assets: `id`, `name`, `prec` (0 to 18) |
 | `markets.json` | Markets: `id`, `name`, `stock`, `money`, `price_prec`, `amount_prec` (not more than the precision of stock), `min_amount` (at most `amount_prec` decimal places); optional `writer`: the name of a writer group (1 to 11 characters); each group has a writer thread of its own for all its markets, and markets with no group are spread evenly over the `writer_num` shared writers; optional `market_order_protect`: price protection for market orders in this market, defaults to the value in `config.json`; optional `depth_steps`: the price steps clients may merge the depth by, 7 at most, from small to big, as strings (`["0.1", "1", "10", "100"]`); none if it is not given. The engine only gives them out (`market.list`), for who offers the depth to clients and draws the choice; `depth.query` takes any step |
 | `fee.json` | Special fee rates: `user_id`, `taker`, `maker`; users not in the table use the default fee rates |
@@ -46,13 +46,13 @@ Output: three Kafka topics, `orders`, `trades` and `balances` (the names are in 
 
 ## Logs
 
-The log is asnw's `nw_log`: a thread that logs copies the line into a buffer, and a thread of the log writes the files every 10 ms. The `log` section of `config.json` is read into a `nw_log_cfg` with the names of its fields (`path`, `rotate`, `max_file_size`, `max_file_count`, `keep`, `buffer_size`, `thread_id`; see `ut_config.h`), and `levels`. `log.levels` sets the levels (default `fatal, error, warn, info`); cli `log <levels>` changes them while running. What each level has:
+The log is asnw's `nw_log`: a thread that logs copies the line into a buffer, and a thread of the log writes the files every 10 ms. The `log` section of `config.json` is read into a `nw_log_cfg` with the names of its fields (`path`, `rotate`, `max_file_size`, `max_file_count`, `keep`, `buffer_size`, `thread_id`; see `ut_config.h`), and `levels`. `log.levels` sets the levels (`fatal, error, warn, info` in the shipped config, `fatal, error` if it is not given); cli `log <levels>` changes them while running. What each level has:
 
 | Level | What |
 |------|------|
 | `error`, `fatal` | Faults of the engine or the system: a binlog or snapshot that can't be written, a bug found by a check, memory that ran out |
 | `warn` | Running, but behind: write requests refused because the binlog or the output lags, a binlog write slower than 100 ms, a writer waiting for the output queue, an order that stops at the largest total it may add up |
-| `info` | The start (the config, the writer of each market, each thread), the stop step by step, rpc and depth notify connections, binlog files opened, snapshots, cli commands that change something, business ids expired |
+| `info` | The start (the config, the writer of each market, each thread), the stop step by step, rpc and depth notify connections, binlog files opened, snapshots, cli commands that change something (but not `log`), business ids expired |
 | `debug` | Each `asset.update`, and every request refused, with its reason (invalid argument, busy, balance not enough, order not found, ...) |
 | `trace` | Each request as it comes (command, connection, ids, the body), each order placed or cancelled with its result, each trade, each binlog segment written, each depth tick |
 
@@ -82,8 +82,8 @@ The command is the `command` number of the rpc header, so the request body holds
 - Replies and output carry both ids and names: orders have `market_id` and `market`, the balance history has `asset_id` and `asset`, and trades also have the id and name of the fee asset. This makes logs and database queries easy to display. Output uses short field names (see below); replies use full names.
 - `depth.query` reads the depth snapshot. Each market updates it every `depth_interval_ms` milliseconds (default 200), and only when the order book has changed. `interval` is the price step for merging levels, for example `"10"`. If you pass the `version` from the previous reply and the order book has not changed, the reply is only `{"version", "time", "unchanged": true}`.
 - Amounts, prices and totals are always strings (`"0.001"`), read with the matching precision. A request with nonzero digits beyond the precision is refused, not truncated. Only zeros are allowed beyond the precision (with a price precision of 2, `"100.00000"` equals `"100.00"`).
-- The `change` of `asset.update` is positive or negative, and cannot be 0. Requests with the same `user_id`, `asset_id`, `business` and `business_id` run only once (kept for `update_keep_days` days); a duplicate gets `repeat update`. `detail` is optional, any JSON, and is written to the balance history as is.
-- Size limits: `business` and `source` at most 31 bytes, `detail` at most 4096 bytes of JSON, `asset.query` at most 1024 asset ids; past them, error code 1.
+- The `change` of `asset.update` is positive or negative, and cannot be 0. Requests with the same `user_id`, `asset_id`, `business` and `business_id` run only once (kept for `update_keep_days` days); a duplicate gets `repeat update`. `detail` is optional, any JSON, and is written to the balance history as the same JSON, without its blanks; `null` is as none.
+- Size limits: `business` and `source` at most 31 bytes, `detail` at most 4095 bytes of JSON, without its blanks, `asset.query` at most 1024 asset ids; past them, error code 1.
 - The `user_id` of an order cannot be 0. User 0 is the system user that collects fees.
 - A market order fills level by level at the counterparty's prices, until it takes the whole counterparty side or spends all the money. It never rests in the order book, and the remaining frozen amount is returned. When the counterparty side is empty, the reply is error code 16. Price protection: the order fills only up to `market_order_protect` (default 5%, can be set per market) away from the counterparty's best price, upward for a bid and downward for an ask. Beyond that it stops and returns the rest, without an error. The order's `price` is this protection price.
 - When the binlog lags by more than `binlog_max_lag` records, or the output waiting (for the output thread, or for Kafka when it is slow or away) is over 80% of `message_queue`, write requests get "service busy" (error code 8) at once. Retry later. Queries are not affected.
@@ -101,11 +101,11 @@ The depth notification port (`depth_notify`, 7318 in the shipped config.json) us
 
 ## Reply and output fields
 
-A **trade** is one match between a taker and a maker, and involves both a buyer and a seller. The **filled** of an order is the part of that order that has traded, seen from that order. All numeric fields are strings, written with all decimal places of the asset's or market's precision.
+A **trade** is one match between a taker and a maker, and involves both a buyer and a seller. The **filled** of an order is the part of that order that has traded, seen from that order. Prices, amounts, values and fees are strings, written with all decimal places of the asset's or market's precision; ids, times, types, sides and counts are numbers.
 
 The output is large, so it uses short field names. A short name means the same thing in all three topics: `i` the record's own id, `t` time, `u` user, `m` / `mi` market name / id, `p` price, `q` amount. The tables below list both names.
 
-**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail`, and the output `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
+**Orders**: the replies of `order.put_limit`, `order.put_market` and `order.cancel`, the `records` of `order.pending`, the reply of `order.pending_detail`, and the output `orders`. `order.pending_detail` also finds an order that finished in the last `finished_keep_seconds` (10 by default; a market keeps `finished_keep_max` of them at most, 10,000 by default), filled or cancelled, and adds `finished`: `false` for an order in the book, `true` for one finished lately; `null` for an order it does not find, or no longer keeps.
 
 | Reply | `orders` topic | Meaning |
 |------|------|------|
@@ -150,7 +150,7 @@ The `orders` topic records only orders that had trades. It records each one once
 | `bi` | business_id | What the line comes of: for `asset.update`, the `business_id` from the request, which with `u`, `ai` and `b` ties the line to the caller's record (a deposit of the wallet, say); for `trade` and `fee`, the trade id. Not unique: a user who trades with itself has two lines of the same trade and asset |
 | `c` | change | Change, positive or negative |
 | `bl` | balance | Total balance after the change, available + frozen. Only what changes the total is a line, so the lines of a user and an asset add up: the `bl` of a line is the `bl` of the one before plus its `c` |
-| `d` | detail | For `asset.update`, the `detail` from the request, written as is, and omitted when absent; for a trade, `{"mi": market id, "m": market name, "o": order id}` |
+| `d` | detail | For `asset.update`, the `detail` from the request, the same JSON, and omitted when absent; for a trade, `{"mi": market id, "m": market name, "o": order id}` |
 
 Balance changes of the system user (0) are never written to the history. The fee of every trade goes to its account, so writing them would make the history as large as the trades, and nothing downstream needs it. `asset.update` on it is not written either.
 
@@ -172,7 +172,7 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 | Command | Purpose |
 |------|------|
-| `status` | Number of users, resting orders and business ids, the last order and trade ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, Kafka (messages and bytes with the producer, lost, broken), write requests refused because of these, output events dropped because the binlog broke, number of special fees |
+| `status` | Number of users, resting orders and business ids, the last order, trade and balance ids, binlog sequence numbers (given and written), the last snapshot, queue lengths, lock waits, depth snapshots and notification connections, binlog lag in records, output queue usage, Kafka (messages and bytes with the producer, lost, broken), write requests refused because of these, output events dropped because the binlog broke, number of special fees |
 | `market` / `market suspend <id or name>` / `market resume <id or name>` | View, suspend, resume markets |
 | `fee reload` / `fee show <user_id>` | Reload fee.json, show the fee rates of a user |
 | `snapshot` | Take a snapshot now |
@@ -180,13 +180,13 @@ Balance changes of the system user (0) are never written to the history. The fee
 
 ## Tests
 
-The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`) that creates topics, and `pip install confluent-kafka`. With `ME_TEST_KAFKA=off` they run without Kafka (`kafka.enable` false: the engine drops its messages), and leave out the checks of the output. **Give them a broker for tests only:** they write to the topics of the engine, `orders`, `trades` and `balances`, make them if they are not there, and leave their messages; each test reads from where they ended when it began. For the same reason only one test at a time may use a broker.
+The tests read the output from Kafka: they need a broker (`127.0.0.1:9092`, or `ME_TEST_KAFKA=host:port`), and `pip install confluent-kafka`. With `ME_TEST_KAFKA=off` they run without Kafka (`kafka.enable` false: the engine drops its messages), and leave out the checks of the output. **Give them a broker for tests only:** they write to the topics of the engine, `orders`, `trades` and `balances`, make them if they are not there (with 3 partitions; one with fewer gets more), and leave their messages; each test reads from where they ended when it began. For the same reason only one test at a time may use a broker.
 
 ```
 cd ../test
 python3 me_test.py ../matchengine/matchengine         # functional test: settlement, fees, restart recovery, kill -9 recovery
 make                                                  # build the benchmark tool me_bench (based on asnw)
-python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # crash test: kill -9 during a benchmark, truncate the binlog, check conservation, frozen balances, and that orders and cancels that got a reply still exist
+python3 me_crash_test.py ../matchengine/matchengine ./me_bench   # crash test: kill -9 during a benchmark, and every other time truncate the binlog; check conservation and frozen balances, and if it was not truncated that orders and cancels that got a reply still exist, and that no id is given again
 ./me_bench -p 7316 -c 16 -w 100 -s 20 -x 1 -m 4 -d 5000    # benchmark: closed loop, measures the throughput limit
 ./me_bench -p 7316 -c 1024 -w 8 -r 400000 -s 15 -x 1 -m 4 -d 5000    # benchmark: fixed rate, measures the latency at this load
 ./me_bench --help                                     # all parameters
