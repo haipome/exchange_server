@@ -30,9 +30,6 @@
 # include "ut_dict.h"
 # include "ut_kline.h"
 
-/* bytes of the results that a thread keeps: 1000 bars are 90 KB */
-# define KEPT_SIZE_MAX  (64 << 20)
-
 /* a query that waits for a result */
 typedef struct kline_waiter {
     kline_callback       callback;
@@ -54,7 +51,6 @@ static __thread as_redis_pool *redis;
 static __thread dict_t        *results;     /* a result is its own key */
 static __thread kline_result  *oldest;      /* of those that are read */
 static __thread kline_result  *newest;
-static __thread size_t         kept_size;   /* of their texts */
 static __thread json_writer    result_json;
 
 /*
@@ -98,7 +94,6 @@ static void keep_result(kline_result *result)
     else
         oldest = result;
     newest = result;
-    kept_size += result->size;
 }
 
 static void drop_oldest(void)
@@ -107,7 +102,6 @@ static void drop_oldest(void)
     oldest = result->next;
     if (oldest == NULL)
         newest = NULL;
-    kept_size -= result->size;
     dict_delete(results, result);
 }
 
@@ -115,8 +109,6 @@ static void drop_old(void)
 {
     double now = nw_loop_monotonic();
     while (oldest != NULL && now - oldest->read_time >= settings.kline_cache)
-        drop_oldest();
-    while (kept_size > KEPT_SIZE_MAX)
         drop_oldest();
 }
 

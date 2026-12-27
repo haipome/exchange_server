@@ -45,7 +45,7 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 | `redis.pool_size` | Connections of each thread, default 2 |
 | `redis.max_pending` | Queries of a thread that may wait, default 100000: more are refused |
 | `trades_max` | The last trades of a market that a query may ask for, default 1000. There are as many as the writer keeps (its `trades_max`) |
-| `kline_cache` | Seconds that the bars of a query are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked. A thread keeps 64 MB at most |
+| `kline_cache` | Seconds that the bars of a query are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked. There is no limit of memory: 1000 bars are 90 KB, for each range that was asked for in that time |
 | `ticker_cache` | Seconds that the tickers are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked |
 | `redis.timeout` | Seconds a query may take, default 5: set it to less than its caller waits, 2 say |
 
