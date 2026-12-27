@@ -715,7 +715,7 @@ The depth thread builds depth snapshots periodically. Queries read only the snap
 - Handling one market: if `book_version` equals the version of the current snapshot, skip it; otherwise take the market read lock once, build a new snapshot, and swap it in.
 - Tick numbers are computed from the monotonic clock. If a tick comes late, the missed slots are made up, at most once per market.
 - At startup, after recovery is complete and before requests are accepted, one snapshot is built for every market, so a snapshot always exists when a query comes.
-- A snapshot merges orders into levels by price and walks at most `depth_max_orders` orders per side. When the walk reaches the limit and the next order, not walked, has the price of the last level, that level is incomplete and is dropped.
+- A snapshot merges orders into levels by price and walks at most `depth_max_orders` orders per side. When the walk reaches the limit and the next order, not walked, has the price of the last level, that level is incomplete and is dropped. If it is the only level, that is, the best price alone has more orders than the limit, it is kept with the amount of the orders walked: the price is right and the amount too small, where a dropped level would make the side look empty.
 - A snapshot is read-only after it is built and is shared by reference count. A spinlock protects only two steps, "read the pointer and add a reference" and "swap in a new snapshot", and is unrelated to the market lock.
 
 **Notification:**

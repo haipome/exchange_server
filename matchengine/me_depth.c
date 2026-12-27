@@ -117,7 +117,8 @@ size_t depth_merge(const depth_level *levels, size_t n, uint32_t side, dec_t int
 
 /* the price levels of a side, best first, made of its first max_orders
  * orders at most: a last level that may have more orders than these is
- * left out. levels has room for max_orders. Under the lock of the market */
+ * left out, but not if it is the only one. levels has room for max_orders.
+ * Under the lock of the market */
 static size_t levels_of(market_t *m, uint32_t side, depth_level *levels, size_t max_orders)
 {
     skiplist_iter iter;
@@ -128,8 +129,9 @@ static size_t levels_of(market_t *m, uint32_t side, depth_level *levels, size_t 
         const order_t *order = node->value;
         if (orders == max_orders) {
             /* the last level may have more orders than were added up: not
-             * told rather than told wrong */
-            if (nlevels > 0 && dec_cmp(levels[nlevels - 1].price, order->price) == 0)
+             * told rather than told wrong. The best one is told all the same,
+             * with what was added up: without it the side would look empty */
+            if (nlevels > 1 && dec_cmp(levels[nlevels - 1].price, order->price) == 0)
                 nlevels--;
             break;
         }

@@ -3,7 +3,9 @@
  * of its changes.
  *
  * A snapshot is the book in short: the price levels of each side, best
- * first, made of the first depth_max_orders orders of the side at most. The
+ * first, made of the first depth_max_orders orders of the side at most. If
+ * the best level alone has more orders than that, its amount is that of these
+ * orders: the price is right, and there is more of it than is told. The
  * depth thread makes them, every depth_interval_ms for each market, and
  * only for a market whose book changed (its version). The markets are
  * spread over the interval: a tick every DEPTH_TICK_MS, and market i is

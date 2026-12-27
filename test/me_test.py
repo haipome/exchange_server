@@ -456,6 +456,15 @@ def test_depth(c, n):
     settle(n)
     b = c.call(CMD_DEPTH_QUERY, btc, 10)["bids"]
     check([p for p, _ in b] == ["50000.00", "49000.90", "49000.10", "48999.50"], f"the cut level is left out {b}")
+
+    # the best level alone has more: it is there, with the amount of the first 100 orders
+    for i in range(120):
+        ids.append(c.call(CMD_ORDER_PUT_LIMIT, 9, btc, BID, "0.001", "50050", "test")["id"])
+    settle(n)
+    b = c.call(CMD_DEPTH_QUERY, btc, 10)["bids"]
+    check(b == [["50050.00", "0.100000"]], f"the best level is never left out {b}")
+    b = c.call(CMD_DEPTH_QUERY, btc, 10, "100")["bids"]
+    check(b == [["50000.00", "0.100000"]], f"the best level merged {b}")
     for oid in ids:
         c.call(CMD_ORDER_CANCEL, 9, btc, oid)
     settle(n)
