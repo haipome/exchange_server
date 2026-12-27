@@ -16,8 +16,6 @@ static int read_settings(const json_val *root)
     ERR_RET_LN(load_cfg_rpc_svr(root, "svr", &settings.svr));
     ERR_RET_LN(load_cfg_redis(root, "redis", &settings.redis));
     ERR_RET_LN(read_cfg_uint32(root, "trades_max", &settings.trades_max, false, 1000));
-    ERR_RET_LN(read_cfg_real(root, "kline_cache", &settings.kline_cache, false, 1));
-    ERR_RET_LN(read_cfg_real(root, "ticker_cache", &settings.ticker_cache, false, 1));
     return 0;
 }
 
@@ -30,14 +28,6 @@ static int check_settings(void)
     }
     if (settings.trades_max == 0) {
         fprintf(stderr, "config: trades_max: at least 1\n");
-        return -1;
-    }
-    if (settings.kline_cache < 0) {
-        fprintf(stderr, "config: kline_cache: less than 0\n");
-        return -1;
-    }
-    if (settings.ticker_cache < 0) {
-        fprintf(stderr, "config: ticker_cache: less than 0\n");
         return -1;
     }
     if (settings.redis.timeout < 0) {

@@ -220,19 +220,21 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 
 ### 6.2 Tickers and recent trades
 
-- `ticker.query(market)`: the ticker of a market. `ticker.list()`: of every market, one hash read whole. Both are answered from memory for a second (section 6.3).
+- `ticker.query(market)`: the ticker of a market. `ticker.list()`: of every market, one hash read whole.
 - `trade.query(market, limit)`: the newest `limit` trades, at most 1000 (`trades_max` of the reader), with `last_id`. A client keeps the list up to date from the trades of the WebSocket service, adding those with an id greater than `last_id`, as for the bars (section 7).
-- The ticker moves without trades (section 4.6): a client that shows it gets it from the WebSocket service, or asks again every few seconds. What a query gives is older than what is pushed: by up to a second in Redis, and one in the reader.
+- The ticker moves without trades (section 4.6): a client that shows it gets it from the WebSocket service, or asks again every few seconds. What a query gives is older than what is pushed, by up to a second.
 
 ### 6.3 Caching
 
-**The tickers** are kept for `ticker_cache` (1 s): everybody asks for the same, and the writer makes them anew once a second. Each worker thread has all of them, read whole by the first query that finds them older. The queries that come while they are read wait for that one answer, so Redis is asked once by each thread in a second, however many ask.
+The reader keeps nothing: each query is answered with what Redis has now. A cache belongs to the outermost layer, what faces the clients, and to that one only. With one in the reader too, the age of an answer would be the sum of both, and nobody could tell from which of them an old one came. The layer outside also saves the calls between.
 
-**The results of `kline.query`** are kept for `kline_cache` (1 s), each worker thread its own. Most of the work of a query is to parse the stored bars, to merge them (1,500 for 300 bars of 5m) and to write them as JSON, and most queries are for the last bars of a few markets: so what is kept is the text of the result. It is known by the market, the interval and its first and last bar, not by `end_time`: clients that ask at another time for the same bars share it. The queries that come while it is read wait for the one answer. There is no limit of memory: a result goes after `kline_cache`, so what is kept is what was asked for in that time.
+That layer is not here yet (`doc/gateway_design.md`): `accesshttp` is for programs inside the network, and passes on what it gets. For the one that comes:
 
-There is one rule for all bars. That a closed bar never changes is not used: who goes back in time asks for a range that few others ask for.
+- **`kline.query`:** a second is enough, the writer writes no more often. `end_time` has to be brought to the start of a bar first, or no two clients ask for the same. A range whose last bar is closed never changes, and can be kept by a CDN for as long as it likes.
+- **`ticker.list` and `ticker.query`:** a second too.
+- With `GET` and the parameters in the URL a CDN can do it. The body of a JSON-RPC request has an `id`, another one each time.
 
-One thread, 1 core, Redis on the same machine (300 bars): 0.2 ms of CPU for 1m, 0.7 for 5m, 1.5 for 12h when they are read, and 0.02 for each when they are kept.
+**What a query costs without one** (1 core, Redis on the same machine, 300 bars): 0.2 ms of CPU of the reader for 1m, 0.7 for 5m, which is merged from 1,500 bars, 1.5 for 12h; for the list of 1000 tickers 0.5; and about a quarter of that of Redis. More readers, on replicas of Redis, answer more.
 
 ---
 

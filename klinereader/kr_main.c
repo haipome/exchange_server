@@ -56,8 +56,8 @@ int main(int argc, char *argv[])
 
     log_vip("klinereader starting: %u threads, Redis %s:%d, %u connections each", settings.svr.thread_count,
             settings.redis.host, settings.redis.port, settings.redis.size);
-    log_info("config %s: a query takes %.1f s at most, %u trades at most, bars %.1f s old at most, tickers %.1f s",
-            argv[1], settings.redis.timeout, settings.trades_max, settings.kline_cache, settings.ticker_cache);
+    log_info("config %s: a query takes %.1f s at most, %u trades at most", argv[1], settings.redis.timeout,
+            settings.trades_max);
     if (init_server() < 0)
         return fail("the server can't be started");
     nw_loop_signal(SIGTERM, on_signal, NULL);

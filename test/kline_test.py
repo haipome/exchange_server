@@ -31,8 +31,6 @@ from history_test import Program, wait_for
 from me_client import ASK, BID, CMD_TICKER_NOTIFY, Client
 
 REDIS_PORT, READER_PORT, NOTIFY_PORT = 17379, 17516, 17616
-TICKER_CACHE = 0.3
-KLINE_CACHE = 0.3
 TRADES_MAX = 700            # that the writer keeps: less than a query may ask for
 ERR_ARGUMENT, ERR_UNAVAILABLE = 1, 3
 DAY = 86400
@@ -200,7 +198,7 @@ def same_ticker(ticker, want):
 
 
 def compare_ticker(h, market):
-    """to the second: what is asked for is up to TICKER_CACHE and flush_interval old"""
+    """to the second: what is asked for is up to flush_interval old"""
     for _ in range(3):
         before = int(time.time())
         ticker = h.call("ticker.query", market.id)[1]
@@ -243,7 +241,6 @@ def compare(h, markets, rnd, rounds):
     for market in markets:
         wait_for(f"market {market.id}", lambda: h.call("trade.query", market.id, 1)[1] and
                  h.call("trade.query", market.id, 1)[1]["last_id"] == market.trades[-1][0])
-        time.sleep(KLINE_CACHE)     # results from before the last trade are gone
         compare_bars(h, market, rnd, rounds)
         compare_ticker(h, market)
         compare_trades(h, market)
@@ -297,73 +294,24 @@ def test_errors(h):
     check(h.call("ticker.query", 77) == (0, None), "its ticker")
 
 
-def test_ticker_cache(h, server):
-    """the tickers are read once in a while, not for each query, and what is new is there after TICKER_CACHE"""
-    def reads():
-        return server.client.info("commandstats").get("cmdstat_hgetall", {"calls": 0})["calls"]
-    h.call("ticker.list")
-    before, start, queries = reads(), time.time(), 0
-    while time.time() - start < 4 * TICKER_CACHE:
-        check(h.call("ticker.query", 9001)[1]["market_id"] == 9001 and len(h.call("ticker.list")[1]) == 6, "from the cache")
-        queries += 2
-    # each of the 2 threads reads them once in TICKER_CACHE at most
-    count = reads() - before
-    check(queries > 200 and 2 <= count <= 12, f"{queries} queries: {count} reads in {time.time() - start:.1f} s")
-    server.client.hset("k:tickers", 9100, '{"market_id":9100}')
-    time.sleep(TICKER_CACHE + 0.05)
-    check(h.call("ticker.query", 9100) == (0, {"market_id": 9100}) and len(h.call("ticker.list")[1]) == 7, "a new ticker")
+def test_nothing_kept(h, server, market):
+    """the reader keeps nothing: what is new in Redis is in the next answer"""
+    for i in range(3):
+        server.client.hset("k:tickers", 9100, '{"market_id":9100,"count":%d}' % i)
+        check(h.call("ticker.query", 9100) == (0, {"market_id": 9100, "count": i}), "a new ticker")
+        check({"market_id": 9100, "count": i} in h.call("ticker.list")[1], "a new ticker in the list")
     server.client.hdel("k:tickers", 9100)
-    time.sleep(TICKER_CACHE + 0.05)
     check(h.call("ticker.query", 9100) == (0, None) and len(h.call("ticker.list")[1]) == 6, "a ticker that is gone")
 
-
-def test_kline_cache(h, server, market):
-    """bars are read once in a while, not for each query; what is new is there after KLINE_CACHE; one result is not
-    taken for another"""
-    def reads():
-        return server.client.info("commandstats")["cmdstat_zrangebyscore"]["calls"]
-    def query(*params):
-        err, result = h.call("kline.query", market.id, *params)
-        check(err == 0 and result["bars"], f"kline.query {params}: {err}")
-        return result["bars"]
-    end = int(time.time()) // 3600 * 3600
-    time.sleep(KLINE_CACHE + 0.05)
-    before, start, queries = reads(), time.time(), 0
-    while time.time() - start < 4 * KLINE_CACHE:
-        # another end_time in the same bar is the same query
-        check(query("1h", end - queries % 3600, 50)[-1][0] == end - 3600, "the last bar")
-        queries += 1
-    # each of the 2 threads reads them once in KLINE_CACHE at most
-    count = reads() - before
-    check(queries > 100 and 2 <= count <= 12, f"{queries} queries: {count} reads in {time.time() - start:.1f} s")
-
-    # many at once, of a range that is not kept: they wait for the same read
-    before, got = reads(), []
-    threads = [threading.Thread(target=lambda: got.append(H.Http().call("kline.query", market.id, "5m", 0, 1000)))
-               for _ in range(20)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    check(len(got) == 20 and all(g[0] == 0 and g[1]["bars"] == got[0][1]["bars"] for g in got), "20 at once")
-    check(reads() - before <= 4, f"20 at once: {reads() - before} reads")
-
-    # queries that differ in one thing only
-    results = [query("4h", end, 20), query("4h", end, 21), query("4h", end, 20, 1), query("6h", end, 20),
-               query("4h", end - 4 * 3600, 20)]
-    check(all(results.count(r) == 1 for r in results), "results of different queries are the same")
-
-    # a bar that Redis has anew
-    old = query("1h", end, 1)[0]
-    text = server.client.zrangebyscore(f"k:{{{market.id}}}:1h", old[0], old[0])[0]
-    new = json.loads(text)
-    new[7] += 1
-    server.client.zadd(f"k:{{{market.id}}}:1h", {json.dumps(new): old[0]})
-    server.client.zrem(f"k:{{{market.id}}}:1h", text)
-    time.sleep(KLINE_CACHE + 0.05)
-    check(query("1h", end, 1)[0] == new, "a bar that has changed")
-    server.client.zadd(f"k:{{{market.id}}}:1h", {text: old[0]})
-    server.client.zrem(f"k:{{{market.id}}}:1h", json.dumps(new))
+    key, end = f"k:{{{market.id}}}:1h", int(time.time()) // 3600 * 3600
+    old = h.call("kline.query", market.id, "1h", end, 1)[1]["bars"][0]
+    text = server.client.zrangebyscore(key, old[0], old[0])[0]
+    new = json.dumps(old[:7] + [old[7] + 1])
+    server.client.zadd(key, {new: old[0]})
+    server.client.zrem(key, text)
+    check(h.call("kline.query", market.id, "1h", end, 1)[1]["bars"] == [json.loads(new)], "a bar that has changed")
+    server.client.zadd(key, {text: old[0]})
+    server.client.zrem(key, new)
 
 
 def test_engine(h, A, M):
@@ -469,7 +417,6 @@ def main():
     def reader_cfg(cfg):
         cfg["redis"]["port"] = REDIS_PORT
         cfg["svr"]["bind"] = f"tcp@127.0.0.1:{READER_PORT}"
-        cfg["ticker_cache"], cfg["kline_cache"] = TICKER_CACHE, KLINE_CACHE
     writer, reader = Program(writer_bin, work, writer_cfg), Program(reader_bin, work, reader_cfg)
     server = access = None
     try:
@@ -489,8 +436,7 @@ def main():
         compare(h, markets, rnd, 12)
         test_errors(h)
         test_ticker_notify(markets)
-        test_ticker_cache(h, server)
-        test_kline_cache(h, server, markets[0])
+        test_nothing_kept(h, server, markets[0])
         test_engine(h, A, M)
         # stopped in good order and started again: it goes on from Redis
         writer.stop()
@@ -506,7 +452,6 @@ def main():
         check(writer.proc.wait(30) == 1 and "not a trade of the engine" in writer.log_text(), "a bad message")
         server.proc.kill()
         server.proc.wait()
-        time.sleep(max(TICKER_CACHE, KLINE_CACHE))
         check(h.call("ticker.list")[0] == ERR_UNAVAILABLE, "Redis is away")
         check(h.call("kline.query", 9001, "1m", 0, 10)[0] == ERR_UNAVAILABLE, "Redis is away")
         reader.stop()
