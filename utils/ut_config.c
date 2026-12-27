@@ -552,7 +552,7 @@ int load_cfg_rpc_clt(const json_val *root, const char *key, rpc_clt_cfg *cfg)
     if (node == NULL)
         return -1;
     in_section = key;
-    ERR_GOTO(read_cfg_str(node, "name", &cfg->name, false, key), bad);
+    ERR_GOTO(read_cfg_str(node, "name", (char **)&cfg->name, false, key), bad);
     ERR_GOTO(read_cfg_addrs(node, "addr", &cfg->addr_count, &cfg->addrs, &cfg->sock_type), bad);
     ERR_GOTO(read_cfg_uint32(node, "max_pkg_size", &cfg->max_pkg_size, true, 0), bad);
     ERR_GOTO(read_cfg_uint32(node, "buf_limit", &cfg->buf_limit, false, 0), bad);

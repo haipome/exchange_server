@@ -134,15 +134,15 @@ int main(void)
     CHECK(load_cfg_rpc_pool(root, "pool", &pc) == 0);
     CHECK(strcmp(pc.clt.name, "pool") == 0 && pc.clt.addr_count == 1 && pc.clt.max_pkg_size == 1000);
     CHECK(pc.size == 4 && pc.max_pending == 500 && pc.timeout == 2.5);
-    free(pc.clt.name); free(pc.clt.addrs);
+    free((char *)pc.clt.name); free(pc.clt.addrs);
     memset(&pc, 0, sizeof pc);
     CHECK(load_cfg_rpc_pool(root, "me", &pc) == 0 && pc.size == 0 && pc.max_pending == 0 && pc.timeout == 0);
-    free(pc.clt.name); free(pc.clt.addrs);
+    free((char *)pc.clt.name); free(pc.clt.addrs);
     CHECK(load_cfg_rpc_pool(root, "absent", &pc) < 0 && strcmp(last_error(), "absent: required, an object") == 0);
     json_val *bad_pool = parse("{ \"p\": { \"addr\": \"tcp@10.0.0.1:1\", \"max_pkg_size\": 1000, \"timeout\": \"5\" } }");
     memset(&pc, 0, sizeof pc);
     CHECK(load_cfg_rpc_pool(bad_pool, "p", &pc) < 0 && strstr(last_error(), "p.timeout") == last_error()); printf("  %s\n", last_error());
-    free(pc.clt.name); free(pc.clt.addrs);      /* read before the failure */
+    free((char *)pc.clt.name); free(pc.clt.addrs);      /* read before the failure */
     json_free(bad_pool);
 
     json_val *svc = parse("{ \"k\": { \"brokers\": \"a:1,b:2\", \"group\": \"g\", \"flush_timeout\": 7,"
@@ -197,7 +197,7 @@ int main(void)
     /* what the cfg structs point to is the caller's */
     free(rs.binds);
     free(ps.binds);
-    free(rc.name);
+    free((char *)rc.name);
     free(rc.addrs);
     free(cc.binds);
 

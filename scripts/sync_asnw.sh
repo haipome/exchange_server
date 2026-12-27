@@ -10,7 +10,7 @@
 # our own, all the rest is as it is upstream.
 set -eu
 
-PARTS="README.md LICENSE base http clients rpc"
+PARTS="README.md AGENTS.md LICENSE base http clients rpc"
 # what nothing here uses, and the makefiles: asnw/makefile builds all
 LEAVE_OUT="base/makefile http/makefile rpc/makefile http/nw_ws_clt.c http/nw_ws_clt.h clients/as_pgsql.c clients/as_pgsql.h"
 

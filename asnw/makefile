@@ -1,6 +1,6 @@
-# A copy of the asnw repository: README.md, base/, http/, clients/ and rpc/ are
-# as they are there, at the commit in VERSION (scripts/sync_asnw.sh). Only this
-# makefile is ours, and builds in another way than the README says.
+# A copy of the asnw repository, as it is there, at the commit in VERSION
+# (scripts/sync_asnw.sh). Only this makefile is ours, and builds in another way
+# than the README says.
 #
 # The library, libasnw.a, is base/ and rpc/. What needs one more library is a
 # library of its own, so that a program is built without those it does not use:
