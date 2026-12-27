@@ -144,7 +144,7 @@ static int put_result(json_writer *json, const bar_range *range, const redisRepl
     json_begin_obj(json);
     answer_put_last_id(json, exec->element[0]);
     json_put_key(json, "bars");
-    if (range_put_bars(range, exec->element[1], exec->element[2], kept_from, json) < 0)
+    if (merge_put_bars(range, exec->element[1], exec->element[2], kept_from, json) < 0)
         return -1;
     json_end_obj(json);
     return 0;

@@ -24,7 +24,7 @@ CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DAW_SANITIZER
 LDFLAGS += -fsanitize=thread
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread"
 # the threads of librdkafka made so that TSan sees them, and what it can't see
-OBJS    += me_tsan.o hw_tsan.o
+OBJS    += ut_thread.o ut_suppress.o
 else
 CFLAGS  += -O2
 endif
@@ -58,11 +58,11 @@ $(TARGET): $(OBJS) $(LIBS)
 
 FORCE:
 
-me_tsan.o: ../matchengine/me_tsan.c
-	$(CC) $(CFLAGS) -DME_TSAN_THRD -c -o $@ $<
+ut_thread.o: ../utils/tsan/ut_thread.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
-hw_tsan.o: ../historywriter/hw_tsan.c
-	$(CC) $(CFLAGS) -DHW_TSAN -c -o $@ $<
+ut_suppress.o: ../utils/tsan/ut_suppress.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<

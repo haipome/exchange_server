@@ -1,6 +1,6 @@
 /*
- * What ThreadSanitizer is not to report: a TSan build only (make TSAN=1
- * defines HW_TSAN); other builds compile nothing here.
+ * What ThreadSanitizer is not to report: only the TSan builds (make TSAN=1) of
+ * the programs that need it have this file.
  *
  * The buffers of librdkafka are counted with atomic operations and freed by
  * the thread that is done last. The library is not built with TSan, which
@@ -9,18 +9,9 @@
  * it touches what is its own: no race of ours is lost by it.
  */
 
-# ifdef HW_TSAN
-
 const char *__tsan_default_suppressions(void);
 
 const char *__tsan_default_suppressions(void)
 {
     return "race:librdkafka.so\n";
 }
-
-# else
-
-/* a file with nothing in it is no C */
-typedef int hw_tsan_unused;
-
-# endif

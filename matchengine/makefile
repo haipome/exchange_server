@@ -16,8 +16,7 @@ CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -DME_SANITIZ
 LDFLAGS += -fsanitize=address,undefined
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=address,undefined"
 else ifeq ($(TSAN),1)
-# ME_TSAN_THRD: the threads of librdkafka made so that TSan sees them (me_tsan.c)
-CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DME_TSAN_THRD -DME_SANITIZER
+CFLAGS  += -O1 -fno-omit-frame-pointer -fsanitize=thread -DME_SANITIZER
 LDFLAGS += -fsanitize=thread
 DEPS_FLAGS := CFLAGS="-std=gnu11 -O1 -g -fsanitize=thread"
 else
@@ -31,6 +30,10 @@ endif
 
 SOURCE  := $(wildcard me_*.c)
 OBJS    := $(SOURCE:.c=.o)
+ifeq ($(TSAN),1)
+# the threads of librdkafka made so that TSan sees them
+OBJS    += ut_thread.o
+endif
 LIBS    := ../utils/libutils.a ../asnw/libas_kafka.a ../asnw/libasnw.a
 TARGET  := matchengine
 
@@ -53,6 +56,9 @@ $(TARGET): $(OBJS) $(LIBS)
 	$(MAKE) -C ../utils $(DEPS_FLAGS)
 
 FORCE:
+
+ut_thread.o: ../utils/tsan/ut_thread.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<

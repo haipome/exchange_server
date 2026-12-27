@@ -52,6 +52,7 @@ exchange_server/
 │   ├── ut_skiplist.c/.h    skip list, used by the order book
 │   ├── ut_rwlock.c/.h      read-write lock: spin first, then futex sleep, writer-preferring; used by the market lock and the table and entry locks of ut_dict_mt
 │   ├── ...                 dict, list, JSON, config, pack (the log and the crash handler are nw_log, in asnw)
+│   ├── tsan/               TSan builds only: librdkafka's C11 threads and locks, made visible to TSan
 │   └── test/               tests of utils
 ├── matchengine/
 │   ├── README.md           usage: build, run, rpc, fields, cli, tests
@@ -75,8 +76,7 @@ exchange_server/
 │   ├── me_binlog.c/.h      binlog: record, flush, merge, write files, replay
 │   ├── me_snapshot.c/.h    snapshot: barrier, fork, write with its summary, load, clean up
 │   ├── me_message.c/.h     output: send orders, trades and balance history to Kafka
-│   ├── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
-│   └── me_tsan.c           TSan builds only: librdkafka's C11 threads and locks, made visible to TSan
+│   └── me_cli.c/.h         command line: status, suspend markets, reload fees, etc.
 ├── test/
 │   ├── me_test.py          functional test, including restart recovery and kill -9 recovery
 │   ├── me_client.py        rpc client used by the Python tests

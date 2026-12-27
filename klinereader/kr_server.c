@@ -15,9 +15,9 @@
 # include <string.h>
 
 # include "kr_answer.h"
-# include "kr_bars.h"
 # include "kr_config.h"
 # include "kr_kline.h"
+# include "kr_merge.h"
 # include "kr_server.h"
 # include "kr_ticker.h"
 # include "ut_define.h"
@@ -180,7 +180,7 @@ static int check_bars(const json_val *params, pending_query *query)
     int64_t now = (int64_t)nw_loop_now() + 1;
     if (end == 0 || end > now)
         end = now;
-    range_set(&query->range, interval, end, limit, (int)tz);
+    merge_set_range(&query->range, interval, end, limit, (int)tz);
     return 0;
 }
 

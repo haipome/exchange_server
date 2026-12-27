@@ -1,7 +1,6 @@
 /*
- * The threads and locks of librdkafka under ThreadSanitizer: a TSan build
- * only (make TSAN=1 defines ME_TSAN_THRD); other builds compile nothing
- * here.
+ * The threads and locks of librdkafka under ThreadSanitizer: only the TSan
+ * builds (make TSAN=1) of the programs that use it have this file.
  *
  * librdkafka uses the C11 threads of glibc: thrd_create, mtx_lock,
  * cnd_wait ... glibc's go straight to its own pthread functions, past those
@@ -15,8 +14,6 @@
  * these do as glibc's do, and the C11 functions not here (thrd_current,
  * thrd_detach ...) still work on them.
  */
-
-# ifdef ME_TSAN_THRD
 
 # include <errno.h>
 # include <pthread.h>
@@ -163,5 +160,3 @@ void cnd_destroy(cnd_t *cond)
 {
     pthread_cond_destroy((pthread_cond_t *)cond);
 }
-
-# endif

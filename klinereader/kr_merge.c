@@ -1,10 +1,10 @@
 /*
- * The bars of a query, see kr_bars.h.
+ * The bars of a query, see kr_merge.h.
  */
 
-# include "kr_bars.h"
+# include "kr_merge.h"
 
-void range_set(bar_range *range, const interval_t *interval, int64_t end, uint32_t limit, int tz)
+void merge_set_range(bar_range *range, const interval_t *interval, int64_t end, uint32_t limit, int tz)
 {
     range->interval = interval;
     range->last = interval_start(interval, end - 1, tz);
@@ -19,7 +19,7 @@ static int get_bar(const redisReply *list, size_t i, kline_bar *bar)
     return kline_bar_parse(bar, text->str, text->len);
 }
 
-int range_put_bars(const bar_range *range, const redisReply *before, const redisReply *stored, int64_t kept_from,
+int merge_put_bars(const bar_range *range, const redisReply *before, const redisReply *stored, int64_t kept_from,
         json_writer *json)
 {
     /* the close of the bar before, for a gap; before the first trade of the

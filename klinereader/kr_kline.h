@@ -10,7 +10,7 @@
 # include <stdint.h>
 
 # include "as_redis.h"
-# include "kr_bars.h"
+# include "kr_merge.h"
 
 /* code: 0, and text is the result, JSON, good during the call; the code of an
  * error; or -1, the thread ends */
