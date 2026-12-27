@@ -12,6 +12,7 @@
 # include <stdlib.h>
 # include <string.h>
 
+# include "kr_answer.h"
 # include "kr_config.h"
 # include "kr_ticker.h"
 # include "nw_loop.h"
@@ -90,27 +91,11 @@ static void tell_waiters(int code)
 
 static void on_tickers(as_redis_reply *reply, void *privdata)
 {
-    int code = 0;
     reading = false;
-    switch (reply->status) {
-    case AS_REDIS_OK:
-        if (keep_tickers(reply->reply) < 0) {
-            log_error("no memory for the tickers");
-            code = ERR_INTERNAL;
-        }
-        break;
-    case AS_REDIS_ERROR:
+    int code = answer_code(reply->status);
+    if (code == 0 && keep_tickers(reply->reply) < 0) {
+        log_error("no memory for the tickers");
         code = ERR_INTERNAL;
-        break;
-    case AS_REDIS_CONN_LOST:
-        code = ERR_SERVICE_UNAVAILABLE;
-        break;
-    case AS_REDIS_TIMEOUT:
-        code = ERR_SERVICE_TIMEOUT;
-        break;
-    case AS_REDIS_SHUTDOWN:
-        code = -1;
-        break;
     }
     tell_waiters(code);
 }

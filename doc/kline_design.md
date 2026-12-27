@@ -7,7 +7,7 @@ K-lines (candlesticks) of every market, from the trades of the matching engine, 
 
 The writer also pushes the tickers of all markets, right after each second (section 4.6). There is no push of K-lines. A client gets the bars once from a query, and then keeps the last bar up to date itself, from the trades it already receives from the WebSocket service (section 7).
 
-Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implemented**, without what is marked *not yet*: the columnar database, and the cache of closed bars. Numbers marked "estimate" have not been measured.
+Status: the writer (`klinewriter/`) and the reader (`klinereader/`) are **implemented**, without what is marked *not yet*: the columnar database. Numbers marked "estimate" have not been measured.
 
 ---
 
@@ -228,7 +228,11 @@ Asynchronous too, with `as_redis`: a reader is a server of many small queries, e
 
 **The tickers** are kept for `ticker_cache` (1 s): everybody asks for the same, and the writer makes them anew once a second. Each worker thread has all of them, read whole by the first query that finds them older. The queries that come while they are read wait for that one answer, so Redis is asked once by each thread in a second, however many ask.
 
-*Not yet:* a closed bar never changes. A reader could keep the closed bars it reads, so that only the last bar of a query comes from Redis; and the reply to a query whose range is closed can be cached by HTTP and a CDN.
+**The results of `kline.query`** are kept for `kline_cache` (1 s), each worker thread its own. Most of the work of a query is to parse the stored bars, to merge them (1,500 for 300 bars of 5m) and to write them as JSON, and most queries are for the last bars of a few markets: so what is kept is the text of the result. It is known by the market, the interval and its first and last bar, not by `end_time`: clients that ask at another time for the same bars share it. The queries that come while it is read wait for the one answer. A thread keeps 64 MB at most, and lets the oldest go first.
+
+There is one rule for all bars. That a closed bar never changes is not used: who goes back in time asks for a range that few others ask for.
+
+One thread, 1 core, Redis on the same machine (300 bars): 0.2 ms of CPU for 1m, 0.7 for 5m, 1.5 for 12h when they are read, and 0.02 for each when they are kept.
 
 ---
 

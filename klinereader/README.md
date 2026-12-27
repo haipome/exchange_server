@@ -28,11 +28,12 @@ The protocol of the matching engine: the body of a request is a JSON array, the 
 - How far back: `1s` a day, `1m` to `5m` 7 days, `15m` and `30m` 90 days, `1h` to `12h` a year, days and longer all there is.
 - **A ticker:** `market_id, open, high, low, last, change, volume, value, count, last_id`, of the last 24 hours. `open` is the price 24 hours ago, `change` is `last / open - 1`. It follows the trades each second; what is older than 24 hours leaves it second by second. The reader keeps the tickers for `ticker_cache`, so one can be up to 2 seconds old, with the second between two writes.
 - **A trade:** `id, time, side, price, amount`; the side is the taker's, 1 ask, 2 bid.
+- **What was asked for is kept** for `kline_cache`: the same bars asked for again in that time come from the reader. So the last bar can be up to 2 seconds old, with the second between two writes. `last_id` and the bars always agree.
 - `last_id` is the id of the last trade that is counted: a client that gets the trades as they come adds those with a greater id by itself.
 
 Errors: 1 invalid argument; 3 service unavailable (Redis is away, or too many queries wait for it); 5 service timeout; 2 internal error. Any of them can be asked again.
 
-On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a second, 1,700 of 1000 bars, 130,000 tickers, 16,000 lists of 1000 tickers.
+On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a second, 1,700 of 1000 bars, all of them read from Redis (one that is kept takes about a tenth of the CPU or less), 130,000 tickers, 16,000 lists of 1000 tickers.
 
 ## Config
 
@@ -44,6 +45,7 @@ On 4 cores with everything on them, over HTTP: 17,000 queries of 100 bars a seco
 | `redis.pool_size` | Connections of each thread, default 2 |
 | `redis.max_pending` | Queries of a thread that may wait, default 100000: more are refused |
 | `trades_max` | The last trades of a market that a query may ask for, default 1000. There are as many as the writer keeps (its `trades_max`) |
+| `kline_cache` | Seconds that the bars of a query are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked. A thread keeps 64 MB at most |
 | `ticker_cache` | Seconds that the tickers are kept, before Redis is asked for them again, default 1; 0: asked again for each query, but for those that come while it is asked |
 | `redis.timeout` | Seconds a query may take, default 5: set it to less than its caller waits, 2 say |
 

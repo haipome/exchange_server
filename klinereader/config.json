@@ -19,5 +19,6 @@
         "timeout": 2
     },
     "trades_max": 1000,
+    "kline_cache": 1,
     "ticker_cache": 1
 }

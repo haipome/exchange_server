@@ -14,8 +14,10 @@
 # include <stdlib.h>
 # include <string.h>
 
+# include "kr_answer.h"
 # include "kr_bars.h"
 # include "kr_config.h"
+# include "kr_kline.h"
 # include "kr_server.h"
 # include "kr_ticker.h"
 # include "ut_define.h"
@@ -62,33 +64,6 @@ static void reply_error(const pending_query *pending, int code)
  * if the answers are not what the writer writes.
  */
 
-/* the first answer of a transaction with last_id: 0 for a market with no trade */
-static void put_last_id(json_writer *json, const redisReply *answer)
-{
-    uint64_t last_id = 0;
-    if (answer->type == REDIS_REPLY_STRING)
-        last_id = strtoull(answer->str, NULL, 10);
-    json_add_uint(json, "last_id", last_id);
-}
-
-/* {"last_id", "bars": [...]}: last_id, the bar before the range, those in it */
-static int put_bars(json_writer *json, const pending_query *pending, const redisReply *exec)
-{
-    if (exec->type != REDIS_REPLY_ARRAY || exec->elements != 3)
-        return -1;
-    json_begin_obj(json);
-    put_last_id(json, exec->element[0]);
-    json_put_key(json, "bars");
-    int64_t kept_from = 0;
-    int64_t keep = kline_intervals[pending->range.interval->stored].keep;
-    if (keep > 0)
-        kept_from = (int64_t)nw_loop_now() - keep;
-    if (range_put_bars(&pending->range, exec->element[1], exec->element[2], kept_from, json) < 0)
-        return -1;
-    json_end_obj(json);
-    return 0;
-}
-
 /* {"last_id", "trades": [...]}: last_id, the trades */
 static int put_trades(json_writer *json, const redisReply *exec)
 {
@@ -96,7 +71,7 @@ static int put_trades(json_writer *json, const redisReply *exec)
         return -1;
     const redisReply *trades = exec->element[1];
     json_begin_obj(json);
-    put_last_id(json, exec->element[0]);
+    answer_put_last_id(json, exec->element[0]);
     json_add_arr(json, "trades");
     for (size_t i = 0; i < trades->elements; i++)
         json_put_raw(json, trades->element[i]->str, trades->element[i]->len);
@@ -127,12 +102,11 @@ static int put_tickers(json_writer *json)
     return 0;
 }
 
-/* answer: that of Redis, NULL for tickers */
+/* of all but the bars, whose result is a text already (kr_kline.c). answer: that
+ * of Redis, NULL for tickers */
 static int put_result(json_writer *json, const pending_query *pending, const redisReply *answer)
 {
     switch (pending->request.command) {
-    case CMD_KLINE_QUERY:
-        return put_bars(json, pending, answer);
     case CMD_TICKER_QUERY:
         return put_ticker(json, pending->market_id);
     case CMD_TICKER_LIST:
@@ -244,49 +218,29 @@ static int check_params(const json_val *params, pending_query *query)
  * The worker threads: the queries.
  */
 
-static void on_answer(as_redis_reply *reply, void *privdata)
+static void on_bars(int code, const char *text, size_t size, void *privdata)
 {
     pending_query *pending = privdata;
-    switch (reply->status) {
-    case AS_REDIS_OK:
-        reply_result(pending, reply->reply);
-        break;
-    case AS_REDIS_ERROR:
-        reply_error(pending, ERR_INTERNAL);
-        break;
-    case AS_REDIS_CONN_LOST:
-        reply_error(pending, ERR_SERVICE_UNAVAILABLE);
-        break;
-    case AS_REDIS_TIMEOUT:
-        reply_error(pending, ERR_SERVICE_TIMEOUT);
-        break;
-    case AS_REDIS_SHUTDOWN:
-        /* the thread ends, its connections are closed already */
-        break;
+    if (code == 0) {
+        jsonrpc_begin_result(&reply_json);
+        json_put_raw(&reply_json, text, size);
+        jsonrpc_end_result(&reply_json, pending->request.req_id);
+        jsonrpc_reply_result(svr, &pending->request, &reply_json);
+    } else if (code > 0) {
+        reply_error(pending, code);
     }
     free(pending);
 }
 
-/* last_id and the bars in one transaction: so they agree. With them the last
- * bar before the range, whose close fills a gap at its start */
-static int send_bars(pending_query *pending)
+static void on_trades(as_redis_reply *reply, void *privdata)
 {
-    const bar_range *range = &pending->range;
-    char id_key[KLINE_KEY_SIZE];
-    char key[KLINE_KEY_SIZE];
-    kline_key(id_key, sizeof(id_key), pending->market_id, "last_id");
-    kline_key(key, sizeof(key), pending->market_id, kline_intervals[range->interval->stored].name);
-    long long first = range->first;
-    long long end = interval_move(range->interval, range->last, 1);
-    as_redis_batch *batch = as_redis_batch_new();
-    if (batch == NULL)
-        return -1;
-    as_redis_batch_add(batch, "MULTI");
-    as_redis_batch_add(batch, "GET %s", id_key);
-    as_redis_batch_add(batch, "ZREVRANGEBYSCORE %s (%lld -inf LIMIT 0 1", key, first);
-    as_redis_batch_add(batch, "ZRANGEBYSCORE %s %lld (%lld", key, first, end);
-    as_redis_batch_add(batch, "EXEC");
-    return as_redis_batch_send(pool, batch, on_answer, pending);
+    pending_query *pending = privdata;
+    int code = answer_code(reply->status);
+    if (code == 0)
+        reply_result(pending, reply->reply);
+    else if (code > 0)
+        reply_error(pending, code);
+    free(pending);
 }
 
 static int send_trades(pending_query *pending)
@@ -302,7 +256,7 @@ static int send_trades(pending_query *pending)
     as_redis_batch_add(batch, "GET %s", id_key);
     as_redis_batch_add(batch, "LRANGE %s 0 %u", key, pending->limit - 1);
     as_redis_batch_add(batch, "EXEC");
-    return as_redis_batch_send(pool, batch, on_answer, pending);
+    return as_redis_batch_send(pool, batch, on_trades, pending);
 }
 
 static void on_tickers_there(int code, void *privdata)
@@ -329,7 +283,7 @@ static int send_query(pending_query *pending)
 {
     switch (pending->request.command) {
     case CMD_KLINE_QUERY:
-        return send_bars(pending);
+        return kline_get(pending->market_id, &pending->range, on_bars, pending);
     case CMD_TICKER_QUERY:
     case CMD_TICKER_LIST:
         return send_tickers(pending);
@@ -435,6 +389,10 @@ static int on_thread_start(rpc_svr *server, uint32_t index)
         log_error("worker %u can't be started: no pool of Redis", index);
         return -1;
     }
+    if (kline_thread_start(pool) < 0) {
+        log_error("worker %u can't be started: no memory", index);
+        return -1;
+    }
     ticker_thread_start(pool);
     json_writer_init(&reply_json, 0);
     log_info("worker %u started", index);
@@ -446,6 +404,7 @@ static void on_thread_stop(rpc_svr *server, uint32_t index)
     if (pool == NULL)
         return;
     as_redis_release(pool);
+    kline_thread_stop();
     ticker_thread_stop();
     json_writer_clear(&reply_json);
 }
