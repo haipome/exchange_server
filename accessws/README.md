@@ -95,6 +95,8 @@ A `code` other than 0 is a token that is not good (error 7). The client stays th
 
 A client that reads too slowly is closed, and has to connect and subscribe again: none ever misses a message in silence. Send something, or answer the pings, at least once in `idle_timeout`; browsers do.
 
+**When accessws stops** (`SIGTERM`), each client gets a close frame with the code 1001, going away: connect again, to any other instance, after a moment at random, as all clients are told at the same time. 1011 is that messages for it were lost inside accessws: connect again, and begin anew. No close frame at all (1006) is a fault of the network, or a client that read too slowly.
+
 ## Config
 
 | Key | |

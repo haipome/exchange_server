@@ -49,6 +49,10 @@ void server_post(post_kind kind, const void *data, size_t size);
  * date any more: the worker threads forget it */
 void server_forget(uint32_t topic);
 
+/* tell the clients that the server goes, and end the loop in a second */
+void stop_server(void);
+
+/* after the loop */
 void fini_server(void);
 
 # endif

@@ -20,7 +20,7 @@
 static void on_signal(int signum, void *privdata)
 {
     log_info("signal %d: stopping", signum);
-    nw_loop_break();
+    stop_server();
 }
 
 /* a start that can't go on: said in the log, which is written out */

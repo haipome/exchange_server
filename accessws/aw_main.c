@@ -43,7 +43,7 @@ static int       exit_code = EXIT_SUCCESS;
 static void on_signal(int signum, void *privdata)
 {
     log_info("signal %d: stopping", signum);
-    nw_loop_break();
+    stop_server();
 }
 
 /*

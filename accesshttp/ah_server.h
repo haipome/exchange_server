@@ -9,7 +9,11 @@
  * failure */
 int init_server(void);
 
-/* close every connection and end the threads. A request that waits for a
+/* take no more connections and requests, and end the loop in a second: until
+ * then the requests that are on their way get their answers */
+void stop_server(void);
+
+/* close every connection and end the threads. A request that still waits for a
  * service gets no answer */
 void fini_server(void);
 

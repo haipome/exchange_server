@@ -530,7 +530,11 @@ def main():
         test_restart(h, eng, clients, users, since, bench_bin)
         test_slow(ws, bench_bin, btc, steps, clients)
         check(not first.closed, "the client of the trades is closed")
-        for program in (ws, kr, kw, access, eng):
+        ws.stop()
+        wait_for("the end of all clients", lambda: all(c.closed for c in clients + users), 5)
+        codes = {c.ws.close_code for c in clients + users}
+        check(codes == {1001}, f"the clients are told that the server goes: {codes}")
+        for program in (kr, kw, access, eng):
             program.stop()
     finally:
         # an exception of the test leaves no process behind

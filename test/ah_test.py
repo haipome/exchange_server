@@ -205,16 +205,41 @@ def test_engine_away(eng, h):
     check(err == 0, f"the engine is back: {err}")
 
 
-def test_stop_waiting(acc, eng):
-    """SIGTERM with a request on its way: accesshttp stops at once"""
+def send_request():
+    s = socket.create_connection(("127.0.0.1", HTTP_PORT), timeout=10)
+    body = b'{"id": 1, "method": "market.status", "params": [%d]}' % M["BTCUSDT"]
+    s.sendall(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+    return s
+
+
+def test_stop(acc, eng):
+    """SIGTERM with a request on its way: it is answered, and nobody else is served"""
+    idle = socket.create_connection(("127.0.0.1", HTTP_PORT), timeout=10)
     freeze(eng.proc)
-    with socket.create_connection(("127.0.0.1", HTTP_PORT)) as s:
-        body = b'{"id": 1, "method": "market.list", "params": []}'
-        s.sendall(b"POST / HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
-        time.sleep(0.3)
+    with send_request() as s:
+        time.sleep(0.2)
+        acc.proc.send_signal(signal.SIGTERM)
+        check(idle.recv(100) == b"", "a connection with no request is closed")
+        try:
+            socket.create_connection(("127.0.0.1", HTTP_PORT), timeout=1).close()
+            check(False, "a connection after SIGTERM")
+        except ConnectionRefusedError:
+            pass
+        eng.proc.send_signal(signal.SIGCONT)
+        reply = b"".join(iter(lambda: s.recv(1 << 16), b""))
+        check(reply.startswith(b"HTTP/1.1 200") and b"Connection: close" in reply and b'"error":null' in reply,
+              f"the answer to a request on its way: {reply}")
+    check(acc.proc.wait(5) == 0, f"exit code {acc.proc.returncode} after SIGTERM")
+
+
+def test_stop_waiting(acc, eng):
+    """SIGTERM, and a service that does not answer: accesshttp does not wait for it for long"""
+    freeze(eng.proc)
+    with send_request() as s:
+        time.sleep(0.2)
         start = time.time()
         acc.stop()
-        check(time.time() - start < TIMEOUT - 0.5, "the stop waited for the reply")
+        check(0.9 < time.time() - start < TIMEOUT - 0.5, f"the stop took {time.time() - start:.1f} s")
         check(s.recv(100) == b"", "an answer from a stopped accesshttp")
     eng.proc.send_signal(signal.SIGCONT)
 
@@ -271,8 +296,11 @@ def main():
         eng.start()
         acc = Access(access, work)
         run_tests(eng)
-        test_stop_waiting(acc, eng)
+        test_stop(acc, eng)
         test_log(work)
+        acc = Access(access, work)
+        wait_engine()
+        test_stop_waiting(acc, eng)
         eng.stop()
     finally:
         # an exception of the test leaves no process behind

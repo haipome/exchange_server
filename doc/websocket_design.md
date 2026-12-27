@@ -183,7 +183,7 @@ With permessage-deflate, each update is compressed once, by the main thread (`nw
 
 - **The engine is away:** no depth comes. When it is back, all topics in use are asked for, and the clients get what has changed since: they notice a pause and nothing else. The trades and tickers go on as far as there are any.
 - **The K-line writer is away:** the tickers stay as they were; **Kafka is away:** no trades. The rest goes on.
-- **accessws is restarted:** the clients connect again, to any instance, and subscribe again.
+- **accessws is restarted:** the clients are told (close code 1001), connect again, to any instance, and subscribe again.
 - The matching engine writes an event to its output only after the binlog holds its request (`matchengine_design.md`, section 9.5), so an event pushed to clients is not undone by a process crash. With `binlog_fsync` off (the default), a power loss can still lose the last binlog writes, and with them events already pushed.
 
 ---

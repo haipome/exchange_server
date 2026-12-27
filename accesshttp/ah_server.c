@@ -436,6 +436,16 @@ int init_server(void)
     return 0;
 }
 
+void stop_server(void)
+{
+    if (nw_http_svr_shutdown(http_svr) < 0) {
+        log_error("no memory to stop in good order: the requests on their way get no answer");
+        nw_loop_break();
+        return;
+    }
+    nw_loop_break_later(NW_HTTP_SHUTDOWN_TIMEOUT);
+}
+
 void fini_server(void)
 {
     nw_http_svr_release(http_svr);

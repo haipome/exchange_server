@@ -439,8 +439,8 @@ static void on_open(nw_ses *ses)
 static void on_close(nw_ses *ses)
 {
     client_t *client = nw_ws_privdata(ses);
-    log_debug("ws: connection from %s closed: user %u, %u subscriptions", nw_sock_human_addr(&ses->peer_addr),
-            client->user_id, client->count);
+    log_debug("ws: connection from %s closed, code %d: user %u, %u subscriptions", nw_sock_human_addr(&ses->peer_addr),
+            nw_ws_close_code(ses), client->user_id, client->count);
     auth_cancel(client);
     private_leave_all(client);
     while (client->count > 0)
@@ -758,6 +758,21 @@ int init_server(void)
     for (uint32_t i = 0; i < settings.svr.bind_count; i++)
         log_info("ws listens on %s", nw_sock_human_addr(&settings.svr.binds[i].addr));
     return 0;
+}
+
+void stop_server(void)
+{
+    if (ws_svr == NULL) {
+        /* the markets are not known yet: there are no clients */
+        nw_loop_break();
+        return;
+    }
+    if (nw_ws_svr_shutdown(ws_svr) < 0) {
+        log_error("no memory to stop in good order: the clients are cut off");
+        nw_loop_break();
+        return;
+    }
+    nw_loop_break_later(NW_WS_SHUTDOWN_TIMEOUT);
 }
 
 void fini_server(void)

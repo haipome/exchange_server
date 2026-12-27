@@ -13,7 +13,7 @@ make            # builds ../asnw and ../utils first; SAN=1 or TSAN=1 for the san
 ./accesshttp config.json
 ```
 
-`SIGTERM` stops it at once: a request that waits for a service gets no answer.
+`SIGTERM` stops it in a second: no more connections and requests are taken, those on their way get their answers, with `Connection: close`. One that a service has not answered by then gets none.
 
 ## Requests
 
