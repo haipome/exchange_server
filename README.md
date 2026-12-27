@@ -239,3 +239,7 @@ The architecture of this demo comes from the CoinEx matching engine. The skeleto
 | Numbers | mpdecimal (`mpd_t`), arbitrary precision | int64 fixed-point numbers (`ut_dec`) with a fixed precision per asset; placing an order checks that the coefficient does not exceed 10^18 (10 billion for an asset with precision 8) |
 
 The persistence differences (rows two to six) remove global pauses, keep the state consistent after a crash, and ensure replied requests are not lost. The differences in thread handoff and locks shorten how long the market lock is held and reduce contention. The differences in backpressure and output make the engine refuse clearly under overload, instead of losing data or letting memory keep growing.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The copies of [asnw](https://github.com/haipome/asnw), [sdec](https://github.com/haipome/sdec) and [hijson](https://github.com/haipome/hijson) in it are MIT too.
